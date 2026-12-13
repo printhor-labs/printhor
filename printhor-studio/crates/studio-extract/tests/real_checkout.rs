@@ -71,6 +71,23 @@ fn every_profile_resolves_with_one_definition_of_the_timing_params() {
     }
 }
 
+/// Every build-time parameter of the checkout can be set: `const_env` replaces only a literal, so an
+/// env item computed from an expression fails every build that sets it (Studio sets each parameter
+/// it knows a value of: `VOLUMETRIC_EXTRUDER_LIMIT_MAX`'s computed default broke every build with
+/// volumetric extrusion). A placeholder of a board template (`todo!`) is filled in the source
+#[test]
+fn every_build_time_parameter_can_be_set() {
+    let Some(catalog) = catalog() else { return };
+    let unreplaceable: Vec<&String> = catalog.warnings.iter().filter(|w| w.contains("const_env can not replace")).collect();
+    assert!(unreplaceable.is_empty(), "{unreplaceable:#?}");
+    // Their defaults are literals (the computed ones left to the firmware by a sentinel)
+    assert_eq!(scalar_default(&catalog, "skr_mini_e3_v3", "VOLUMETRIC_EXTRUDER_LIMIT_MAX"), Some(ParamValue::Scalar("0".into())));
+    for (board, param) in [("skr_pico_v1", "Z_ENDSTOP_ON_PROBE_PORT"), ("skr_pico_v1", "MAX_EXPECTED_STATIC_ALLOC_BYTES")] {
+        let Some(ParamValue::Scalar(text)) = scalar_default(&catalog, board, param) else { panic!("{board}: {param} has no default") };
+        assert!(text == "true" || text == "false" || text.parse::<u64>().is_ok(), "{board}: {param} = {text}");
+    }
+}
+
 #[test]
 fn the_catalog_round_trips_as_json() {
     let Some(catalog) = catalog() else { return };

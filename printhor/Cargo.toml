@@ -195,8 +195,8 @@ step-isr-in-ram = []
 # chaining, the motion profiles, the step windows (sampling, interpolation, pressure advance, input
 # shaping), and the soft-float, integer division and memcpy routines they call. Only the SKR Mini E3
 # (STM32G0B1, no FPU), whose flash stalls the core (two wait states, and no prefetch once the code
-# reaches the second flash bank): its linker script `ram_code.x` places them (~40 KB of RAM). Off by
-# default: add it to the features. See hwi-boards/printhor-hwi_skr_mini_e3/SKR_perf.md
+# reaches the second flash bank): its linker script `ram_code.x` places them (~40 KB of RAM). On by
+# default there (`skr_mini_e3_v3_base`). See hwi-boards/printhor-hwi_skr_mini_e3/SKR_perf.md
 motion-in-ram = ["step-isr-in-ram", "printhor-hwi_skr_mini_e3?/motion-in-ram"]
 # Soft-float operation counters (host measuring aid, see `math::op_count`)
 op-count = ["printhor-hwa-common/op-count"]
@@ -494,6 +494,7 @@ skr_mini_e3_v3_base = [
     "with-serial-usb", # default
     "with-serial-port-2", # default
     "float-point-f32-impl", # default
+    "motion-in-ram", # default
 ]
 
 #### RASPBERRY PI PICO (RP2040) ####################################################################

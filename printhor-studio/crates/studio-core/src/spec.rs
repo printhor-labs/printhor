@@ -509,13 +509,14 @@ impl<'a> ResolvedSpec<'a> {
         Some(self.expand(value))
     }
 
-    /// The default the firmware computes from other parameters (a `const fn` of the source, not a
-    /// literal), computed the same way: the highest flow limit of `M200 L`
-    /// (`VOLUMETRIC_EXTRUDER_LIMIT_MAX`) from the max speed of the extruder and the filament
-    /// diameter (see [volumetric_limit_max])
+    /// The default the firmware computes from other parameters, computed the same way: the highest
+    /// flow limit of `M200 L` (`VOLUMETRIC_EXTRUDER_LIMIT_MAX`) from the max speed of the extruder
+    /// and the filament diameter (see [volumetric_limit_max]). Its source default is `0`, the
+    /// firmware's "computed" (`const_env` replaces only a literal), or an expression in older
+    /// sources: either way the build gets the computed value, a number
     fn computed_default(&self, param: &Param, source: &ParamValue) -> Option<ParamValue> {
         let ParamValue::Scalar(text) = source else { return None };
-        if parse_number(text).is_some() {
+        if !COMPUTED_DEFAULTS.contains(&param.name.as_str()) || parse_number(text).is_some_and(|v| v != 0.0) {
             return None;
         }
         match param.name.as_str() {
@@ -808,6 +809,12 @@ pub fn volumetric_limit_max(speed: Option<f64>, diameter: f64) -> u16 {
         flow.ceil() as u16
     }
 }
+
+/// The parameters whose default the firmware computes from other parameters: their source default
+/// is `0`, "computed" (a literal: `const_env` replaces only a literal, so the firmware resolves the
+/// sentinel after it), and the studio computes the value the same way for the build
+/// ([ResolvedSpec::default_value]): the highest flow limit of `M200 L`
+pub const COMPUTED_DEFAULTS: [&str; 1] = ["VOLUMETRIC_EXTRUDER_LIMIT_MAX"];
 
 /// Parses a numeric value as written in the sources (`40_000`, `3950.0`, `-17.3`)
 pub fn parse_number(text: &str) -> Option<f64> {
@@ -1372,6 +1379,40 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// A build with volumetric extrusion gets the highest flow limit of `M200 L` as a number: the
+    /// firmware's default is `0` ("computed": `const_env` replaces only a literal), and the studio
+    /// computes it as the firmware would. Before, the source default was an expression: the studio
+    /// passed its computed value, and no build with volumetric extrusion compiled
+    #[test]
+    fn the_computed_flow_limit_maximum_reaches_the_build_as_a_number() {
+        let catalog = real_catalog();
+        let param = catalog.param("VOLUMETRIC_EXTRUDER_LIMIT_MAX").expect("the parameter");
+        assert!(
+            param.definitions.iter().all(|d| d.default == ParamValue::Scalar("0".into())),
+            "the firmware's default is the literal 0: {:?}",
+            param.definitions
+        );
+        let mut spec = BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
+        spec.set_purpose(&catalog, crate::machine::Purpose::Fdm);
+        assert!(spec.resolve(&catalog).expect("resolves").has_feature("with-volumetric-extrusion"));
+        let env = |spec: &BuildSpec| spec.resolve(&catalog).expect("resolves").env().expect("an environment");
+        // The flow of the max speed of the extruder (300 mm/s) on 1.75 mm: 721.6, rounded up
+        assert_eq!(env(&spec).get("VOLUMETRIC_EXTRUDER_LIMIT_MAX").map(String::as_str), Some("722"));
+        spec.overrides.insert("VOLUMETRIC_EXTRUDER_LIMIT_MAX".into(), ParamValue::Scalar("35".into()));
+        assert_eq!(env(&spec).get("VOLUMETRIC_EXTRUDER_LIMIT_MAX").map(String::as_str), Some("35"));
+        // From older sources (the expression), the same
+        let mut old = catalog.clone();
+        if let Some(p) = old.params.iter_mut().find(|p| p.name == "VOLUMETRIC_EXTRUDER_LIMIT_MAX") {
+            for d in p.definitions.iter_mut() {
+                d.default = ParamValue::Scalar("default_volumetric_limit_max ()".into());
+            }
+        }
+        let mut spec = BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
+        spec.set_purpose(&old, crate::machine::Purpose::Fdm);
+        let r = spec.resolve(&old).expect("resolves");
+        assert_eq!(r.env().expect("an environment").get("VOLUMETRIC_EXTRUDER_LIMIT_MAX").map(String::as_str), Some("722"));
     }
 
     /// The configuration file keeps every value, and importing it shows only the real changes

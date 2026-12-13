@@ -36,13 +36,14 @@ cargo objcopy --profile release-opt --no-default-features \
 ```
 
 `release-opt` is the profile of the published firmwares (optimized for size, without debug
-assertions nor overflow checks). Sizes as of 0.1.0 (`firmware.bin`):
+assertions nor overflow checks). Sizes as of 0.1.0 (`firmware.bin`, with `motion-in-ram`, a
+default of the base: the code it moves to RAM is in the image too, copied at start-up):
 
 | Build                                                     | `release-opt` | `--release` |
 |-----------------------------------------------------------|---------------|-------------|
-| `skr_mini_e3_v3_base` (the board alone, no motion)        | 57.5 KB       | 62.5 KB     |
-| The FDM printer above                                     | 174.7 KB      | 184.5 KB    |
-| [P3Steel](../../firmwares/P3Steel-skr_mini_e3_v3.conf) (published) | 243.9 KB      | -           |
+| `skr_mini_e3_v3_base` (the board alone, no motion)        | 60.0 KB       | 65.4 KB     |
+| The FDM printer above                                     | 181.8 KB      | 191.3 KB    |
+| [P3Steel](../../firmwares/P3Steel-skr_mini_e3_v3.conf) (published, Qfplib-M0) | 260.1 KB      | -           |
 
 The P3Steel build is the complete configuration of a real machine (BLTouch probe, SD card print
 jobs, Marlin protocol for a BTT TFT35, pressure advance, input shaping, PS-ON...), with its
@@ -97,8 +98,8 @@ in the EEPROM (`M500`) are restored at boot instead: `M502` and `M500` apply the
 
 The step ticker and sampling frequencies were chosen by measuring the board: see
 [SKR_perf.md](SKR_perf.md). On this 64 MHz Cortex-M0+ the CPU is the limit: `motion-metrics` is
-off by default (add it to the features to diagnose with `M800`). The hot paths of the motion can run
-from RAM (`motion-in-ram`, off by default: add it to the features, see
+off by default (add it to the features to diagnose with `M800`). The hot paths of the motion run
+from RAM (`motion-in-ram`, on by default in `skr_mini_e3_v3_base`, see
 [Code in RAM](SKR_perf.md#code-in-ram-motion-in-ram)).
 
 ### TMC2209 drivers (`with-trinamic`)
