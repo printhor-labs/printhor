@@ -9,7 +9,7 @@
 
 <h3>Printhor: The highly reliable but not necessarily functional 3D printer and robotics firmware</h3>
 
-<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/cbruiz/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
+<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/printhor-labs/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
 
 # Overview
 

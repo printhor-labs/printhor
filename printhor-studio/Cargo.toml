@@ -18,7 +18,7 @@ default-members = [
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/cbruiz/printhor"
+repository = "https://github.com/printhor-labs/printhor"
 rust-version = "1.88"
 
 [workspace.dependencies]

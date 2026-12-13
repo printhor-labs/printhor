@@ -57,7 +57,7 @@ struct Context {
     git_rev: Option<String>,
 }
 
-const REPOSITORY: &str = "https://github.com/cbruiz/printhor.git";
+const REPOSITORY: &str = "https://github.com/printhor-labs/printhor.git";
 
 fn steps(os: Os, c: &Context) -> Vec<SetupStep> {
     let mut steps = Vec::new();

@@ -7,7 +7,7 @@
 
 # printhor-hwa-common-macros
 
-The procedural macros of the [Printhor](https://github.com/cbruiz/printhor) hardware abstraction
+The procedural macros of the [Printhor](https://github.com/printhor-labs/printhor) hardware abstraction
 layer. They are re-exported by [printhor-hwa-common](https://crates.io/crates/printhor-hwa-common),
 which is the crate to depend on.
 

@@ -154,7 +154,7 @@ fn unreachable_message(address: &str, error: &str) -> String {
 }
 
 /// How to get a checkout for the helper (the hosted app follows the newest release branch)
-const CLONE_COMMAND: &str = "git clone --recursive https://github.com/cbruiz/printhor";
+const CLONE_COMMAND: &str = "git clone --recursive https://github.com/printhor-labs/printhor";
 
 /// What to say when nothing answers, for a hosted page whose browser may block the local network
 async fn unreachable_reason(address: &str, error: &str) -> String {

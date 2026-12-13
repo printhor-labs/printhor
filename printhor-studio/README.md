@@ -32,8 +32,8 @@ The plan, the decisions and the progress are tracked in `../assistant_plan.md` (
 
 | Channel | Address | Built from |
 |---------|---------|------------|
-| Stable | <https://cbruiz.github.io/printhor/studio/> | the newest release branch (`release/<version>`) |
-| Beta | <https://cbruiz.github.io/printhor/studio/beta/> | the newest beta branch (`beta/<version>`) |
+| Stable | <https://printhor-labs.github.io/printhor/studio/> | the newest release branch (`release/<version>`) |
+| Beta | <https://printhor-labs.github.io/printhor/studio/beta/> | the newest beta branch (`beta/<version>`) |
 
 Both are published to GitHub Pages by `.github/workflows/studio-pages.yml` on every change of the
 studio in a release or beta branch, with the same branch scheme as the prebuilt firmwares (see
@@ -244,7 +244,7 @@ The helper builds a printhor checkout: it runs from one, also for the hosted app
 prebuilt helper). The first time, with [Rust](https://rustup.rs) installed:
 
 ```shell
-git clone --recursive https://github.com/cbruiz/printhor
+git clone --recursive https://github.com/printhor-labs/printhor
 cd printhor/printhor-studio
 ```
 
@@ -329,7 +329,7 @@ Options: `--port N` (default 7878), `--printhor <dir>` (another checkout), `--sa
 
 Security: it listens on `127.0.0.1` only. Every request needs the token (a new one with
 `--new-token`). Browser requests must come from an allowed origin: the development server
-(`http://127.0.0.1:8080`, `http://localhost:8080`) and the hosted PWA (`https://cbruiz.github.io`)
+(`http://127.0.0.1:8080`, `http://localhost:8080`) and the hosted PWA (`https://printhor-labs.github.io`)
 by default, others with `--allow-origin`, such as the address of a fork's own GitHub Pages. The `Host` header must name the helper itself (no DNS
 rebinding). Only catalog features and parameters reach cargo, with values checked against their
 type, and cargo runs without a shell. Downloads are HTTPS only and checked against SHA-256 sums;

@@ -1,7 +1,7 @@
 # Printhor Studio on GitHub Pages (see WEB_roadmap.md):
 #
-#   https://cbruiz.github.io/printhor/studio/       the stable app, from the newest release branch
-#   https://cbruiz.github.io/printhor/studio/beta/  the beta (STUDIO_CHANNEL=beta), from the newest beta branch
+#   https://printhor-labs.github.io/printhor/studio/       the stable app, from the newest release branch
+#   https://printhor-labs.github.io/printhor/studio/beta/  the beta (STUDIO_CHANNEL=beta), from the newest beta branch
 #
 # The branches follow the scheme of the prebuilt firmwares (see releasing.md and
 # `tools/cicd_build_firmware.sh --channel`): a `beta` segment in the name is a beta, a `release` one a

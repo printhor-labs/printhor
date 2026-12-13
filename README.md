@@ -1,8 +1,8 @@
 ![Minimum Rust: 1.99](https://img.shields.io/badge/Minimum%20Rust%20Version-1.99-green.svg)
 [![crates.io](https://img.shields.io/crates/v/prinThor.svg)](https://crates.io/crates/prinThor)
-![CI](https://github.com/cbruiz/printhor/actions/workflows/rust.yml/badge.svg)
-[![Printhor Studio](https://img.shields.io/badge/Printhor%20Studio-open-blue.svg)](https://cbruiz.github.io/printhor/studio/)
-[![Coverage Status](https://coveralls.io/repos/github/cbruiz/printhor/badge.svg?branch=main)](https://coveralls.io/github/cbruiz/printhor?branch=main)
+![CI](https://github.com/printhor-labs/printhor/actions/workflows/rust.yml/badge.svg)
+[![Printhor Studio](https://img.shields.io/badge/Printhor%20Studio-open-blue.svg)](https://printhor-labs.github.io/printhor/studio/)
+[![Coverage Status](https://coveralls.io/repos/github/printhor-labs/printhor/badge.svg?branch=main)](https://coveralls.io/github/printhor-labs/printhor?branch=main)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 ![Discord Shield](https://discordapp.com/api/guilds/1169965662618259456/widget.png?style=shield)
 
@@ -12,7 +12,7 @@
 
 <h3>Printhor: The highly reliable but not necessarily functional 3D printer and robotics firmware</h3>
 
-<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/cbruiz/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
+<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/printhor-labs/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
 
 # Overview
 
@@ -34,9 +34,9 @@ This one aims to provide a research environment, not strictly meant for producti
 
 This means that the main short-term goal is not to develop a production firmware for end users, but to provide an environment in which anyone can test and experiment with any concrete approach, to feed the community with good quality, state-of-the-art or innovative feature increments.
 
-**[Printhor Studio](https://cbruiz.github.io/printhor/studio/)** (Incubation) is a web app to configure, build and flash the firmware for your board: pick the board, the machine and its features, tune the parameters, and build it on your computer with a small local helper. See [printhor-studio/README.md](printhor-studio/README.md).
+**[Printhor Studio](https://printhor-labs.github.io/printhor/studio/)** (Incubation) is a web app to configure, build and flash the firmware for your board: pick the board, the machine and its features, tune the parameters, and build it on your computer with a small local helper. See [printhor-studio/README.md](printhor-studio/README.md).
 
-**[Printhor Studio Beta](https://cbruiz.github.io/printhor/studio/beta)** (Incubation) is a web app to configure, build and flash the firmware for your board: pick the board, the machine and its features, tune the parameters, and build it on your computer with a small local helper. See [printhor-studio/README.md](printhor-studio/README.md).
+**[Printhor Studio Beta](https://printhor-labs.github.io/printhor/studio/beta)** (Incubation) is a web app to configure, build and flash the firmware for your board: pick the board, the machine and its features, tune the parameters, and build it on your computer with a small local helper. See [printhor-studio/README.md](printhor-studio/README.md).
 
 ## Documentation (work in progress)
 
@@ -101,7 +101,7 @@ A Discord server has been created for informal discussions. Otherwise, GitHub Is
 
 ## Fast track
 
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/cbruiz/printhor?quickstart=1)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/printhor-labs/printhor?quickstart=1)
 
 A ready-to-use environment in the browser (`.devcontainer/devcontainer.json`): the Rust toolchain
 of `rust-toolchain.toml` with the embedded targets, the submodules and gnuplot. Then, for example,
@@ -112,7 +112,7 @@ of `rust-toolchain.toml` with the embedded targets, the submodules and gnuplot. 
 ### Checkout
 
 ```shell
-git clone https://github.com/cbruiz/printhor
+git clone https://github.com/printhor-labs/printhor
 cd printhor
 git submodule update --init --recursive
 ```
@@ -288,7 +288,7 @@ We are keeping it because it is clear and useful for a high level understanding.
 - [ ] Binary uploads
 - [ ] exFAT support would be great (FAT with long file names is supported).
 - [ ] MultiExtruder / tool change
-- [ ] Whatever you propose: just create an issue in github (https://github.com/cbruiz/printhor/issues). We'll see
+- [ ] Whatever you propose: just create an issue in github (https://github.com/printhor-labs/printhor/issues). We'll see
 
 # Customization
 

@@ -190,7 +190,7 @@ pub trait HwiContract: Sized {
 
     const FIRMWARE_NAME: &'static str = "PrinThor";
     const FIRMWARE_VERSION: &'static str = env!("CARGO_PKG_VERSION");
-    const FIRMWARE_URL: &'static str = "https://github.com/cbruiz/printhor";
+    const FIRMWARE_URL: &'static str = "https://github.com/printhor-labs/printhor";
     const MACHINE_UUID: &'static str = "00000000-0000-0000-0000-000000000000";
 
     cfg_if::cfg_if! {

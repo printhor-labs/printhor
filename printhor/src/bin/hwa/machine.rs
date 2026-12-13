@@ -19,7 +19,7 @@ impl MachineInfo {
         Self {
             firmware_name: "PrinThor",
             firmware_version: env!("CARGO_PKG_VERSION"),
-            firmware_url: "https://github.com/cbruiz/printhor",
+            firmware_url: "https://github.com/printhor-labs/printhor",
             machine_type: hwa::Contract::MACHINE_TYPE,
             machine_board: hwa::Contract::MACHINE_BOARD,
             machine_processor: hwa::Contract::MACHINE_PROCESSOR,

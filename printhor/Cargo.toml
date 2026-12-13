@@ -3,9 +3,9 @@ authors = ["Carlos Barrales Ruiz <cbruiz@gmail.com>"]
 edition = "2024"
 name = "prinThor"
 version = "0.1.0"
-repository = "https://github.com/cbruiz/printhor"
+repository = "https://github.com/printhor-labs/printhor"
 # A binary crate: docs.rs does not document it
-documentation = "https://github.com/cbruiz/printhor/tree/main/doc"
+documentation = "https://github.com/printhor-labs/printhor/tree/main/doc"
 license.workspace = true
 readme = "../README.md"
 keywords = ["3d-printer", "firmware", "gcode", "cnc", "embedded"]
