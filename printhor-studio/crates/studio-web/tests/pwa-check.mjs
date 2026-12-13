@@ -394,6 +394,9 @@ try {
   await setValue("document.getElementById('param-DEFAULT_HOME_OFFSET_FU-x')", "0");
   await click("document.querySelector('#param-X_HOME_TO_MAX button:nth-child(2)')");
   await setValue("document.getElementById('param-STEP_PLANNER_CLOCK_FREQUENCY-input')", "30000");
+  // The max step rate is a setting of every machine, not a low-level one: shown without the advanced view
+  const maxStepRate = await evaluate("({ advanced: document.getElementById('advanced-toggle')?.checked, shown: !!document.getElementById('param-MAX_STEP_RATE') })");
+  expect("max step rate outside the advanced view", maxStepRate, maxStepRate?.advanced === false && maxStepRate?.shown);
   await setValue("document.getElementById('param-U_SEGMENT_QUEUE_SIZE-input')", "64");
   await sleep(400);
   expect("RAM per unit shown", await evaluate("document.querySelector('#param-U_SEGMENT_QUEUE_SIZE .cost')?.textContent"), (await evaluate("document.querySelector('#param-U_SEGMENT_QUEUE_SIZE .cost')?.textContent || ''")).includes("B RAM per unit"));

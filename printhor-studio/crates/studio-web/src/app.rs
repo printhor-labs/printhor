@@ -476,6 +476,10 @@ impl Studio {
 
 #[component]
 pub fn App() -> impl IntoView {
+    // The language chosen (remembered, else the browser's) is shown once its texts are in: the page
+    // waits for them (see `show_lang`), in English meanwhile
+    let wanted = storage::load_lang().unwrap_or_else(|| Lang::negotiate([glue::browser_languages().as_str()]));
+    let texts_ready = RwSignal::new(i18n::has_table(wanted));
     let studio = Studio {
         catalog: RwSignal::new(None),
         catalog_error: RwSignal::new(None),
@@ -487,7 +491,7 @@ pub fn App() -> impl IntoView {
         section: RwSignal::new(String::new()),
         hot: RwSignal::new(None),
         advanced: RwSignal::new(storage::load_advanced()),
-        lang: RwSignal::new(storage::load_lang().unwrap_or_else(|| Lang::negotiate([glue::browser_languages().as_str()]))),
+        lang: RwSignal::new(if texts_ready.get_untracked() { wanted } else { Lang::En }),
         update_ready: RwSignal::new(false),
         can_install: RwSignal::new(false),
         online: RwSignal::new(true),
@@ -531,9 +535,17 @@ pub fn App() -> impl IntoView {
         now
     });
 
-    // The catalog: bundled with the app (and cached by the service worker for offline use)
+    // The catalog: bundled with the app (and cached by the service worker for offline use). Fetched
+    // along with the texts of the language, and applied after them (its notices are in that language)
     spawn_local(async move {
-        match glue::fetch("catalog.json").await.and_then(|json| Catalog::from_json(&json).map_err(|e| e.to_string())) {
+        let texts = async {
+            if !texts_ready.get_untracked() {
+                show_lang(studio, wanted).await;
+                texts_ready.set(true);
+            }
+        };
+        let ((), json) = futures::join!(texts, glue::fetch("catalog.json"));
+        match json.and_then(|json| Catalog::from_json(&json).map_err(|e| e.to_string())) {
             Ok(catalog) => {
                 // A saved configuration follows the profiles of this catalog (one renamed or removed);
                 // one for a board it lacks is dropped
@@ -623,6 +635,9 @@ pub fn App() -> impl IntoView {
 
     // A new language rebuilds the whole page (the state lives in the signals above)
     move || {
+        if !texts_ready.get() {
+            return ().into_any();
+        }
         studio.lang.track();
         i18n::set_lang(studio.lang.get_untracked());
         let page = move || {
@@ -975,6 +990,24 @@ fn StartOver() -> impl IntoView {
     }
 }
 
+/// Shows the texts in `lang` (the page is rebuilt in it). The web app does not carry the translations:
+/// the table of the language is fetched first (`Lang::table_file`, precached by the service worker
+/// for offline use). Without it the texts stay in the language shown, and a notice says why. Whether
+/// `lang` is shown
+async fn show_lang(studio: Studio, lang: Lang) -> bool {
+    if let Some(file) = lang.table_file().filter(|_| !i18n::has_table(lang))
+        && let Err(error) = glue::fetch(file).await.and_then(|json| i18n::load_table(lang, &json))
+    {
+        studio.notify(t!("The texts in {lang} could not be loaded: {error}", lang = lang.name(), error = error));
+        return false;
+    }
+    // A set rebuilds the page even with the same value
+    if studio.lang.get_untracked() != lang {
+        studio.lang.set(lang);
+    }
+    true
+}
+
 /// The language of the texts
 #[component]
 fn LangPicker() -> impl IntoView {
@@ -991,7 +1024,12 @@ fn LangPicker() -> impl IntoView {
             on:change=move |ev| {
                 if let Some(lang) = Lang::from_code(&event_target_value(&ev)) {
                     storage::store_lang(lang);
-                    studio.lang.set(lang);
+                    spawn_local(async move {
+                        // Not shown: the picker goes back to the language shown (the page is rebuilt)
+                        if !show_lang(studio, lang).await {
+                            studio.lang.notify();
+                        }
+                    });
                 }
             }
         >
