@@ -23,6 +23,8 @@
     <link data-trunk rel="copy-file" href="../../../doc/logo/printhor-icon.svg" data-target-path="icons" />
     <link data-trunk rel="copy-file" href="../../catalog/catalog.json" />
     <link data-trunk rel="copy-file" href="../../catalog/footprint.json" />
+    <!-- The translations, fetched for the language chosen (the wasm does not carry them) -->
+    <link data-trunk rel="copy-dir" href="../studio-core/i18n" />
     <script>
       // A build that cannot start (its WebAssembly does not instantiate, e.g. a stale file served by
       // the service worker of an older version): the waiting new version takes over (the page
@@ -74,9 +76,16 @@
             recover();
           }
         });
-        // Whatever the failure: the app mounts within moments of the page loading
+        // Whatever the failure: the app mounts within moments of its WebAssembly arriving. The page's
+        // load event does not wait for it (a slow link downloads it for longer than that), so the
+        // time counts from the end of its download (its resource timing entry)
         window.addEventListener("load", function () {
-          setTimeout(recover, 8000);
+          (function watch() {
+            var arrived = performance.getEntriesByType("resource").some(function (e) {
+              return /_bg\.wasm$/.test(e.name);
+            });
+            setTimeout(arrived ? recover : watch, arrived ? 8000 : 1000);
+          })();
         });
       })();
     </script>

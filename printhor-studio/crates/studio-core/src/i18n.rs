@@ -10,7 +10,12 @@
 //! helper for the request it answers. A test checks that every text marked in the sources and every
 //! text of the catalog has a translation in every table, and that no table keeps unused entries.
 //!
-//! Adding a language: a variant in [Lang], its table in `i18n/`, and its arm in `table`.
+//! The tables are built in, except in the web app (wasm): it serves them beside itself
+//! ([Lang::table_file]) and loads the one of the language chosen ([load_table]), so that a visitor
+//! downloads only the language they read.
+//!
+//! Adding a language: a variant in [Lang], its table in `i18n/`, and its arms in `slot`, [source] and
+//! [Lang::table_file].
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -40,6 +45,15 @@ impl Lang {
         match self {
             Lang::En => "English",
             Lang::Es => "Español",
+        }
+    }
+
+    /// The file of its translations, in this crate and beside the web app (`None` for English, the
+    /// source)
+    pub fn table_file(&self) -> Option<&'static str> {
+        match self {
+            Lang::En => None,
+            Lang::Es => Some("i18n/es.json"),
         }
     }
 
@@ -82,16 +96,28 @@ pub fn with_lang<T>(lang: Lang, f: impl FnOnce() -> T) -> T {
     result
 }
 
-/// The translations of a language (`None` for English, the source)
+/// The translations of a language (`None` for English, the source, and for a table the web app has
+/// not loaded)
 fn table(lang: Lang) -> Option<&'static HashMap<String, String>> {
+    let slot = slot(lang)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(json) = source(lang) {
+        return Some(slot.get_or_init(|| parse(json)));
+    }
+    slot.get()
+}
+
+/// Where the table of a language is kept (`None` for English)
+fn slot(lang: Lang) -> Option<&'static OnceLock<HashMap<String, String>>> {
     static ES: OnceLock<HashMap<String, String>> = OnceLock::new();
     match lang {
         Lang::En => None,
-        Lang::Es => Some(ES.get_or_init(|| parse(include_str!("../i18n/es.json")))),
+        Lang::Es => Some(&ES),
     }
 }
 
-/// The raw table of a language (the coverage test)
+/// The raw table of a language, built in (not in the web app: see [load_table])
+#[cfg(not(target_arch = "wasm32"))]
 pub fn source(lang: Lang) -> Option<&'static str> {
     match lang {
         Lang::En => None,
@@ -99,6 +125,24 @@ pub fn source(lang: Lang) -> Option<&'static str> {
     }
 }
 
+/// Whether the texts of `lang` can be shown: English, or a language with its table built in or
+/// loaded
+pub fn has_table(lang: Lang) -> bool {
+    lang == Lang::En || table(lang).is_some()
+}
+
+/// Loads the table of `lang` from its JSON (`{"English text": "translation"}`: the web app, from
+/// [Lang::table_file]). A table already there is kept
+pub fn load_table(lang: Lang, json: &str) -> Result<(), String> {
+    let Some(slot) = slot(lang) else {
+        return Ok(());
+    };
+    let table: HashMap<String, String> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let _ = slot.set(table);
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn parse(json: &str) -> HashMap<String, String> {
     serde_json::from_str(json).unwrap_or_default()
 }
@@ -155,6 +199,21 @@ pub(crate) mod tests {
         assert_eq!(Lang::negotiate(["fr-FR,es;q=0.9,en;q=0.8"]), Lang::Es);
         assert_eq!(Lang::negotiate(["de", "fr"]), Lang::En);
         assert_eq!(Lang::negotiate(["en-US", "es"]), Lang::En);
+    }
+
+    /// The file of every table is where the web app takes it from (index.html copies `i18n/` beside
+    /// itself), and a table that is not JSON is refused
+    #[test]
+    fn table_files() {
+        for lang in Lang::ALL {
+            match lang.table_file() {
+                Some(file) => assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join(file).is_file(), "{file}"),
+                None => assert_eq!(lang, Lang::En),
+            }
+            assert!(has_table(lang));
+        }
+        assert!(load_table(Lang::Es, "not a table").is_err());
+        assert!(load_table(Lang::En, "").is_ok());
     }
 
     #[test]

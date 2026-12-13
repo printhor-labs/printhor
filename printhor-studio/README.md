@@ -189,8 +189,10 @@ with-hot-end,with-hot-bed,with-fan-layer,with-motion-cartessian-kinematics,...
   (`{"English text": "translation"}`, `{name}` placeholders kept). A test fails when a marked text
   or a catalog label has no translation, when a table keeps an unused entry, or when a placeholder
   is lost. The documentation comments of the printhor sources ("Notes from the source") stay in
-  English. Adding a language: a variant in `studio_core::i18n::Lang`, its JSON table, its arm in
-  `i18n::table`.
+  English. The web app does not carry the tables: it serves them beside itself (`i18n/<code>.json`,
+  precached for offline use) and fetches the one of the language chosen before showing it. The
+  helper has them built in. Adding a language: a variant in `studio_core::i18n::Lang`, its JSON
+  table, its arms in `i18n::slot`, `i18n::source` and `Lang::table_file`.
 - The "Advanced" switch of the header (every page, remembered) shows the low-level options: the
   diagnostics and development features, the advanced parameters, loading a firmware by hand on
   the Flash step, and the features this board and purpose rarely need (`machine::feature_is_advanced`:
