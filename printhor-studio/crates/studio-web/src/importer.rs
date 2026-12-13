@@ -29,9 +29,7 @@ pub fn ImportButton() -> impl IntoView {
             title=t!("Import the settings of a machine from its Klipper (printer.cfg) or Marlin (Configuration.h) configuration")
             on:click=move |_| open.set(true)
         >
-            // A narrow header shows the short label, to keep the three buttons on one line
-            <span class="label-long">{t!("\u{2b06} Import Klipper / Marlin")}</span>
-            <span class="label-short">{t!("\u{2b06} Import")}</span>
+            {t!("\u{2b06} Import Klipper / Marlin")}
         </button>
         // In the body, not in the header: its stacking context (and, on a phone, the transform of the
         // pager it is in) would put the dialog under the footer bar
@@ -369,7 +367,7 @@ fn ImportDialog(open: RwSignal<bool>) -> impl IntoView {
                         <table class="import-table import-pins">
                             <thead>
                                 <tr>
-                                    <th><span class="visually-hidden">{t!("Status")}</span></th>
+                                    <th></th>
                                     <th>{t!("Function")}</th>
                                     <th>{t!("In the files")}</th>
                                     <th>{t!("printhor")}</th>
@@ -444,10 +442,10 @@ fn ImportDialog(open: RwSignal<bool>) -> impl IntoView {
                     }
                 }
             >
-                <div class="panel-head modal-head">
+                <header class="panel-head modal-head">
                     <h2 id="import-title">{t!("Import a Klipper or Marlin configuration")}</h2>
                     <button class="btn btn-small" aria-label=t!("Close") on:click=move |_| close()>"\u{2715}"</button>
-                </div>
+                </header>
                 <div class="panel-body import-body">
                     <p class="muted small">
                         {t!("Klipper: printer.cfg (and the files it includes, to read them too). Marlin: Configuration.h and Configuration_adv.h. Importing replaces the configuration being edited with one for the board picked, with the settings of the files.")}
@@ -468,17 +466,7 @@ fn ImportDialog(open: RwSignal<bool>) -> impl IntoView {
                 </div>
                 <footer class="modal-foot">
                     <div class="row-actions modal-actions">
-                        <button
-                            class="btn btn-primary"
-                            id="import-apply"
-                            disabled=move || !can_import()
-                            title=move || match applied.get() {
-                                Some(Ok(_)) => None,
-                                Some(Err(e)) => Some(e),
-                                None => Some(t!("Choose the files of the configuration first.")),
-                            }
-                            on:click=do_import
-                        >
+                        <button class="btn btn-primary" id="import-apply" disabled=move || !can_import() on:click=do_import>
                             {t!("Import")}
                         </button>
                         <button class="btn" on:click=move |_| close()>{t!("Cancel")}</button>

@@ -145,15 +145,6 @@ pub fn PageHead(#[prop(into)] title: String, #[prop(optional)] children: Option<
     }
 }
 
-/// The tooltip of a control: `what` it does and, while it cannot be used, why not (a control the
-/// user cannot use always says why)
-pub fn tip(what: &str, why: Option<String>) -> String {
-    match why {
-        Some(why) => t!("{what}: not possible now. {why}", what = what, why = why),
-        None => what.to_string(),
-    }
-}
-
 /// The button to the next step (disabled until that step can be opened)
 #[component]
 pub fn NextButton(from: Step) -> impl IntoView {
@@ -167,7 +158,6 @@ pub fn NextButton(from: Step) -> impl IntoView {
                 class:disabled=move || !enabled()
                 href=Route::step(next).href()
                 aria-disabled=move || (!enabled()).to_string()
-                title=move || studio.step_blocked(next)
                 on:click=move |ev| {
                     ev.prevent_default();
                     if enabled() {
@@ -245,18 +235,8 @@ impl IndexEntry {
 #[component]
 pub fn SectionIndex(step: Step, #[prop(into)] entries: Signal<Vec<IndexEntry>>) -> impl IntoView {
     let studio = use_studio();
-    // The current entry always shows: the index scrolls to it when it changes (the index is as high
-    // as the part of the window the page shows, its entries scroll inside it)
-    let nav = NodeRef::<leptos::html::Nav>::new();
-    Effect::new(move |_| {
-        studio.section.track();
-        entries.track();
-        if let Some(nav) = nav.get() {
-            crate::glue::reveal_current(&nav);
-        }
-    });
     view! {
-        <nav class="section-index" aria-label=t!("Sections") node_ref=nav>
+        <nav class="section-index" aria-label=t!("Sections")>
             <For each=move || entries.get() key=|e| (e.id.clone(), e.label.clone(), e.badge.clone(), e.busy) let:entry>
                 {
                     let route = Route::section(step, &entry.id);
@@ -303,7 +283,7 @@ pub fn ChoiceCard(
             class=class
             role="button"
             tabindex=move || if disabled.get() { "-1" } else { "0" }
-            title=(!title.is_empty()).then_some(title)
+            title=title
             class:selected=move || selected.get()
             aria-pressed=move || selected.get().to_string()
             aria-disabled=move || disabled.get().to_string()

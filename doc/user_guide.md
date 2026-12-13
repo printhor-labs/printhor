@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
-</p>
-
 # User guide
 
 How to build, flash, configure and calibrate printhor on a supported board, and what to do when
@@ -141,24 +137,14 @@ A typical order for a printer:
    [developers guide](developers_guide.md#tools)): it simulates it and plots the energy per mm along
    the path. On an FDM printer the laser (or the spindle) is one more tool, `T1` with one extruder:
    selected, the G-code positions are those of its tip, offset from the probe by `M218 T1 X Y Z`
-   (from the nozzle without a probe; X -70 by default, `DEFAULT_LASER_SPINDLE_OFFSET_FU`; stored
-   with `M500`; `T0` switches it off and selects the nozzle again). See
+   (from the nozzle without a probe; stored with `M500`; `T0` switches it off and selects the
+   nozzle again). See
    [COORDINATE_SYSTEM.md](COORDINATE_SYSTEM.md#4b-the-laserspindle-tool-of-an-fdm-machine).
    The focus height: the **Laser focus height** test of Printhor Studio (Calibration tests) burns a
    row of short cuts at the origin or at the center of the bed, each with the focus at a Z offset
    from the surface of the material (its thickness). The thinnest, sharpest cut corrects the height
    of the tool, so that the G-code Z is the height of the focus: `M218 Z` of the laser of an FDM
    printer, `M851 Z` of a laser engraver with a probe, `M206 Z` without one (then `M500`).
-   Then the power: the **Laser power** test burns a row of small squares with the focus on the
-   surface, each at a power. To cut, the first square that falls out of the sheet; to engrave, the
-   one with the mark wanted: its power at that speed goes to the CAM (no setting of the firmware).
-   On a 3D printer with a laser, the **Laser cut on a print** test prints rectangles a few layers
-   high (solid, zig-zag lines) and cuts on each a circle with two orthogonal diameters, its focus on
-   the top of the print, each at a power: how many layers each cut goes through gives the power that
-   cuts only one layer, or several. The eyes beside the title of each test draw what it makes in the
-   3D schematic: one eye its single result, two its row of results, even before it can be printed
-   (not connected, out of the reach of the laser, a feature the build lacks). A button that cannot
-   be used says why when the pointer rests on it.
 9. **CNC: planes and coolant**. The arcs (`G2`/`G3`) follow the plane selected with `G17` (XY, the
    default), `G18` (ZX: center offsets `K`/`I`) or `G19` (YZ: `J`/`K`), as LinuxCNC and GRBL. With
    `with-coolant` (off by default), `M7` (mist) and `M8` (flood) switch on a power output, `M9` off,

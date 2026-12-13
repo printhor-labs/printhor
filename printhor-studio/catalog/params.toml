@@ -254,8 +254,8 @@ label = "Highest volumetric flow limit"
 unit = "mm³/s"
 group = "dynamics"
 min = 1
-max = 65535
-help = "The highest flow limit that M200 L takes, as Marlin's VOLUMETRIC_EXTRUDER_LIMIT_MAX: a larger L is refused. By default, the flow of the max speed of the extruder on the filament diameter (their defaults, rounded up: 722 mm³/s with 300 mm/s and 1.75 mm), so that no flow the extruder can feed is refused. The Maximum volumetric flow test (Calibration tests) proposes it when its best result is above."
+max = 1000
+help = "The highest flow limit that M200 L takes, as Marlin's VOLUMETRIC_EXTRUDER_LIMIT_MAX (20 by default): a larger L is refused. Raise it for a high flow hot-end (a Volcano melts ~30 mm³/s); the Maximum volumetric flow test (Calibration tests) proposes it when its best result is above."
 
 [params.MESH_LEVELING_POINTS_X]
 label = "Bed mesh points along X"
@@ -536,7 +536,7 @@ help = "With the layer fan in dynamic mode (M106 D1), the M106 power is its mini
 
 [params.TMC_INTERPOLATE_ALL_AXES]
 label = "TMC interpolation on every axis"
-help = "The Trinamic drivers interpolate each micro-step to 256 (MicroPlyer, CHOPCONF.intpol): quieter motors at low step rates, at the cost of a lag of up to ~1 micro-step. On: every axis, the extruder included. Off (the default): none."
+help = "The Trinamic drivers interpolate each micro-step to 256 (MicroPlyer, CHOPCONF.intpol): quieter motors at low step rates, at the cost of a lag of up to ~1 micro-step. On: every axis, the extruder included. Off: none."
 
 # Low-level
 

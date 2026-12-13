@@ -950,57 +950,19 @@ impl RetractionConfig {
 #[const_env::env_item("DEFAULT_FILAMENT_DIAMETER_MM")]
 const DEFAULT_FILAMENT_DIAMETER_MM: f32 = 1.75;
 
-// A literal (`0`: computed, see [VOLUMETRIC_LIMIT_MAX]): `const_env` replaces only a literal, and
-// a build that sets the variable would not compile with an expression as the initializer
 /// The highest volumetric flow limit (world units³/s) that `M200 L` takes (Marlin's
-/// `VOLUMETRIC_EXTRUDER_LIMIT_MAX`). A larger `L` is refused (`?L value out of range`). `0`, the
-/// default: the flow of the default max feed rate of the extruder on the default filament
-/// ([default_volumetric_limit_max]: 722 with 300 mm/s and 1.75 mm), so that no flow the extruder
-/// can feed is refused. Overridable at build time
+/// `VOLUMETRIC_EXTRUDER_LIMIT_MAX`, 20 as its default). A larger `L` is refused (`?L value out of
+/// range`): high flow hot ends melt more (a Volcano ~30 mm³/s). Overridable at build time
 #[cfg(feature = "with-volumetric-extrusion")]
 #[const_env::env_item("VOLUMETRIC_EXTRUDER_LIMIT_MAX")]
-const VOLUMETRIC_EXTRUDER_LIMIT_MAX: u16 = 0;
-
-/// The highest volumetric flow limit `M200 L` takes: [VOLUMETRIC_EXTRUDER_LIMIT_MAX], or the flow
-/// of the extruder's default max feed rate when it is `0` ([resolve_volumetric_limit_max])
-#[cfg(feature = "with-volumetric-extrusion")]
-const VOLUMETRIC_LIMIT_MAX: u16 = resolve_volumetric_limit_max(VOLUMETRIC_EXTRUDER_LIMIT_MAX);
-
-/// The highest flow limit of a [VOLUMETRIC_EXTRUDER_LIMIT_MAX] setting: the setting, or with `0`
-/// the flow of the default max feed rate of the extruder ([default_volumetric_limit_max])
-#[cfg(feature = "with-volumetric-extrusion")]
-const fn resolve_volumetric_limit_max(setting: u16) -> u16 {
-    if setting == 0 { default_volumetric_limit_max() } else { setting }
-}
-
-/// The flow (world units³/s) of the default max feed rate of the extruder (`DEFAULT_MAX_SPEED_PS`
-/// E, `M203 E`) on a filament of the default diameter ([DEFAULT_FILAMENT_DIAMETER_MM]): the feed
-/// rate times the cross-section of the filament, rounded up (at least 1, at most 65535). Marlin's
-/// 20 without an extruder speed
-#[cfg(feature = "with-volumetric-extrusion")]
-const fn default_volumetric_limit_max() -> u16 {
-    let speed = match Contract::DEFAULT_MAX_SPEED_PS.e {
-        Some(speed) => speed.const_f64(),
-        None => 0.0,
-    };
-    let radius = DEFAULT_FILAMENT_DIAMETER_MM as f64 / 2.0;
-    let flow = speed * core::f64::consts::PI * radius * radius;
-    if flow.is_nan() || flow <= 0.0 {
-        20
-    } else if flow >= u16::MAX as f64 {
-        u16::MAX
-    } else {
-        let whole = flow as u16;
-        if (whole as f64) < flow { whole + 1 } else { whole }
-    }
-}
+const VOLUMETRIC_EXTRUDER_LIMIT_MAX: u16 = 20;
 
 /// The volumetric flow limit (world units³/s) at boot and after `M502` (Marlin's
 /// `DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT`): the filament feed rate of the extruding moves is capped to
 /// `limit / A`, the cross-section `A` of the filament (see [VolumetricConfig::limit]). `0`, the
 /// default: unlimited. The maximum flow of the hot-end (Studio's "Maximum volumetric flow" test
 /// finds it): a standard one melts ~10-15 mm³/s of PLA, a Volcano ~30. Up to
-/// [VOLUMETRIC_LIMIT_MAX]. Overridable at build time; `M200 L` changes it and `M500`
+/// [VOLUMETRIC_EXTRUDER_LIMIT_MAX]. Overridable at build time; `M200 L` changes it and `M500`
 /// stores it
 #[cfg(feature = "with-volumetric-extrusion")]
 #[const_env::env_item("DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT")]
@@ -1008,11 +970,11 @@ const DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT: f32 = 0.0;
 
 #[cfg(feature = "with-volumetric-extrusion")]
 const _: () = assert!(
-    DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT >= 0.0 && DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT <= VOLUMETRIC_LIMIT_MAX as f32,
+    DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT >= 0.0 && DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT <= VOLUMETRIC_EXTRUDER_LIMIT_MAX as f32,
     "DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT must be within 0 and VOLUMETRIC_EXTRUDER_LIMIT_MAX (M200 L would refuse it)"
 );
 
-/// The refusal of a larger `M200 L` (Marlin's message), with [VOLUMETRIC_LIMIT_MAX]:
+/// The refusal of a larger `M200 L` (Marlin's message), with [VOLUMETRIC_EXTRUDER_LIMIT_MAX]:
 /// written at compile time, a plain string at runtime
 #[cfg(feature = "with-volumetric-extrusion")]
 const LIMIT_REFUSAL_BYTES: ([u8; 38], usize) = {
@@ -1026,11 +988,11 @@ const LIMIT_REFUSAL_BYTES: ([u8; 38], usize) = {
     }
     // The digits of the maximum (at most 5), from the most significant one
     let mut divisor = 10_000;
-    while divisor > 1 && VOLUMETRIC_LIMIT_MAX / divisor == 0 {
+    while divisor > 1 && VOLUMETRIC_EXTRUDER_LIMIT_MAX / divisor == 0 {
         divisor /= 10;
     }
     while divisor > 0 {
-        line[n] = b'0' + (VOLUMETRIC_LIMIT_MAX / divisor % 10) as u8;
+        line[n] = b'0' + (VOLUMETRIC_EXTRUDER_LIMIT_MAX / divisor % 10) as u8;
         n += 1;
         divisor /= 10;
     }
@@ -1127,8 +1089,8 @@ impl VolumetricConfig {
         }
     }
 
-    /// The highest flow limit `M200 L` takes ([VOLUMETRIC_LIMIT_MAX])
-    pub const LIMIT_MAX: u16 = VOLUMETRIC_LIMIT_MAX;
+    /// The highest flow limit `M200 L` takes ([VOLUMETRIC_EXTRUDER_LIMIT_MAX])
+    pub const LIMIT_MAX: u16 = VOLUMETRIC_EXTRUDER_LIMIT_MAX;
 
     /// Whether `M200 L` takes `limit`: from 0 (unlimited) to [Self::LIMIT_MAX]
     pub fn accepts_limit(limit: Real) -> bool {
@@ -1218,35 +1180,3 @@ impl MotionConfigContent {
 
 #[cfg(all(feature = "with-volumetric-extrusion", not(feature = "with-e-axis")))]
 compile_error!("feature `with-volumetric-extrusion` requires `with-e-axis`");
-
-#[cfg(all(test, feature = "with-volumetric-extrusion"))]
-mod volumetric_limit_tests {
-    use super::*;
-
-    #[test]
-    fn a_zero_setting_takes_the_flow_of_the_extruder() {
-        assert!(default_volumetric_limit_max() > 0);
-        assert_eq!(resolve_volumetric_limit_max(0), default_volumetric_limit_max());
-    }
-
-    #[test]
-    fn a_set_limit_is_taken_as_it_is() {
-        assert_eq!(resolve_volumetric_limit_max(35), 35);
-        assert_eq!(resolve_volumetric_limit_max(1), 1);
-        assert_eq!(resolve_volumetric_limit_max(u16::MAX), u16::MAX);
-    }
-
-    /// The build takes its setting, or without one (the literal default, `0`) the flow of the
-    /// extruder: in `M200 L`'s bound and in its refusal. A build that sets
-    /// `VOLUMETRIC_EXTRUDER_LIMIT_MAX` compiles (the default is a literal `const_env` replaces)
-    #[test]
-    fn the_build_takes_its_setting_or_the_flow_of_the_extruder() {
-        let expected = match option_env!("VOLUMETRIC_EXTRUDER_LIMIT_MAX") {
-            None => default_volumetric_limit_max(),
-            Some(setting) => resolve_volumetric_limit_max(setting.parse().expect("a u16")),
-        };
-        assert_eq!(VolumetricConfig::LIMIT_MAX, expected);
-        let refusal = alloc::format!("echo:?L value out of range (0-{}).\n", expected);
-        assert_eq!(VolumetricConfig::LIMIT_REFUSAL, refusal.as_str());
-    }
-}

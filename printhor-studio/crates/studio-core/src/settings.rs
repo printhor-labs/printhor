@@ -262,14 +262,10 @@ mod tests {
         let script = settings_gcode(&r, SettingsScope::Changed);
         assert!(script.contains("M200 L14.5 ;") && script.contains("M500"), "{script}");
         assert_eq!(r.env().unwrap().get("DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT").map(String::as_str), Some("14.5"));
-        // Above what M200 L takes (by default, the flow of the max speed of the extruder: 722 mm³/s
-        // at 300 mm/s on 1.75 mm): the firmware does not build
-        spec.overrides.insert("DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT".into(), ParamValue::Scalar("725".into()));
-        assert!(crate::validate::validate(&catalog, &spec).iter().any(|i| i.code == "flow-limit"));
-        spec.overrides.insert("VOLUMETRIC_EXTRUDER_LIMIT_MAX".into(), ParamValue::Scalar("730".into()));
-        assert!(!crate::validate::validate(&catalog, &spec).iter().any(|i| i.code == "flow-limit"));
-        spec.overrides.insert("VOLUMETRIC_EXTRUDER_LIMIT_MAX".into(), ParamValue::Scalar("30".into()));
+        // Above what M200 L takes: the firmware does not build
         spec.overrides.insert("DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT".into(), ParamValue::Scalar("25".into()));
+        assert!(crate::validate::validate(&catalog, &spec).iter().any(|i| i.code == "flow-limit"));
+        spec.overrides.insert("VOLUMETRIC_EXTRUDER_LIMIT_MAX".into(), ParamValue::Scalar("30".into()));
         assert!(!crate::validate::validate(&catalog, &spec).iter().any(|i| i.code == "flow-limit"));
         // Without volumetric extrusion: no M200
         spec.extra_features.retain(|f| f != "with-volumetric-extrusion");

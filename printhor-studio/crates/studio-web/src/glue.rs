@@ -34,8 +34,6 @@ extern "C" {
     #[wasm_bindgen(js_name = scroll_to)]
     fn scroll_to_js(ids: &str, focus: bool, smooth: bool);
     fn watch_sections(on_change: &Closure<dyn Fn(String)>) -> js_sys::Function;
-    #[wasm_bindgen(js_name = reveal_current)]
-    fn reveal_current_js(nav: &web_sys::Element);
     pub fn capture_pointer(element: &web_sys::Element, pointer_id: i32);
     pub fn local_flag(key: &str, fallback: bool) -> bool;
     pub fn set_local_flag(key: &str, value: bool);
@@ -241,12 +239,6 @@ pub fn on_section_change(callback: impl Fn(String) + 'static) -> js_sys::Functio
     let refresh = watch_sections(&closure);
     closure.forget();
     refresh
-}
-
-/// Scrolls the index of the sections, and only it, until its current entry shows (the page does
-/// not move)
-pub fn reveal_current(nav: &web_sys::Element) {
-    reveal_current_js(nav);
 }
 
 /// Phones: calls back with +1 (the next tab) or -1 (the previous one) when the app is swiped

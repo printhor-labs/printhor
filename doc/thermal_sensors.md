@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
-</p>
-
 # The thermal sensors
 
 The hot-end and the hot-bed (`with-hot-end`, `with-hot-bed`) read an NTC thermistor through the ADC
@@ -158,7 +154,7 @@ chamber) with the derivative on the measurement and anti-windup, updated every 5
 10 ºC from the target the heater runs full on or off. Defaults: hot-end Kp 21.73, Ki 1.54, Kd 76.55;
 bed Kp 462.1, Ki 85.47, Kd 624.59; chamber Kp 37.04, Ki 1.40, Kd 655.17. Tune them with `M303`
 (relay autotune) and store them with `M500`: see
-[PID_AUTOTUNE.md](https://github.com/printhor-labs/printhor/blob/main/doc/PID_AUTOTUNE.md).
+[PID_AUTOTUNE.md](https://github.com/cbruiz/printhor/blob/main/doc/PID_AUTOTUNE.md).
 
 The defaults are build-time parameters: `HOT_END_PID_KP`, `HOT_END_PID_KI`, `HOT_END_PID_KD`, and
 `HOT_BED_PID_*` and `CHAMBER_PID_*` alike (a board may have its own: the MKS Robin Nano V1.2 takes

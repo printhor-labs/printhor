@@ -1,65 +1,10 @@
-<p align="center">
-  <img src="../../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
-</p>
-
 # SKR Mini E3 V3 — step generation performance
-
-## Recommended build (2026-12-13)
-
-**For the best performance, use `float-point-f32-qfplib-impl` with `motion-in-ram`, and the step
-ticker at 40 kHz / 125 Hz / 16 windows.**
-
-- `firmwares/P3Steel-skr_mini_e3_v3.conf` builds it since 2026-12-13.
-- `motion-in-ram` is on by default on this board (`skr_mini_e3_v3_base`), and so are those
-  frequencies. The precision is not: add `float-point-f32-qfplib-impl` to the features (in
-  Printhor Studio, the precision *32-bit float, Qfplib-M0*).
-
-| Build (P3Steel conf) | Planner, per move¹ | Curve of 1 mm chords² | Step tick CPU | Static RAM (stack left) | Code before bank 2 | Licence |
-|---|---|---|---|---|---|---|
-| **Qfplib + `motion-in-ram`** | **0.87 ms** | **1.48 s** | **12 %** | 85.4 KB (42.6 KB) | 51.2 KB | GPL v2 |
-| Qfplib, the code in flash | 1.01 ms | 1.63 s | 15 % | 37.7 KB (90.3 KB) | 3.8 KB | GPL v2 |
-| f32 + `motion-in-ram` (the conf until 2026-12-13) | 1.85 ms | 2.23 s | 12 % | 79.8 KB (48.2 KB) | 50.3 KB | MIT |
-| f32, the code in flash | 2.19 ms | 2.38 s | 15 % | 37.7 KB (90.3 KB) | 8.5 KB | MIT |
-
-¹ `M801`'s chaining of the pen-test, per move.
-² `poly1`: 251 chords of 1 mm at 300 mm/s, the average of two runs. The long moves take the same
-time with all four builds.
-
-**Why:**
-- **Qfplib doubles the speed of the planner.** In `M801` the profiles are 1.65–1.89 times faster,
-  and the step windows and the chaining 2.1–2.2 times. In the jobs (`M800`), the curves of short
-  segments run about 1.5 times faster. On this board the planner is the limit on such curves, and
-  it holds the CPU half as long.
-- **`motion-in-ram` adds 13–19 % to the planner.**
-  - The step tick takes 12 % of the CPU instead of 15 %.
-  - The code ends ~50 KB before the second flash bank. Without the feature, Qfplib leaves only
-    3.8 KB: mesh leveling or the diagnostics would cross into the second bank. The prefetch then
-    goes off, and everything runs about twice as slow.
-- **The step ticker, not the step engine (`step-engine-dma`).** The engine takes 2.5 times the CPU
-  (30 % against 12 % on the same batch) and caps the moves at 28 K steps/s (see
-  [Step engine against the step ticker](#step-engine-against-the-step-ticker-on-a-batch-of-moves-the-motors-powered-2026-12-10)).
-- **Not the fixed point (`fixed-point-i64-impl`).** On 2026-12-10 it was 2.2–3.6 times slower
-  than f32 in the planner, and it did not boot with `motion-in-ram`: not enough RAM.
-- **Qfplib's deviations from IEEE 754** (a NaN becomes an infinity, a denormal becomes zero) did
-  not change the jobs. The positions were exact, and the 22 s batch's plan differed by 3 ms.
-
-**When to choose another build:**
-- **The firmware must stay MIT:** f32 + `motion-in-ram`, the defaults of the board
-  (`float-point-f32-impl` in place of Qfplib in the conf). Qfplib is GPL v2, and so is a firmware
-  built with it.
-- **RAM is short:** Qfplib with the code in flash. It still beats f32 in RAM on every curve
-  (1.26–1.48 times faster), but only in a lean build. Check that `__etext` stays below
-  0x0804_0000.
-
-The measurements are in
-[Math backend](#math-backend-f32-against-qfplib-with-and-without-motion-in-ram-2026-12-13) (`M801`
-and `M800`). The frequencies are discussed below.
-
-## Frequencies: recommendation
 
 Which interpolation and sampling frequencies give this board the best combination of **speed** and
 **step signal quality**. Measured on 2026-11-27 on the board (STM32G0B1RE: Cortex-M0+ at 64 MHz,
 no FPU), mounted on an Ender-3.
+
+## Recommendation
 
 | Profile | Interpolation `STEP_PLANNER_CLOCK_FREQUENCY` | Sampling `MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY` | Step queue `U_SEGMENT_QUEUE_SIZE` | Max feed rate¹ | Step timing jitter² at 150 / 300 mm/s | Step ticker CPU³ |
 |---|---|---|---|---|---|---|
@@ -150,13 +95,9 @@ interpolation: 40000 Hz (25 us period)`.
 
 ## Code in RAM (`motion-in-ram`)
 
-Added on 2026-12-08, a default of the board (`skr_mini_e3_v3_base`): off by default from
-2026-12-10, on again since 2026-12-13. `firmwares/P3Steel-skr_mini_e3_v3.conf` has it too.
-`M801` measured it on 2026-12-13 (see [Math backend](#math-backend-f32-against-qfplib-with-and-without-motion-in-ram-2026-12-13)):
-it makes the planner and the step windows 13–19 % faster, with either math backend. In the jobs
-(`M800`, [same section](#the-jobs-m800-the-motors-powered-2026-12-13)), the step tick takes 12 % of
-the CPU instead of 15 %, and the curves of short segments run 7–16 % faster. The long moves take
-the same time.
+Added on 2026-12-08. Off by default since 2026-12-10 (no longer in `skr_mini_e3_v3_base`): add it
+to the features. `firmwares/P3Steel-skr_mini_e3_v3.conf` still has it.
+Not measured on the board yet: see [A/B test](#ab-test) below.
 
 **Why.** The flash of the STM32G0B1 has two wait states at 64 MHz. Its prefetch hides them on
 straight-line code, but the firmware only turns it on while the whole code (up to `__etext`) sits in
@@ -676,147 +617,6 @@ kind of interrupt, the last column the final one, without it):
 - **Each interrupt is now at most 32 units of work, ~15 µs each.** A smaller budget would shorten
   the longest one at the cost of more refills.
 
-## Math backend: f32 against Qfplib, with and without `motion-in-ram` (2026-12-13)
-
-The computing power of the two `f32` backends of this board: `float-point-f32-impl`, which uses
-the compiler's soft-float routines (compiler-builtins), and `float-point-f32-qfplib-impl`, which
-uses Qfplib-M0, hand-written for the Cortex-M0/M0+ (`printhor-qfplib`). Each one was measured with
-and without `motion-in-ram`.
-
-**Setup.**
-- Tree 1484b9e (`dev/0.1.0`), unchanged.
-- Four images of the P3Steel conf (40 kHz, 125 Hz, 16 windows) without `with-trinamic`, plus
-  `mcu-bench` and `debug-skip-homing`. They differ only in the backend and in `motion-in-ram`.
-- In all four the code ends in the first flash bank, so the prefetch is on.
-- The 24 V supply off, the machine idle, no homing.
-- `M801` three times per image, after a reset: medians, spread under 0.2 % (but see ¹).
-
-| Image | `.text` | `.ram_code` | Static RAM (stack left) | Flash image | Code before bank 2 |
-|---|---|---|---|---|---|
-| f32, `motion-in-ram` (the conf's until 2026-12-13) | 198120 B | 44560 B | 83.1 KB (44.9 KB) | 260556 B | 55640 B |
-| f32, without | 243444 B | — | 37.0 KB (91.0 KB) | 258660 B | 10316 B |
-| Qfplib, `motion-in-ram` | 197316 B | 49228 B | 87.6 KB (40.4 KB) | 264424 B (+3868) | 56444 B |
-| Qfplib, without | 247352 B | — | 37.0 KB (91.0 KB) | 262564 B (+3904) | 6408 B |
-
-| `M801` | f32, RAM | f32, flash | Qfplib, RAM | Qfplib, flash | Qfplib speed-up (RAM / flash) |
-|---|---|---|---|---|---|
-| `Real` add | 3.01 µs | 3.45 µs | 1.89 µs | 1.81 µs | 1.60× / 1.91× |
-| `Real` mul | 3.52 µs | 3.41 µs | 1.63 µs | 1.48 µs | 2.16× / 2.31× |
-| `Real` div | 4.61 µs | 4.70 µs | 2.02 µs | 1.98 µs | 2.28× / 2.37× |
-| `Real` cmp | 1.53 µs | 1.36 µs | 1.31 µs | 1.16 µs | 1.17× / 1.18× |
-| `Real` sqrt | 11.75 µs | 12.82 µs | 2.24 µs | 2.22 µs | 5.26× / 5.78× |
-| `Real` cbrt | 130.5 µs | 143.7 µs | 41.6 µs | 44.3 µs | 3.14× / 3.24× |
-| `Real` sin | 42.7 µs | 45.9 µs | 9.67 µs | 12.39 µs | 4.41× / 3.70× |
-| Profile 0.55 mm, 0 → 0 | 0.507 ms | 0.601 ms | 0.288 ms | 0.337 ms | 1.76× / 1.79× |
-| Profile 0.55 mm, 60 → 60 | 0.472 ms | 0.558 ms | 0.255 ms | 0.295 ms | 1.85× / 1.89× |
-| Profile 0.55 mm, 20 → 80 | 0.221 ms | 0.259 ms | 0.122 ms | 0.142 ms | 1.81× / 1.82× |
-| Profile 50 mm, 0 → 0 | 0.332 ms | 0.394 ms | 0.202 ms | 0.234 ms | 1.65× / 1.69× |
-| Profile 0.55 mm, blend 60 → 70 | 0.217 ms | 0.250 ms | 0.122 ms | 0.139 ms | 1.77× / 1.80× |
-| Profile 0.55 mm, blend 70 → 60 | 0.218 ms | 0.250 ms | 0.122 ms | 0.139 ms | 1.78× / 1.80× |
-| Step window (sample + interpolation) | 0.512 ms | 0.609 ms | 0.241 ms | 0.282 ms | 2.13× / 2.16× |
-| Chaining (pen-test), per move | 1.85 ms | 2.19 ms | 0.87 ms | 1.01 ms | 2.13× / 2.17× |
-| Chaining (pen-test), one run | 11.56 ms | 13.70 ms | 5.41 ms | 6.29 ms | 2.14× / 2.18× |
-| Step tick, 1 / 4 motors (cycles) | 223 / 316 | 280 / 376 | 223 / 316 | 280 / 376 | = |
-| Step rate, 1 / 3 steppers | 306 K / 708 K | 245 K / 587 K | 306 K¹ / 708 K | 245 K / 587 K | = |
-
-¹ One of the three runs found 215 K (298 cycles), a run disturbed by another interrupt. The other
-two runs, and the f32 image with the same tick, found 306 K.
-
-- **Qfplib doubles the speed of the planner.** The motion profiles are 1.65–1.89 times faster,
-  and the step windows and the chaining 2.1–2.2 times. Its multiplication and division are
-  2.2–2.4 times faster than the compiler's, its addition 1.6–1.9 times. Its square root, sine and
-  cube root are 3–6 times faster. Its comparison is only 1.2 times faster.
-- **`motion-in-ram` adds 13–19 % on top, with either backend** (f32 1.15–1.19×, Qfplib 1.13–1.17×
-  in the planner). It also takes ~60 cycles off each step tick: 306 K against 245 K steps/s.
-- **Qfplib in flash beats f32 in RAM**, the conf's build until 2026-12-13: the planner is 1.42–1.84 times
-  faster, and it uses 46 KB less static RAM.
-- **The single operations are a little slower in RAM** (Qfplib's add 1.89 against 1.81 µs). The
-  loop of the benchmark stays in flash and reaches each routine in RAM through a veneer
-  (`__Thumbv6MABSLongThunk_qfp_fadd`), a few cycles per call. The planner runs from RAM and calls
-  them directly, so there RAM wins.
-- **The step tick does not depend on the backend**: it has no float operations.
-- **`M801`'s `f32 add/mul/div/cmp` lines are not the backend**: they are the benchmark's own `f32`
-  operators, compiler-builtins in all four images. They only show where the code is placed, so
-  they are left out of the table.
-- **The cost of Qfplib:**
-  - 3.9 KB of flash;
-  - with `motion-in-ram`, its routines run from RAM too: +4.7 KB of RAM, which leaves 40.4 KB of
-    stack;
-  - a firmware built with it is GPL v2 as a whole;
-  - it differs from IEEE 754: a NaN is an infinity and a denormal is zero. Its transcendental
-    functions are more accurate (~1 ulp) than micromath's (10⁻³–10⁻⁴).
-- **Without `motion-in-ram`, the second bank is close.** The conf's build (with `with-trinamic`,
-  without `mcu-bench`) ends 8.5 KB before it with f32 and 3.8 KB with Qfplib (13.8 KB on
-  2026-12-08). Mesh leveling (~13.7 KB) or the diagnostics would take either past it, with Qfplib
-  sooner: the prefetch goes off, and everything runs about twice as slow. With `motion-in-ram`,
-  both end ~50 KB before it.
-
-### The jobs (`M800`), the motors powered (2026-12-13)
-
-**Setup.**
-- The same four images with `motion-metrics` in place of `mcu-bench`. Their code ends 13–60 KB
-  before the second bank.
-- The 24 V supply on, the head centred by hand and declared with `G92 X110 Y110 Z0` after each
-  flash. The drivers were left as they were (no UART set-up): the figures are the MCU's.
-- Each job starts and ends at the centre. `M114` after each one read `Count: X:8800 Y:8800`, exact,
-  in every image.
-- Two runs of each job per image, streamed over USB, with `M800 S0` before and `M800` after an
-  `M400`.
-
-The jobs:
-- `long300`: X moves of 160 mm and the diagonals of the square X/Y 30–190, at 300 mm/s (9 moves,
-  1318 mm).
-- `poly055`, `poly1`, `poly02`: circles of 0.55 mm chords at 116 mm/s (r = 30 mm), 1 mm chords at
-  300 mm/s (r = 40 mm) and 0.2 mm chords at 100 mm/s (r = 20 mm). They pass through the centre, so
-  they differ from the 2026-11-27 ones: compare them within this table only.
-- The batch of 2026-12-10 (322 moves, 1764 mm), moved by +10 mm (X/Y 30–180). With f32 and
-  `motion-in-ram` it gave that day's figures to the tick (890 865 ticks, 22 235 ms planned).
-
-| Job time (two runs), average speed | f32, RAM | f32, flash | Qfplib, RAM | Qfplib, flash |
-|---|---|---|---|---|
-| `long300` | 6.31 s | 6.31 s | 6.31 s | 6.31 s |
-| `poly055` | 2.99 / 2.86 s, 67–71 mm/s | 3.37 / 3.12 s, 59–65 mm/s | **1.97 s**, 106 mm/s | 1.97 s, 106 mm/s |
-| `poly1` | 2.31 / 2.16 s, 120–128 mm/s | 2.40 / 2.37 s, 115–116 mm/s | **1.48 / 1.49 s**, 195–197 mm/s | 1.63 / 1.64 s, 176–177 mm/s |
-| `poly02` | 4.84 / 4.25 s, 27–31 mm/s | 5.16 / 5.27 s, 25 mm/s | **3.24 / 2.98 s**, 41–45 mm/s | 3.44 / 3.77 s, 35–39 mm/s |
-| Batch | 22.28 s | 22.27 s | 22.27 s | 22.27 s |
-
-| `M800` | f32, RAM | f32, flash | Qfplib, RAM | Qfplib, flash |
-|---|---|---|---|---|
-| Moves slowed down by the planner¹: `poly055` (of 343) / `poly1` (of 251) / `poly02` (of 628) | 237–270 / 251 / 628 | 337–343 / 251 / 628 | **0 / 14–15 / 617–620** | 7–12 / 94–95 / 628 |
-| Planner lock, avg / max: `poly1` | 2.8–3.1 / 31.5–41.6 ms | 3.0 / 31.5–31.9 ms | **1.4 / 13.1 ms** | 1.7 / 16.2 ms |
-| Planner lock, avg / max: batch | 1.15 / 19.0 ms | 1.42 / 23.9 ms | **0.56 / 9.3 ms** | 0.67 / 11.5 ms |
-| Step windows of a move, avg (`interp`): batch | 10.6 ms | 13.2 ms | **5.1 ms** | 6.3 ms |
-| Step tick load | 11.8–12.6 % | 14.8–15.8 % | 11.9–12.5 % | 14.9–15.8 % |
-
-¹ The throughput slowdown (`slowdown n`): the planner lowers the speed of a move when it cannot
-plan the moves as fast as they run.
-
-- **Where the planner is the limit (curves of short segments), Qfplib runs the jobs about 1.5
-  times faster.** Averages of the two runs, both images with `motion-in-ram`:
-  - `poly055`: 2.93 → 1.97 s (1.49×);
-  - `poly1`: 2.23 → 1.48 s (1.51×);
-  - `poly02`: 4.55 → 3.11 s (1.46×).
-- **`poly055` no longer waits for the planner.** No move is slowed down, and it averages 106 mm/s
-  of the 116 programmed, accelerations included. It takes the same time with the code in flash.
-- **`poly1` is slowed down on 15 moves instead of all 251.** `poly02` (0.2 mm chords) still is on
-  every move: 41–45 mm/s against 27–31.
-- **Long moves and the batch take the same time with every image.** The motion is the limit there,
-  not the CPU. But the planner holds the CPU half as long (batch: 1.15 → 0.56 ms on average, 19.0 →
-  9.3 ms at most), so the host and the other tasks get their turn sooner.
-- **`motion-in-ram`:**
-  - the step tick takes 12 % of the CPU instead of 15 %;
-  - the curves run 7–16 % faster, except `poly055` with Qfplib, which no longer waits for the
-    planner.
-- **Qfplib in flash beats f32 in RAM on every curve:** 1.48× (`poly055`), 1.37× (`poly1`), 1.26×
-  (`poly02`).
-- **The same in every image:**
-  - 3–6 ms of stall in one episode, the start;
-  - no full stop, no lost tick;
-  - the position exact.
-- **Qfplib rounds differently.** The batch plans 22 232 ms instead of 22 235 ms: 3 ms in 22 s.
-- **The runs vary by up to 13 %** where the throughput slowdown decides the speed (f32 `poly02`:
-  4.84 and 4.25 s): see [Open points](#open-points), 2.
-
 ## Reproduce
 
 ```shell
@@ -844,10 +644,3 @@ Run `M800 S0` again after an `M801`: its windows at short periods are in the tic
 The step engine against the step ticker: the conf's `FEATURES` line plus `motion-metrics`, with and
 without `step-engine-dma` (touch the sources that read the build-time parameters between builds:
 `MAX_STEP_RATE` is one). Stream the batch with `M800 S0` before it and `M800` after an `M400`.
-
-The math backends: the step interrupt baseline's build, with `float-point-f32-qfplib-impl` in
-place of `float-point-f32-impl`, each with and without `motion-in-ram`. Run `M801` after a reset,
-three times per image. `llvm-nm <elf> | grep __etext` tells how far the code ends from the second
-bank (0x0804_0000). For the jobs, `motion-metrics` in place of `mcu-bench`: after each flash,
-`G92 X110 Y110 Z0` with the head at the centre, then each job between `M800 S0` and `M400` +
-`M800`, with `M114` after it.

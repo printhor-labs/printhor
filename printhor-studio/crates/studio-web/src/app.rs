@@ -22,7 +22,7 @@ use crate::console::Console;
 use crate::helper::{self, Helper};
 use crate::importer::ImportButton;
 use crate::prebuilt::{LoadedPrebuilt, PrebuiltButton};
-use crate::schematic::{Schematic, TestPreview};
+use crate::schematic::Schematic;
 use crate::{glue, storage, version};
 
 /// The size of a real build of a configuration (the prebuilt firmware loaded, the build of the
@@ -83,14 +83,6 @@ pub struct Studio {
     /// The height of the schematic in the header (px) set with its slider; `None`: the default of
     /// the screen (`--schematic-h` of the stylesheet)
     pub schematic_h: RwSignal<Option<f64>>,
-    /// The 3D schematic shows in the header (the button at the right of the preferences; shown by
-    /// default, remembered)
-    pub schematic_shown: RwSignal<bool>,
-    /// The prints of the calibration tests whose eye is pressed (beside their titles): drawn in the
-    /// schematic while their page is open (by key: the test, and its single result or its row)
-    pub shown_tests: RwSignal<std::collections::BTreeSet<String>>,
-    /// What those prints make, drawn in the schematic (kept by the page of the tests)
-    pub previews: RwSignal<Vec<TestPreview>>,
     pub firmware: RwSignal<Option<LoadedFile>>,
     /// The prebuilt firmware loaded (see `crate::prebuilt`): a build of the configuration
     pub prebuilt: RwSignal<Option<LoadedPrebuilt>>,
@@ -264,15 +256,10 @@ impl Studio {
 
     /// Whether the decisions a step needs are made
     pub fn step_enabled(&self, step: Step) -> bool {
-        self.step_blocked(step).is_none()
-    }
-
-    /// Why a step cannot be opened yet, if it cannot (the tooltip of its link)
-    pub fn step_blocked(&self, step: Step) -> Option<String> {
         match step.needs() {
-            Need::Nothing => None,
-            Need::Board => self.spec.with(|s| s.is_none()).then(|| t!("Pick a board first ({step}).", step = Step::Board.label())),
-            Need::Purpose => self.purpose().is_none().then(|| t!("Pick what the machine is for first ({step}).", step = Step::Purpose.label())),
+            Need::Nothing => true,
+            Need::Board => self.spec.with(|s| s.is_some()),
+            Need::Purpose => self.purpose().is_some(),
         }
     }
 
@@ -357,12 +344,10 @@ impl Studio {
         self.notify(t!("Started over: pick your board."));
     }
 
-    /// Persists the configuration being edited under a name, with a description (over a saved
-    /// one of that name, if any), and asks once for persistent storage
-    pub fn save_as(&self, name: &str, description: &str) {
+    /// Persists the configuration being edited, and asks once for persistent storage
+    pub fn save_as(&self, name: &str) {
         let Some(mut spec) = self.spec.get_untracked() else { return };
         spec.name = name.to_string();
-        spec.description = description.to_string();
         self.spec.set(Some(spec.clone()));
         self.saved.update(|saved| {
             saved.insert(name.to_string(), spec);
@@ -372,105 +357,6 @@ impl Studio {
             glue::persist().await;
         });
         self.notify(t!("Saved \u{201c}{name}\u{201d} in this browser", name = name));
-    }
-
-    /// Renames the configuration being edited, a saved one (to a name no other has): its saved copy
-    /// and what is kept of it by its name (built and flashed, the sections of Verify and adjust
-    /// marked done, the calibration tests, the bed screws) follow, its changes not saved stay
-    pub fn rename_current(&self, name: &str) {
-        let Some(old) = self.spec.with_untracked(|s| s.as_ref().map(|s| s.name.clone())) else { return };
-        if old.is_empty() || old == name || self.saved.with_untracked(|saved| !saved.contains_key(&old) || saved.contains_key(name)) {
-            return;
-        }
-        self.saved.update(|saved| {
-            if let Some(mut spec) = saved.remove(&old) {
-                spec.name = name.to_string();
-                saved.insert(name.to_string(), spec);
-            }
-        });
-        storage::store_saved(&self.saved.get_untracked());
-        // Before the configuration takes the name (a record of its own, see `App`)
-        self.synced.update(|m| match m.remove(&old) {
-            Some(record) => {
-                m.insert(name.to_string(), record);
-            }
-            None => {
-                m.remove(name);
-            }
-        });
-        storage::rename_machine(&old, name);
-        self.spec.update(|s| {
-            if let Some(s) = s {
-                s.name = name.to_string();
-            }
-        });
-        self.notify(t!("Renamed \u{201c}{old}\u{201d} to \u{201c}{name}\u{201d}", old = old, name = name));
-    }
-
-    /// Changes the description of the configuration being edited, and of its saved copy if it is a
-    /// saved one (its changes not saved stay)
-    pub fn describe_current(&self, description: &str) {
-        let Some(name) = self.spec.with_untracked(|s| s.as_ref().filter(|s| s.description != description).map(|s| s.name.clone())) else {
-            return;
-        };
-        self.spec.update(|s| {
-            if let Some(s) = s {
-                s.description = description.to_string();
-            }
-        });
-        if self.saved.with_untracked(|saved| saved.contains_key(&name)) {
-            self.saved.update(|saved| {
-                if let Some(spec) = saved.get_mut(&name) {
-                    spec.description = description.to_string();
-                }
-            });
-            storage::store_saved(&self.saved.get_untracked());
-        }
-    }
-
-    /// Saves a copy of the configuration being edited (its changes included) under a new name,
-    /// which is edited from then on: the original stays as saved. The name of the copy
-    pub fn duplicate_current(&self) -> Option<String> {
-        let (name, description) = self.spec.with_untracked(|s| s.as_ref().map(|s| (s.name.clone(), s.description.clone())))?;
-        let taken = |copy: &String| self.saved.with_untracked(|saved| saved.contains_key(copy));
-        let mut copy = t!("{name} (copy)", name = name);
-        let mut n = 2;
-        while taken(&copy) {
-            copy = t!("{name} (copy {n})", name = name, n = n);
-            n += 1;
-        }
-        self.save_as(&copy, &description);
-        self.notify(t!("Copied to \u{201c}{name}\u{201d}: the copy is the one being edited.", name = copy));
-        Some(copy)
-    }
-
-    /// Drops the changes of the configuration being edited: back to how it is saved
-    pub fn discard_changes(&self) {
-        let Some(name) = self.spec.with_untracked(|s| s.as_ref().map(|s| s.name.clone())) else { return };
-        let Some(spec) = self.saved.with_untracked(|saved| saved.get(&name).cloned()) else { return };
-        self.spec.set(Some(spec));
-        self.notify(t!("Discarded the changes of \u{201c}{name}\u{201d}", name = name));
-    }
-
-    /// Edits a saved configuration (it replaces the one being edited)
-    pub fn load_saved(&self, name: &str) {
-        let Some(spec) = self.saved.with_untracked(|saved| saved.get(name).cloned()) else { return };
-        self.spec.set(Some(spec));
-        self.notify(t!("Loaded \u{201c}{name}\u{201d}", name = name));
-    }
-
-    /// Deletes a saved configuration (the one being edited stays)
-    pub fn delete_saved(&self, name: &str) {
-        self.saved.update(|saved| {
-            saved.remove(name);
-        });
-        storage::store_saved(&self.saved.get_untracked());
-        self.notify(t!("Deleted \u{201c}{name}\u{201d}", name = name));
-    }
-
-    /// Whether the configuration being edited is the one saved under its name, unchanged
-    pub fn current_saved(&self) -> bool {
-        self.spec.with(|s| s.as_ref().is_some_and(|s| !s.name.is_empty() && self.saved.with(|saved| saved.get(&s.name) == Some(s))))
     }
 }
 
@@ -495,9 +381,6 @@ pub fn App() -> impl IntoView {
         schematic_h: RwSignal::new(
             Some(glue::local_number(&storage::key(SCHEMATIC_H_KEY))).filter(|h| h.is_finite() && *h > glue::root_px("--schematic-h")),
         ),
-        schematic_shown: RwSignal::new(glue::local_flag(&storage::key(SCHEMATIC_SHOWN_KEY), true)),
-        shown_tests: RwSignal::new(Default::default()),
-        previews: RwSignal::new(Vec::new()),
         firmware: RwSignal::new(None),
         prebuilt: RwSignal::new(None),
         built: RwSignal::new(None),
@@ -579,7 +462,6 @@ pub fn App() -> impl IntoView {
     });
     Effect::new(move |_| studio.synced.with(storage::store_synced));
     Effect::new(move |_| glue::set_local_number(&storage::key(SCHEMATIC_H_KEY), studio.schematic_h.get().unwrap_or(f64::NAN)));
-    Effect::new(move |_| glue::set_local_flag(&storage::key(SCHEMATIC_SHOWN_KEY), studio.schematic_shown.get()));
 
     // Toggling or editing something never moves it on screen (content added above it is compensated)
     glue::keep_interactions_in_place();
@@ -784,7 +666,7 @@ fn Blocked(step: Step) -> impl IntoView {
         <div class="page-head">
             <h1>{step.label()}</h1>
         </div>
-        <div class="panel blocked">
+        <section class="panel blocked">
             <div class="panel-body">
                 <p>{t!("{step} comes after choosing {missing}.", step = step.label(), missing = missing)}</p>
                 <a
@@ -798,14 +680,12 @@ fn Blocked(step: Step) -> impl IntoView {
                     {t!("Go to {step}", step = target.label())}
                 </a>
             </div>
-        </div>
+        </section>
     }
 }
 
 /// Where the height of the schematic is kept
 const SCHEMATIC_H_KEY: &str = "printhor-studio.schematic-h";
-/// Where whether the schematic shows in the header is kept
-const SCHEMATIC_SHOWN_KEY: &str = "printhor-studio.schematic-shown";
 
 /// The header: never scrolls away. `schematic`: with the 3D schematic (on phones it has a tab)
 #[component]
@@ -813,8 +693,6 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
     let studio = use_studio();
     let (update_ready, can_install, online) = (studio.update_ready, studio.can_install, studio.online);
     let current = Memo::new(move |_| studio.route.with(|r| r.step));
-    // The schematic of the header: on computers (phones have a tab), unless it was hidden
-    let shown = move || schematic && studio.schematic_shown.get();
 
     let step_link = move |step: Step| {
             let enabled = move || studio.step_enabled(step);
@@ -822,7 +700,6 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
             // The configuration changed since the last build, or since the firmware on the board
             let modified = move || matches!(step, Step::Review | Step::Flash) && enabled() && studio.modified(step);
             let title = move || match (modified(), step) {
-                _ if !enabled() => format!("{}: {}", step.label(), studio.step_blocked(step).unwrap_or_default()),
                 (true, Step::Review) => t!("{step}: the configuration changed since the last build", step = step.label()),
                 (true, _) => t!("{step}: the board does not run this configuration yet", step = step.label()),
                 (false, _) => step.label(),
@@ -831,9 +708,7 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                 <a
                     class="step"
                     id=format!("step-{}", step.id())
-                    // A step not reachable yet is a link without a destination (HTML: no `href`
-                    // with `aria-disabled`)
-                    href=move || enabled().then(|| Route::step(step).href())
+                    href=Route::step(step).href()
                     class:current=move || current.get() == step
                     class:done=done
                     class:modified=modified
@@ -861,7 +736,7 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
     let finally = Step::ALL[Step::CONFIGURE..].iter().map(|s| step_link(*s)).collect_view();
 
     view! {
-        <header class="topbar" class:no-schematic=move || !shown()>
+        <header class="topbar">
             <div class="topbar-main">
                 // The brand, then the preferences (language, advanced view, install) at its right
                 <div class="brand-row">
@@ -873,7 +748,7 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                             studio.navigate(Route::step(Step::Board));
                         }
                     >
-                        <img src="icons/printhor-icon.svg" alt="" width="44" height="44" />
+                        <img src="icons/icon.svg" alt="" width="30" height="30" />
                         <span>
                             <span class="brand-name">
                                 "Printhor Studio"
@@ -899,7 +774,6 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                                 {t!("Install app")}
                             </button>
                         </Show>
-                        {schematic.then(|| view! { <SchematicToggle /> })}
                         <Show when=move || !online.get()>
                             <span class="badge badge-warn" title=t!("Configuring and flashing still work offline")>
                                 {t!("Offline")}
@@ -911,7 +785,6 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                     <StartOver />
                     <PrebuiltButton />
                     <ImportButton />
-                    <crate::configs::ConfigsButton />
                 </div>
                 <nav class="stepper" aria-label=t!("Steps")>
                     <span class="stepper-preamble">{t!("First:")}</span>
@@ -922,11 +795,11 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                     {finally}
                 </nav>
             </div>
-            <Show when=shown>
+            {schematic.then(|| view! {
                 <div class="topbar-schematic">
                     <Schematic />
                 </div>
-            </Show>
+            })}
             // Never in the middle of a serial session: the update reloads the page
             <Show when=move || update_ready.get() && !studio.console.is_open()>
                 <div class="banner" role="status">
@@ -961,16 +834,7 @@ fn StartOver() -> impl IntoView {
             }
             on:blur=move |_| asking.set(false)
         >
-            // A narrow header shows the short label, to keep the three buttons on one line
-            {move || if asking.get() {
-                view! {
-                    <span class="label-long">{t!("Click again to start over")}</span>
-                    <span class="label-short">{t!("Click again")}</span>
-                }
-                    .into_any()
-            } else {
-                t!("\u{21ba} Start over").into_any()
-            }}
+            {move || if asking.get() { t!("Click again to start over") } else { t!("\u{21ba} Start over") }}
         </button>
     }
 }
@@ -1016,28 +880,6 @@ fn AdvancedToggle() -> impl IntoView {
             />
             {t!("Advanced")}
         </label>
-    }
-}
-
-/// Shows or hides the 3D schematic of the header
-#[component]
-fn SchematicToggle() -> impl IntoView {
-    let studio = use_studio();
-    let shown = studio.schematic_shown;
-    view! {
-        <button
-            type="button"
-            class="btn btn-small schematic-toggle"
-            class:active=move || shown.get()
-            aria-pressed=move || shown.get().to_string()
-            title=move || if shown.get() { t!("Hide the 3D schematic") } else { t!("Show the 3D schematic") }
-            on:click=move |_| shown.update(|s| *s = !*s)
-        >
-            <svg class="schematic-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7Z M3.5 7 12 11.5 20.5 7 M12 11.5v10" />
-            </svg>
-            "3D"
-        </button>
     }
 }
 
@@ -1191,7 +1033,7 @@ pub fn CodeBlock(
     view! {
         <div class="code-block">
             <div class="code-head">
-                <span>{title.clone()}</span>
+                <span>{title}</span>
                 <span class="code-actions">
                     <button class="btn btn-small" on:click=copy>
                         {t!("Copy")}
@@ -1199,7 +1041,7 @@ pub fn CodeBlock(
                     {download}
                 </span>
             </div>
-            <pre tabindex="0" role="group" aria-label=title><code>{move || text.get()}</code></pre>
+            <pre><code>{move || text.get()}</code></pre>
         </div>
     }
 }

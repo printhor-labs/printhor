@@ -385,12 +385,6 @@ impl Real {
         self.to_bits() as f64 * (1.0 / ONE as f64)
     }
 
-    /// The value as a `f64` in a const context: the build-time constants computed from others
-    /// (the highest volumetric flow limit from the max feed rate of the extruder)
-    pub const fn const_f64(self) -> f64 {
-        self.to_bits() as f64 * (1.0 / ONE as f64)
-    }
-
     /// The value as a Q32 fixed point number (the step executor's DDA): its bits, exact
     #[inline(always)]
     pub const fn to_q32(&self) -> i64 {

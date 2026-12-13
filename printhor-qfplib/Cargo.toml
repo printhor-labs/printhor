@@ -5,7 +5,7 @@ edition = "2024"
 authors = ["Carlos Barrales Ruiz <cbruiz@gmail.com>"]
 description = "Qfplib-M0-full (Mark Owen): fast IEEE 754 float and double arithmetic for the Cortex-M0/M0+, in assembly, with zero-cost Rust bindings"
 readme = "README.md"
-repository = "https://github.com/printhor-labs/printhor"
+repository = "https://github.com/cbruiz/printhor"
 keywords = ["float", "cortex-m0", "soft-float", "no-std", "printhor"]
 categories = ["embedded", "no-std", "mathematics"]
 # Qfplib-M0-full is licensed under version 2 of the GNU GPL only (LICENCE), and so is this crate:
