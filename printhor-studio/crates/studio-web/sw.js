@@ -16,10 +16,16 @@ const LEGACY_CACHE = /^printhor-studio-\d+$/;
 // set headers, so the worker adds them to its responses. Off until the toolchain needs it.
 const CROSS_ORIGIN_ISOLATION = false;
 
+// The content-hashed files from the HTTP cache when it has them (the page that registered the worker
+// has just downloaded them, and a copy under the same name is always right): not downloaded twice.
+// The rest straight from the server: a stale copy must not be precached
+function precacheRequest(path) {
+  const url = new URL(path, self.registration.scope);
+  return new Request(url, { cache: isContentHashed(url) ? "force-cache" : "reload" });
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(PRECACHE.map((url) => new Request(url, { cache: "reload" }))))
-  );
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE.map(precacheRequest))));
   // No skipWaiting here: the app asks the user before switching to a new version
 });
 
@@ -81,11 +87,12 @@ async function cacheFirst(request) {
   return response;
 }
 
-// The files Trunk names after their contents (`studio-web-<16 hex>.js`, `…_bg.wasm`, `style-….css`):
-// a new build gives new names, so a cached copy is always right. Anything else may change under
-// the same name, the wasm-bindgen snippets above all (`snippets/<crate>-<hash>/js/glue.js`: the hash
-// is the crate's, not the file's), and must not be served stale to a new build
-const CONTENT_HASHED = /^[^/]+-[0-9a-f]{16}(_bg)?\.(js|wasm|css)$/;
+// The files Trunk names after their contents (`studio-web-<hex>.js`, `…_bg.wasm`, `style-….css`: a
+// 64-bit hash, without its leading zeros): a new build gives new names, so a cached copy is always
+// right. Anything else may change under the same name, the wasm-bindgen snippets above all
+// (`snippets/<crate>-<hash>/js/glue.js`: the hash is the crate's, not the file's), and must not be
+// served stale to a new build
+const CONTENT_HASHED = /^[^/]+-[0-9a-f]{8,16}(_bg)?\.(js|wasm|css)$/;
 
 function isContentHashed(url) {
   const scope = new URL(self.registration.scope);
