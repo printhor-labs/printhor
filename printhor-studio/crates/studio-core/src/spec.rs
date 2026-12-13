@@ -817,13 +817,6 @@ pub fn volumetric_limit_max(speed: Option<f64>, diameter: f64) -> u16 {
 pub const COMPUTED_DEFAULTS: [&str; 1] = ["VOLUMETRIC_EXTRUDER_LIMIT_MAX"];
 
 /// Parses a numeric value as written in the sources (`40_000`, `3950.0`, `-17.3`)
-/// The extruder of a parameter of the hot-end of an extra extruder: 1 for `HOT_END_1_PID_KP`
-pub fn extruder_of(name: &str) -> Option<usize> {
-    let rest = name.strip_prefix("HOT_END_")?;
-    let (n, _) = rest.split_once('_')?;
-    n.parse().ok().filter(|n| *n >= 1)
-}
-
 pub fn parse_number(text: &str) -> Option<f64> {
     let cleaned: String = text.trim().chars().filter(|c| *c != '_').collect();
     let cleaned = cleaned

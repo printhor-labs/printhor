@@ -359,12 +359,15 @@ fn enabled_features(catalog: &Catalog, profile_features: &[String], features: &[
 }
 
 /// The profile itself, the other profiles of its board, then the profiles of the boards with the
-/// same target
+/// same target: first those that measure like it ([same_measures]), whose costs are its own
 fn related_profiles(catalog: &Catalog, profile: &str) -> Vec<String> {
     let mut out = vec![profile.to_string()];
     let Some(board) = catalog.board_of_profile(profile) else { return out };
     out.extend(board.profiles.iter().filter(|p| p.id != profile).map(|p| p.id.clone()));
-    for other in catalog.boards.iter().filter(|b| b.id != board.id && b.target == board.target) {
+    let mut others: Vec<&crate::catalog::Board> = catalog.boards.iter().filter(|b| b.id != board.id && b.target == board.target).collect();
+    // Stable: the catalog order within each group
+    others.sort_by_key(|b| !same_measures(catalog, b, board));
+    for other in others {
         out.extend(other.profiles.iter().map(|p| p.id.clone()));
     }
     out
@@ -854,7 +857,8 @@ fn other_sd_bus(board: &crate::catalog::Board, feature: &str) -> bool {
 
 /// Whether a feature takes code of the board (it switches on something in a board crate,
 /// `printhor-hwi_*`): its cost depends on the board. The cost of the others (the motion features,
-/// the kinematics, the precision...) only depends on the target, and is measured once per target
+/// the kinematics, the precision...) only depends on the target (and on whether the base moves code
+/// to RAM), and is measured once per group of boards that measure the same ([same_measures])
 fn board_dependent(catalog: &Catalog, feature: &str) -> bool {
     catalog
         .crates
@@ -863,10 +867,28 @@ fn board_dependent(catalog: &Catalog, feature: &str) -> bool {
         .is_some_and(|entries| entries.iter().any(|e| e.starts_with("printhor-hwi_")))
 }
 
+/// Whether the base profile of a board (its first) moves code to RAM ([CODE_TO_RAM]: the SKR Mini
+/// E3's `motion-in-ram`)
+fn moves_code_to_ram(catalog: &Catalog, board: &crate::catalog::Board) -> bool {
+    board
+        .profiles
+        .first()
+        .and_then(|p| features::resolve(&catalog.crates, FIRMWARE_CRATE, &p.features).ok())
+        .is_some_and(|locked| CODE_TO_RAM.iter().any(|f| locked.has(FIRMWARE_CRATE, f)))
+}
+
+/// Whether the board-independent features cost the same on two boards: the same target, and both or
+/// neither moving code to RAM in their base. On a board that does, a feature of the motion costs RAM
+/// for the code it moves (input shaping: 5.9 KB on the SKR Mini E3, 2.0 KB on the SKR Pico): a board
+/// that runs it from flash would be estimated that much higher
+fn same_measures(catalog: &Catalog, a: &crate::catalog::Board, b: &crate::catalog::Board) -> bool {
+    a.target == b.target && moves_code_to_ram(catalog, a) == moves_code_to_ram(catalog, b)
+}
+
 /// Whether the board-independent features of a target are measured on this board: the first board
-/// of the catalog with that target
+/// of the catalog of each group of boards that measure the same ([same_measures])
 fn reference_board(catalog: &Catalog, board: &crate::catalog::Board) -> bool {
-    catalog.boards.iter().find(|b| b.target == board.target).is_some_and(|b| b.id == board.id)
+    catalog.boards.iter().find(|b| same_measures(catalog, b, board)).is_some_and(|b| b.id == board.id)
 }
 
 /// Every build to measure for a profile. Only the first profile of a board (the bare board, a clean
@@ -876,11 +898,12 @@ fn reference_board(catalog: &Catalog, board: &crate::catalog::Board) -> bool {
 /// - each feature the board takes code for (`board_dependent`), with what it needs and what it
 ///   enables (its block, see `needs`), measured alone too: the base of its cost. The ones that only
 ///   depend on the target (the motion features, the kinematics, the precision, one extra axis), on
-///   one board of each target only. Not the diagnostics (development aids);
+///   one board of each group that measures the same only ([same_measures]: the target, and code
+///   moved to RAM in the base or not). Not the diagnostics (development aids);
 /// - each purpose the board supports, with its default kinematics: a measured combination close
 ///   to most configurations (an estimate from it does not add up what features share). Also with
 ///   each feature that moves code to RAM ([CODE_TO_RAM]), whose cost grows with the code;
-/// - on the board of the target that measures the board-independent features, each sizing
+/// - on the board of the group that measures the board-independent features, each sizing
 ///   parameter at a second value (with the motion stack: what most of them size).
 pub fn plan(catalog: &Catalog, profile_id: &str) -> Vec<Job> {
     let Some(board) = catalog.board_of_profile(profile_id) else { return vec![] };
@@ -1187,6 +1210,10 @@ mod tests {
         let catalog = real_catalog();
         let skr = catalog.board("skr_mini_e3_v3").unwrap();
         let jobs = plan(&catalog, &skr.profiles[0].id);
+        // In the base of the SKR: every build of the board is measured with it, the purposes too,
+        // and it is never added on top
+        let base = features::resolve(&catalog.crates, FIRMWARE_CRATE, &skr.profiles[0].features).unwrap();
+        let in_base = base.has(FIRMWARE_CRATE, "motion-in-ram");
         let mut purposes = 0;
         for purpose in Purpose::ALL {
             if !machine::purpose_support(&catalog, skr, purpose).is_supported() {
@@ -1195,12 +1222,17 @@ mod tests {
             let mut spec = BuildSpec::new(&skr.id, &skr.profiles[0].id);
             spec.set_purpose(&catalog, purpose);
             let mut with: Vec<String> = spec.extra_features.iter().filter(|f| Some(f.as_str()) != Kinematics::Cartesian.feature()).cloned().collect();
-            with.push("motion-in-ram".into());
+            if !in_base {
+                with.push("motion-in-ram".into());
+            }
             with.sort();
             assert!(jobs.iter().any(|j| j.measurement.features == with), "{purpose:?} with the motion in RAM");
             purposes += 1;
         }
         assert!(purposes > 1);
+        if in_base {
+            assert!(!jobs.iter().any(|j| j.measurement.features.iter().any(|f| f == "motion-in-ram")), "already in every build");
+        }
         // Nowhere else
         for board in catalog.boards.iter().filter(|b| b.id != skr.id) {
             assert!(!plan(&catalog, &board.profiles[0].id).iter().any(|j| j.measurement.features.iter().any(|f| f == "motion-in-ram")), "{}", board.id);
@@ -1208,19 +1240,60 @@ mod tests {
     }
 
     /// A feature only some board crates implement is not measured on the others (`motion-in-ram`:
-    /// the SKR Mini E3 only, off by default there, so measured as a feature it can add; on the
-    /// others printhor refuses it, and the build failed)
+    /// the SKR Mini E3 only, where its base profile has it; on the others printhor refuses it, and
+    /// the build failed)
     #[test]
     fn a_board_feature_is_measured_where_the_board_implements_it() {
         let catalog = real_catalog();
         let measures = |profile: &str| plan(&catalog, profile).iter().any(|j| j.measurement.features.iter().any(|f| f == "motion-in-ram"));
         let skr = catalog.board("skr_mini_e3_v3").unwrap();
         let base = features::resolve(&catalog.crates, FIRMWARE_CRATE, &skr.profiles[0].features).unwrap();
-        assert!(!base.has(FIRMWARE_CRATE, "motion-in-ram"), "off in the base of the SKR");
-        assert!(measures(&skr.profiles[0].id), "measured on the SKR, as a feature it can add");
+        assert!(base.has(FIRMWARE_CRATE, "motion-in-ram"), "in the base of the SKR: measured with it");
         for board in catalog.boards.iter().filter(|b| b.id != "skr_mini_e3_v3") {
             assert!(!measures(&board.profiles[0].id), "{}", board.id);
         }
+    }
+
+    /// The board-independent features are measured once per target and per base that moves code to
+    /// RAM or not: on the SKR Mini E3 (`motion-in-ram` in its base) a feature of the motion costs RAM
+    /// for the code it moves too (input shaping: 5.9 KB, 2.0 KB on the SKR Pico), which the RP2040
+    /// boards do not pay. Those take the costs of the SKR Pico, the first board of the target without
+    /// code in RAM
+    #[test]
+    fn the_board_independent_features_are_measured_per_code_in_ram() {
+        const SHAPING: &str = "with-input-shaping";
+        let catalog = real_catalog();
+        let board = |id: &str| catalog.board(id).unwrap();
+        assert!(!board_dependent(&catalog, SHAPING));
+        assert!(moves_code_to_ram(&catalog, board("skr_mini_e3_v3")));
+        assert!(!moves_code_to_ram(&catalog, board("skr_pico_v1")) && !moves_code_to_ram(&catalog, board("rpi_pico")));
+        assert!(reference_board(&catalog, board("skr_mini_e3_v3")), "the reference of the boards with code in RAM");
+        assert!(reference_board(&catalog, board("skr_pico_v1")), "the reference of the thumbv6m boards without");
+        assert!(!reference_board(&catalog, board("rpi_pico")));
+        // Each reference measures it; the other board borrows it
+        let measures = |profile: &str| plan(&catalog, profile).iter().any(|j| j.measurement.features.iter().any(|f| f == SHAPING));
+        assert!(measures("skr_mini_e3_v3") && measures("skr_pico_v1") && !measures("rp-2040"));
+        // From the board that measures like it first, whatever the order of the catalog
+        let related = related_profiles(&catalog, "rp-2040");
+        let at = |p: &str| related.iter().position(|r| r == p).unwrap();
+        assert!(at("skr_pico_v1") < at("skr_mini_e3_v3") && at("skr_pico_v1_fdm") < at("skr_mini_e3_v3"), "{related:?}");
+        assert_eq!(related_profiles(&catalog, "skr_mini_e3_v3")[0], "skr_mini_e3_v3");
+        // Both measured: the cost on the RP2040 is the SKR Pico's, not the SKR Mini E3's
+        let pair = |profile: &str, flash: u32, ram: u32, cost: (u32, u32)| {
+            let required = needs(&catalog, profile, SHAPING);
+            let mut with: Vec<&str> = required.iter().map(String::as_str).collect();
+            let base = measured(profile, &with, flash, ram);
+            with.push(SHAPING);
+            [base, measured(profile, &with, flash + cost.0, ram + cost.1)]
+        };
+        let mut measurements = vec![measured("skr_mini_e3_v3", &[], 60_000, 10_000), measured("skr_pico_v1", &[], 210_000, 30_000), measured("rp-2040", &[], 65_000, 11_000)];
+        measurements.extend(pair("skr_mini_e3_v3", 200_000, 40_000, (1_400, 5_880)));
+        measurements.extend(pair("skr_pico_v1", 210_000, 30_000, (7_000, 1_976)));
+        let footprint = Footprint { source: SourceInfo::default(), cargo_profile: "release-opt".into(), tree: None, measurements };
+        let cost = footprint.feature_cost(&catalog, "rp-2040", SHAPING).expect("borrowed");
+        assert_eq!((cost.measured_on.as_str(), cost.flash, cost.ram, cost.approximate), ("skr_pico_v1", 7_000, 1_976, true));
+        let cost = footprint.feature_cost(&catalog, "skr_mini_e3_v3", SHAPING).expect("its own");
+        assert_eq!((cost.flash, cost.ram, cost.approximate), (1_400, 5_880, false));
     }
 
     #[test]
@@ -1384,11 +1457,12 @@ mod tests {
             let job = skr.iter().find(|j| j.measurement.overrides.contains_key(queue));
             assert!(job.is_some_and(|j| j.measurement.features == with(&[])), "{queue}");
         }
-        // The SKR Pico (same target): only what takes code of the board, no parameters
-        let pico = plan(&catalog, "skr_pico_v1");
+        // The Raspberry Pi Pico (same target, no code in RAM like the SKR Pico, which measures the
+        // board-independent features for both): only what takes code of the board, no parameters
+        let pico = plan(&catalog, "rp-2040");
         let names = |jobs: &[Job], feature: &str| jobs.iter().any(|j| j.measurement.features.iter().any(|f| f == feature));
-        assert!(has(&pico, &[]) && names(&pico, "with-hot-end"));
-        assert!(!names(&pico, "with-arcs") && !names(&pico, "with-sd-card"), "board-independent, or not on the board");
+        assert!(has(&pico, &[]) && names(&pico, "with-endstops") && names(&pico, "float-point-f64-impl"));
+        assert!(!names(&pico, "with-input-shaping") && !names(&pico, "with-sd-card"), "board-independent, or not on the board");
         assert!(pico.iter().all(|j| j.measurement.overrides.is_empty()));
         // Every job resolves
         for j in skr.iter().chain(&pico) {

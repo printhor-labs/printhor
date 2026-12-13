@@ -22,32 +22,6 @@ const _: () = assert!(
 #[cfg(all(feature = "with-chamber", not(any(feature = "native", feature = "mks_robin_nano"))))]
 compile_error!("with-chamber: this board has no chamber heater and thermistor mapped (the native simulator and the MKS Robin Nano V3.1 have them)");
 
-// More than one extruder (`NUM_EXTRUDERS`): the E motors and hot-ends of the board
-#[cfg(all(multi_extruder, not(feature = "with-e-axis")))]
-compile_error!("NUM_EXTRUDERS: more than one extruder needs the E axis (`with-e-axis`)");
-#[cfg(feature = "with-e-axis")]
-const _: () = assert!(
-    hwa::NUM_EXTRUDERS <= <hwa::Contract as hwa::HwiContract>::MAX_EXTRUDERS,
-    "NUM_EXTRUDERS: more extruders than the board drives (the native simulator 4, the MKS Robin Nano V3.1 2, the others 1)"
-);
-
-// The chamber needs a spare heater output and thermistor, mapped by the board
-#[cfg(all(feature = "with-chamber", not(any(feature = "native", feature = "mks_robin_nano"))))]
-compile_error!("with-chamber: this board has no chamber heater and thermistor mapped (the native simulator and the MKS Robin Nano V3.1 have them)");
-
-// More than one extruder (`NUM_EXTRUDERS`): the E motors and hot-ends of the board
-#[cfg(all(multi_extruder, not(feature = "with-e-axis")))]
-compile_error!("NUM_EXTRUDERS: more than one extruder needs the E axis (`with-e-axis`)");
-#[cfg(feature = "with-e-axis")]
-const _: () = assert!(
-    hwa::NUM_EXTRUDERS <= <hwa::Contract as hwa::HwiContract>::MAX_EXTRUDERS,
-    "NUM_EXTRUDERS: more extruders than the board drives (the native simulator 4, the MKS Robin Nano V3.1 2, the others 1)"
-);
-
-// The chamber needs a spare heater output and thermistor, mapped by the board
-#[cfg(all(feature = "with-chamber", not(any(feature = "native", feature = "mks_robin_nano"))))]
-compile_error!("with-chamber: this board has no chamber heater and thermistor mapped (the native simulator and the MKS Robin Nano V3.1 have them)");
-
 extern crate alloc;
 extern crate core;
 pub mod helpers;

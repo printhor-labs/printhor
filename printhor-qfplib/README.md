@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # printhor-qfplib
 
 [Qfplib-M0-full](https://www.quinapalus.com/qfplib-m0-full.html), by Mark Owen: IEEE 754 single and

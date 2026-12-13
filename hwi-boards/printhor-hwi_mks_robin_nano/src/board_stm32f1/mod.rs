@@ -327,9 +327,10 @@ impl HwiContract for Contract {
                     };
 
                     /// With the UART (`with-trinamic`), set in each driver: 16, interpolated to 256 by
-                    /// the drivers (`TMC_INTERPOLATE_ALL_AXES`). The steps fall on the ticks of the
-                    /// 40 kHz step clock: at most one every two ticks, so that they stay even (the
-                    /// interpolation times the micro-steps by the last interval). Klipper's 128 (X, Y)
+                    /// the drivers with `TMC_INTERPOLATE_ALL_AXES=true` (off by default). The steps
+                    /// fall on the ticks of the 40 kHz step clock: at most one every two ticks, so
+                    /// that they stay even (the interpolation times the micro-steps by the last
+                    /// interval). Klipper's 128 (X, Y)
                     /// would be 117 kHz on a Core-XY motor at 130 mm/s, its 32 (Z) 32 kHz at 10 mm/s
                     #[cfg(feature = "with-trinamic")]
                     const DEFAULT_MICRO_STEPS_PER_AXIS: hwa::math::TVector<u16> = const {

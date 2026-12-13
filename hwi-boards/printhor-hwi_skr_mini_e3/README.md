@@ -3,9 +3,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 ![Discord Shield](https://discordapp.com/api/guilds/1169965662618259456/widget.png?style=shield)
 
+<p align="center">
+  <img src="../../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 <h3>Printhor: The highly reliable but not necessarily functional 3D printer and robotics firmware</h3>
 
-<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/cbruiz/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
+<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/printhor-labs/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
 
 # Overview
 
@@ -32,13 +36,14 @@ cargo objcopy --profile release-opt --no-default-features \
 ```
 
 `release-opt` is the profile of the published firmwares (optimized for size, without debug
-assertions nor overflow checks). Sizes as of 0.1.0 (`firmware.bin`):
+assertions nor overflow checks). Sizes as of 0.1.0 (`firmware.bin`, with `motion-in-ram`, a
+default of the base: the code it moves to RAM is in the image too, copied at start-up):
 
 | Build                                                     | `release-opt` | `--release` |
 |-----------------------------------------------------------|---------------|-------------|
-| `skr_mini_e3_v3_base` (the board alone, no motion)        | 57.5 KB       | 62.5 KB     |
-| The FDM printer above                                     | 174.7 KB      | 184.5 KB    |
-| [P3Steel](../../firmwares/P3Steel-skr_mini_e3_v3.conf) (published) | 243.9 KB      | -           |
+| `skr_mini_e3_v3_base` (the board alone, no motion)        | 60.0 KB       | 65.4 KB     |
+| The FDM printer above                                     | 181.8 KB      | 191.3 KB    |
+| [P3Steel](../../firmwares/P3Steel-skr_mini_e3_v3.conf) (published, Qfplib-M0) | 260.1 KB      | -           |
 
 The P3Steel build is the complete configuration of a real machine (BLTouch probe, SD card print
 jobs, Marlin protocol for a BTT TFT35, pressure advance, input shaping, PS-ON...), with its
@@ -85,7 +90,7 @@ The motion defaults (`board_stm32g0/mod.rs`, cartesian), overridable at build ti
 | Probe offset (`M851`)       | X 33, Y -4, Z -4.8                                          | `NOZZLE_TO_PROBE_OFFSET`       |
 | Position after homing       | X -17.3, Y -21, Z 0 (bed plane); travel X -17.3..202.7, Y -21..199, Z 0..220 | `*_MIN_POS`, `*_MAX_POS` |
 | Homing feed rate            | 51, 51, 5 mm/s (X/Y back-off and slow approach 12.75, Z slow approach 1.25 mm/s) | `HOMING_FEEDRATE_MM_M`, `HOMING_BUMP_DIVISOR` |
-| Micro-step interpolation    | All the drivers, the extruder included (none with `TMC_INTERPOLATE_ALL_AXES=false` at build time) | `*_INTERPOLATE`         |
+| Micro-step interpolation    | None (all the drivers, the extruder included, with `TMC_INTERPOLATE_ALL_AXES=true` at build time) | `*_INTERPOLATE`         |
 | Step ticker / sampling      | 40 kHz (500 mm/s at 80 steps/mm) / 125 Hz, 16 windows of step queue (Core-XY: 50 kHz) | `STEP_TIMER` rate       |
 
 Steps per mm are full steps per mm times the micro-steps (`M92` changes them). The settings stored
@@ -93,8 +98,8 @@ in the EEPROM (`M500`) are restored at boot instead: `M502` and `M500` apply the
 
 The step ticker and sampling frequencies were chosen by measuring the board: see
 [SKR_perf.md](SKR_perf.md). On this 64 MHz Cortex-M0+ the CPU is the limit: `motion-metrics` is
-off by default (add it to the features to diagnose with `M800`). The hot paths of the motion can run
-from RAM (`motion-in-ram`, off by default: add it to the features, see
+off by default (add it to the features to diagnose with `M800`). The hot paths of the motion run
+from RAM (`motion-in-ram`, on by default in `skr_mini_e3_v3_base`, see
 [Code in RAM](SKR_perf.md#code-in-ram-motion-in-ram)).
 
 ### TMC2209 drivers (`with-trinamic`)
