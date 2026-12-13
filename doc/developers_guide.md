@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # Developers guide
 
 Printhor is a research and experimentation platform: the code favors clarity, numerical

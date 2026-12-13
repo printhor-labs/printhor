@@ -2,9 +2,13 @@
 [![crates.io](https://img.shields.io/crates/v/prinThor.svg)](https://crates.io/crates/prinThor)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 <h3>Printhor: The highly reliable but not necessarily functional 3D printer and robotics firmware</h3>
 
-<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/cbruiz/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
+<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/printhor-labs/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
 
 # Documentation
 

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # PID autotune
 
 The temperature of the hot-end and of the bed is regulated by a PID controller. Its constants depend

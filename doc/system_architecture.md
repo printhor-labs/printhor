@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # System architecture
 
 This document describes how the firmware is organized at run time: the crates, the boot, the async

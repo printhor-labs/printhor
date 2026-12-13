@@ -47,6 +47,12 @@ impl Real {
         Self(num)
     }
 
+    /// The value as a `f64` in a const context: the build-time constants computed from others
+    /// (the highest volumetric flow limit from the max feed rate of the extruder)
+    pub const fn const_f64(self) -> f64 {
+        self.0
+    }
+
     pub fn inner(&self) -> f64 {
         self.0
     }

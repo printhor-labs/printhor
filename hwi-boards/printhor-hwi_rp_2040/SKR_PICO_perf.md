@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # SKR Pico V1.0 — step generation performance
 
 Which interpolation and sampling frequencies give this board the best combination of **speed** and
@@ -264,8 +268,8 @@ Input shaping: ZVD at 40.01 Hz, damping 0.15 (`M593 F40.01 D0.15`), with `with-i
   with the same throughput. The other measurements of this file are unchanged.
 - **Micro-stepping**: the step rates, and with them the max feed rate and the jitter, scale with the
   steps per mm. With 32 micro-steps (160 steps/mm) 50 kHz caps the feed rate at 312 mm/s. Keep 16
-  native micro-steps and let the TMC2209 interpolate to 256 (on for every axis by default,
-  `TMC_INTERPOLATE_ALL_AXES`).
+  native micro-steps and let the TMC2209 interpolate to 256 (off by default: build with
+  `TMC_INTERPOLATE_ALL_AXES=true` for every axis).
 - **Slow moves**: no move runs slower than the rest speed (5 mm/s for X/Y at 200 Hz). For slower
   moves (CNC, engraving), 125 Hz gives 3.1 mm/s, with errors of up to 0.8 % of a step period for the
   usual profiles (2.9 % at 100000 mm/s³).

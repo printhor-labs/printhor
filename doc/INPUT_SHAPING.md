@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # Input shaping
 
 Input shaping cancels the **ringing** (ghosting) that the frame of a machine adds to the motion:

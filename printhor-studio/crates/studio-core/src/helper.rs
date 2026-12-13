@@ -33,7 +33,7 @@ pub const DEFAULT_PORT: u16 = 7878;
 
 /// The address the PWA is published at (GitHub Pages: the stable app in `/printhor/studio/`, the
 /// beta in `/printhor/studio/beta/`, both of this origin)
-pub const HOSTED_ORIGIN: &str = "https://cbruiz.github.io";
+pub const HOSTED_ORIGIN: &str = "https://printhor-labs.github.io";
 
 /// The browser origins the helper allows without `--allow-origin`: the development server
 /// (`trunk serve`) and the hosted PWA. The token is required from every one of them

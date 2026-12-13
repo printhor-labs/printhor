@@ -1,5 +1,5 @@
 /* SKR MINI E3 V3 - STM32G0B1RE: the hot paths of the motion run from RAM (firmware feature
- * `motion-in-ram`, off by default). The firmware build script links it after memory.x.
+ * `motion-in-ram`, a default of the board). The firmware build script links it after memory.x.
  *
  * Why: the Cortex-M0+ (64 MHz, no FPU) reads the flash with two wait states. The flash prefetch
  * hides part of them, but it stays off when the code reaches the second flash bank (errata ES0548

@@ -180,7 +180,9 @@ const INVERT_E_DIR: bool = true;
 
 cfg_if::cfg_if! {
     if #[cfg(feature = "with-motion")] {
-        use embassy_rp::gpio::{Input, Output};
+        use embassy_rp::gpio::Output;
+        #[cfg(feature = "with-endstops")]
+        use embassy_rp::gpio::Input;
         use hwa::CoordSel;
 
         /// The stepper signals. The drivers are enabled with their EN pin low. The end-stops

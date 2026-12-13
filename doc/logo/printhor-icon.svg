@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="printhor-icon-title">
+  <title id="printhor-icon-title">Printhor</title>
+  <!-- A laboratory flask (a platform to experiment on) with a jointed arm inside it (motion and
+       robotics), which holds up what comes out of the experiment. The same drawing as the flask of
+       printhor-logo.svg, the flask white on the tile, the orange and the green of the logo. The drawing is
+       centred on the tile (the centre of its bounds, 64 61, on the one of the tile, 64 64) and
+       scaled so that its closest point to the tile's edge, a corner of the flask's foot against a
+       rounded corner of the tile, is one of its strokes away (5, scaled) -->
+  <defs>
+    <!-- The holes of the joints of the arm: the arm is cut inside its rings, so what is behind
+         shows through them (in the units of the drawing) -->
+    <mask id="printhor-icon-joints" maskUnits="userSpaceOnUse" x="40" y="35" width="45" height="70">
+      <rect x="40" y="35" width="45" height="70" fill="#fff"/>
+      <circle cx="63" cy="89" r="2.5"/>
+      <circle cx="49" cy="75" r="2.5"/>
+      <circle cx="64" cy="61" r="2"/>
+    </mask>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#10161f"/>
+  <g transform="translate(64 64) scale(1.2121) translate(-64 -61)">
+    <path d="M47 20H81M55 20V46L30 96Q27.5 102 34 102H94Q100.5 102 98 96L73 46V20" fill="none" stroke="#e8edf5" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <g fill="none" stroke="#be5f00" stroke-linecap="round" stroke-linejoin="round" mask="url(#printhor-icon-joints)">
+      <path d="M52 95H74M63 95V90L49 75L64 61V53" stroke-width="6"/>
+      <path d="M59 43V50H69V43" stroke-width="4"/>
+    </g>
+    <g fill="none" stroke="#be5f00" stroke-width="3">
+      <circle cx="63" cy="89" r="4"/>
+      <circle cx="49" cy="75" r="4"/>
+      <circle cx="64" cy="61" r="3.5"/>
+    </g>
+    <g fill="#18887d">
+      <circle cx="64" cy="44" r="3.2"/>
+      <circle cx="60" cy="33" r="2.2"/>
+      <circle cx="67" cy="26" r="1.6"/>
+    </g>
+  </g>
+</svg>

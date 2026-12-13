@@ -1,14 +1,18 @@
 ![Minimum Rust: 1.99](https://img.shields.io/badge/Minimum%20Rust%20Version-1.99-green.svg)
 [![crates.io](https://img.shields.io/crates/v/prinThor.svg)](https://crates.io/crates/prinThor)
-![CI](https://github.com/cbruiz/printhor/actions/workflows/rust.yml/badge.svg)
-[![Printhor Studio](https://img.shields.io/badge/Printhor%20Studio-open-blue.svg)](https://cbruiz.github.io/printhor/studio/)
-[![Coverage Status](https://coveralls.io/repos/github/cbruiz/printhor/badge.svg?branch=main)](https://coveralls.io/github/cbruiz/printhor?branch=main)
+![CI](https://github.com/printhor-labs/printhor/actions/workflows/rust.yml/badge.svg)
+[![Printhor Studio](https://img.shields.io/badge/Printhor%20Studio-open-blue.svg)](https://printhor-labs.github.io/printhor/studio/)
+[![Coverage Status](https://coveralls.io/repos/github/printhor-labs/printhor/badge.svg?branch=main)](https://coveralls.io/github/printhor-labs/printhor?branch=main)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 ![Discord Shield](https://discordapp.com/api/guilds/1169965662618259456/widget.png?style=shield)
 
+<p align="center">
+  <img src="doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 <h3>Printhor: The highly reliable but not necessarily functional 3D printer and robotics firmware</h3>
 
-<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/cbruiz/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
+<h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/printhor-labs/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
 
 # Overview
 
@@ -30,9 +34,9 @@ This one aims to provide a research environment, not strictly meant for producti
 
 This means that the main short-term goal is not to develop a production firmware for end users, but to provide an environment in which anyone can test and experiment with any concrete approach, to feed the community with good quality, state-of-the-art or innovative feature increments.
 
-**[Printhor Studio](https://cbruiz.github.io/printhor/studio/)** (Incubation) is a web app to configure, build and flash the firmware for your board: pick the board, the machine and its features, tune the parameters, and build it on your computer with a small local helper. See [printhor-studio/README.md](printhor-studio/README.md).
+**[Printhor Studio](https://printhor-labs.github.io/printhor/studio/)** (Incubation) is a web app to configure, build and flash the firmware for your board: pick the board, the machine and its features, tune the parameters, and build it on your computer with a small local helper. See [printhor-studio/README.md](printhor-studio/README.md).
 
-**[Printhor Studio Beta](https://cbruiz.github.io/printhor/studio/beta)** (Incubation) is a web app to configure, build and flash the firmware for your board: pick the board, the machine and its features, tune the parameters, and build it on your computer with a small local helper. See [printhor-studio/README.md](printhor-studio/README.md).
+**[Printhor Studio Beta](https://printhor-labs.github.io/printhor/studio/beta)** (Incubation) is a web app to configure, build and flash the firmware for your board: pick the board, the machine and its features, tune the parameters, and build it on your computer with a small local helper. See [printhor-studio/README.md](printhor-studio/README.md).
 
 ## Documentation (work in progress)
 
@@ -97,7 +101,7 @@ A Discord server has been created for informal discussions. Otherwise, GitHub Is
 
 ## Fast track
 
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/cbruiz/printhor?quickstart=1)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/printhor-labs/printhor?quickstart=1)
 
 A ready-to-use environment in the browser (`.devcontainer/devcontainer.json`): the Rust toolchain
 of `rust-toolchain.toml` with the embedded targets, the submodules and gnuplot. Then, for example,
@@ -108,7 +112,7 @@ of `rust-toolchain.toml` with the embedded targets, the submodules and gnuplot. 
 ### Checkout
 
 ```shell
-git clone https://github.com/cbruiz/printhor
+git clone https://github.com/printhor-labs/printhor
 cd printhor
 git submodule update --init --recursive
 ```
@@ -284,7 +288,7 @@ We are keeping it because it is clear and useful for a high level understanding.
 - [ ] Binary uploads
 - [ ] exFAT support would be great (FAT with long file names is supported).
 - [ ] MultiExtruder / tool change
-- [ ] Whatever you propose: just create an issue in github (https://github.com/cbruiz/printhor/issues). We'll see
+- [ ] Whatever you propose: just create an issue in github (https://github.com/printhor-labs/printhor/issues). We'll see
 
 # Customization
 
@@ -408,7 +412,7 @@ recoverable with `M999`.
 | M122 | `with-motion + with-trinamic` | The micro-step counters (`MSCNT`) of the Trinamic drivers, once the queued moves end: `echo:M122 MSCNT X<n> Y<n>...` (`?`: a driver that does not answer; `busy`: the drivers held for more than 2 s, e.g. by a homing). Back at the same position, the same counters: no step was lost (an error of a multiple of 4 full steps cannot be seen). With `TMC_INIT_VERIFY=false` (a UART that cannot read) it answers that the drivers cannot be read | DONE |
 | M140 / M190 | `with-hot-bed` | Set / wait for bed temperature | DONE |
 | M141 / M191 | `with-chamber` | Set / wait for the chamber temperature (`S` waits only when heating, `R` heating and cooling, as `M190`) | DONE |
-| M200 | `with-motion + with-volumetric-extrusion` | Volumetric extrusion (Marlin's `VOLUMETRIC_EXTRUSION`), on from the boot (Marlin's `VOLUMETRIC_DEFAULT_ON`) with a 1.75 mm filament (`DEFAULT_FILAMENT_DIAMETER_MM`): E words are volumes (mm³), as PrusaSlicer writes them with `use_volumetric_e` (without `M200`). `D<diameter>` sets the filament diameter and enables it (`D0` disables it), `S1`/`S0` enables/disables it, `L<mm³/s>` limits the volumetric flow of the extruding moves (0 to `VOLUMETRIC_EXTRUDER_LIMIT_MAX`, 20 by default as Marlin's; `0` unlimited, also when disabled): the planner slows down a move whose filament feed would exceed it. Its value at boot and after `M502` is `DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT` (Marlin's, 0 by default; Printhor Studio sets it from its maximum volumetric flow test and stores it in the EEPROM with its settings script). Without words, reports `M200 S<0/1> D<diameter> L<limit>`. In `M503`/`M500`, reset by `M502` (enabled, the default flow limit). `M115` reports `Cap:VOLUMETRIC:1` (supported, as Marlin). Without the feature, not implemented (as Marlin's `NO_VOLUMETRICS`) | DONE |
+| M200 | `with-motion + with-volumetric-extrusion` | Volumetric extrusion (Marlin's `VOLUMETRIC_EXTRUSION`), on from the boot (Marlin's `VOLUMETRIC_DEFAULT_ON`) with a 1.75 mm filament (`DEFAULT_FILAMENT_DIAMETER_MM`): E words are volumes (mm³), as PrusaSlicer writes them with `use_volumetric_e` (without `M200`). `D<diameter>` sets the filament diameter and enables it (`D0` disables it), `S1`/`S0` enables/disables it, `L<mm³/s>` limits the volumetric flow of the extruding moves (0 to `VOLUMETRIC_EXTRUDER_LIMIT_MAX`: by default, the flow of the default max feed rate of the extruder on the default filament, 722 mm³/s with 300 mm/s and 1.75 mm; `0` unlimited, also when disabled): the planner slows down a move whose filament feed would exceed it. Its value at boot and after `M502` is `DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT` (Marlin's, 0 by default; Printhor Studio sets it from its maximum volumetric flow test and stores it in the EEPROM with its settings script). Without words, reports `M200 S<0/1> D<diameter> L<limit>`. In `M503`/`M500`, reset by `M502` (enabled, the default flow limit). `M115` reports `Cap:VOLUMETRIC:1` (supported, as Marlin). Without the feature, not implemented (as Marlin's `NO_VOLUMETRICS`) | DONE |
 | M201 | `with-motion` | Max acceleration per axis | DONE |
 | M203 | `with-motion` | Max feed rate per axis | DONE |
 | M204 | `with-motion` | Starting acceleration (`P` print, `R` retract: the extruder-only moves, `G10`/`G11` included; `T` travel; `S` print and travel), as Marlin. Without `R`, the extruder-only moves take `P`. Of the head along its path, as `F` (the extruder excluded; on a Core-XY, not of the motors). In `M503`/`M500`, reset by `M502` | DONE |

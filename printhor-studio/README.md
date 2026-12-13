@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # Printhor Studio
 
 A Progressive Web App, written in Rust and compiled to WebAssembly, to configure, build and flash
@@ -28,8 +32,8 @@ The plan, the decisions and the progress are tracked in `../assistant_plan.md` (
 
 | Channel | Address | Built from |
 |---------|---------|------------|
-| Stable | <https://cbruiz.github.io/printhor/studio/> | the newest release branch (`release/<version>`) |
-| Beta | <https://cbruiz.github.io/printhor/studio/beta/> | the newest beta branch (`beta/<version>`) |
+| Stable | <https://printhor-labs.github.io/printhor/studio/> | the newest release branch (`release/<version>`) |
+| Beta | <https://printhor-labs.github.io/printhor/studio/beta/> | the newest beta branch (`beta/<version>`) |
 
 Both are published to GitHub Pages by `.github/workflows/studio-pages.yml` on every change of the
 studio in a release or beta branch, with the same branch scheme as the prebuilt firmwares (see
@@ -109,7 +113,10 @@ Tests:
 - `crates/studio-web/tests/pwa-check.mjs`: the whole app in headless Chrome (wizard, routes,
   schematic links, sticky headers, dark theme, service worker, offline, phone width, writing to a
   (fake) SD card; with `HELPER_URL`/`HELPER_TOKEN`, a real build through the helper; with
-  `PRINTHOR_SIM`, the board console against the native simulator). Usage in the file header.
+  `PRINTHOR_SIM`, the board console against the native simulator). Usage in the file header;
+- `crates/studio-web/tests/a11y-check.mjs`: every step against WCAG AAA (axe-core and a contrast
+  check that covers the schematic), HTML5 validity (the W3C Nu checker) and the issues of Chrome's
+  DevTools (a form field without id or name...). Usage in the file header.
 
 ## Layout
 
@@ -237,7 +244,7 @@ The helper builds a printhor checkout: it runs from one, also for the hosted app
 prebuilt helper). The first time, with [Rust](https://rustup.rs) installed:
 
 ```shell
-git clone --recursive https://github.com/cbruiz/printhor
+git clone --recursive https://github.com/printhor-labs/printhor
 cd printhor/printhor-studio
 ```
 
@@ -322,7 +329,7 @@ Options: `--port N` (default 7878), `--printhor <dir>` (another checkout), `--sa
 
 Security: it listens on `127.0.0.1` only. Every request needs the token (a new one with
 `--new-token`). Browser requests must come from an allowed origin: the development server
-(`http://127.0.0.1:8080`, `http://localhost:8080`) and the hosted PWA (`https://cbruiz.github.io`)
+(`http://127.0.0.1:8080`, `http://localhost:8080`) and the hosted PWA (`https://printhor-labs.github.io`)
 by default, others with `--allow-origin`, such as the address of a fork's own GitHub Pages. The `Host` header must name the helper itself (no DNS
 rebinding). Only catalog features and parameters reach cargo, with values checked against their
 type, and cargo runs without a shell. Downloads are HTTPS only and checked against SHA-256 sums;

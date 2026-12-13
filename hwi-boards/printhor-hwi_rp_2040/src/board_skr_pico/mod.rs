@@ -46,12 +46,20 @@ compile_error!("Kinematics not supported on the SKR Pico (cartesian and Core-XY 
 #[global_allocator]
 static HEAP: embedded_alloc::LlffHeap = embedded_alloc::LlffHeap::empty();
 
+// One literal per case: `const_env` replaces only a literal, and a build that sets the variable
+// would not compile with `cfg!(..)` as the initializer
 /// Whether the Z end-stop is the signal of the probe header (GPIO22: BLTouch, as Marlin's
 /// `USE_PROBE_FOR_Z_HOMING`) instead of the Z-STOP connector (GPIO25). By default, the probe when
 /// there is one (`with-probe`). Overridable at build time
-#[cfg(all(feature = "with-motion", feature = "with-z-axis"))]
+#[cfg(all(feature = "with-motion", feature = "with-z-axis", feature = "with-endstops", feature = "with-probe"))]
 #[const_env::env_item("Z_ENDSTOP_ON_PROBE_PORT")]
-const Z_ENDSTOP_ON_PROBE_PORT: bool = cfg!(feature = "with-probe");
+const Z_ENDSTOP_ON_PROBE_PORT: bool = true;
+/// Whether the Z end-stop is the signal of the probe header (GPIO22: BLTouch, as Marlin's
+/// `USE_PROBE_FOR_Z_HOMING`) instead of the Z-STOP connector (GPIO25). By default, the probe when
+/// there is one (`with-probe`). Overridable at build time
+#[cfg(all(feature = "with-motion", feature = "with-z-axis", feature = "with-endstops", not(feature = "with-probe")))]
+#[const_env::env_item("Z_ENDSTOP_ON_PROBE_PORT")]
+const Z_ENDSTOP_ON_PROBE_PORT: bool = false;
 
 /// PWM frequency of the heaters, the fans and the coolant (a slice is shared by the bed and FAN3)
 #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-fan-layer", feature = "with-fan-extra-1", feature = "with-coolant"))]
@@ -128,12 +136,16 @@ impl HwiContract for Contract {
     #[const_env::env_item("MAX_HEAP_SIZE_BYTES")]
     const MAX_HEAP_SIZE_BYTES: usize = 1024;
 
+    // One literal per case: `const_env` replaces only a literal, and a build that sets the
+    // variable would not compile with `cfg!(..)` in the initializer
     /// With `with-motion-core`, the 32 KB stack of core 1 is a static allocation too
+    #[cfg(feature = "with-motion-core")]
     #[const_env::env_item("MAX_EXPECTED_STATIC_ALLOC_BYTES")]
-    const MAX_EXPECTED_STATIC_ALLOC_BYTES: usize = match cfg!(feature = "with-motion-core") {
-        true => 65536,
-        false => 32768,
-    };
+    const MAX_EXPECTED_STATIC_ALLOC_BYTES: usize = 65536;
+    /// With `with-motion-core`, the 32 KB stack of core 1 is a static allocation too
+    #[cfg(not(feature = "with-motion-core"))]
+    #[const_env::env_item("MAX_EXPECTED_STATIC_ALLOC_BYTES")]
+    const MAX_EXPECTED_STATIC_ALLOC_BYTES: usize = 32768;
 
     fn heap_current_size() -> usize {
         HEAP.used()
@@ -620,7 +632,9 @@ impl HwiContract for Contract {
 
         cfg_if::cfg_if! {
             if #[cfg(feature = "with-motion")] {
-                use embassy_rp::gpio::{Input, Level, Output, Pull};
+                use embassy_rp::gpio::{Level, Output};
+                #[cfg(feature = "with-endstops")]
+                use embassy_rp::gpio::{Input, Pull};
 
                 #[cfg(all(feature = "with-endstops", feature = "with-z-axis"))]
                 let z_endstop: embassy_rp::Peri<'static, embassy_rp::gpio::AnyPin> = match Z_ENDSTOP_ON_PROBE_PORT {

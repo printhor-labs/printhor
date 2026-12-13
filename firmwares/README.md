@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # Firmware builds
 
 Each `*.conf` file here describes one compiled firmware. The

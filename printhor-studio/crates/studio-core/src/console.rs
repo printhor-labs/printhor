@@ -349,7 +349,7 @@ mod tests {
     use super::*;
 
     /// Replies of the native simulator (printhor 0.0.5, `native,cartessian-fdm`), 2026-11-30
-    const M115: &str = "echo: FIRMWARE_NAME: PrinThor FIRMWARE_VERSION: 0.0.5 FIRMWARE_URL: https://github.com/cbruiz/printhor MACHINE_TYPE: Simulator/debugger MACHINE_BOARD: PC MACHINE_PROCESSOR: aarch64 MACHINE_UUID: 00000000-0000-0000-0000-000000000000 EXTRUDER_COUNT: 1";
+    const M115: &str = "echo: FIRMWARE_NAME: PrinThor FIRMWARE_VERSION: 0.0.5 FIRMWARE_URL: https://github.com/printhor-labs/printhor MACHINE_TYPE: Simulator/debugger MACHINE_BOARD: PC MACHINE_PROCESSOR: aarch64 MACHINE_UUID: 00000000-0000-0000-0000-000000000000 EXTRUDER_COUNT: 1";
     const M503: &str = "echo:; Units in mm
 echo:  G21
 echo:; Steps per unit:
@@ -406,7 +406,7 @@ ok";
         assert_eq!(info.machine_type.as_deref(), Some("Simulator/debugger"));
         assert_eq!(info.board.as_deref(), Some("PC"));
         assert_eq!(info.processor.as_deref(), Some("aarch64"));
-        assert_eq!(info.fields["FIRMWARE_URL"], "https://github.com/cbruiz/printhor");
+        assert_eq!(info.fields["FIRMWARE_URL"], "https://github.com/printhor-labs/printhor");
         assert_eq!(info.fields["EXTRUDER_COUNT"], "1");
 
         let marlin = parse_m115(&["FIRMWARE_NAME:Marlin 2.1.2.1 (Feb 1 2024) SOURCE_CODE_URL:github.com/MarlinFirmware/Marlin PROTOCOL_VERSION:1.0 MACHINE_TYPE:Ender-3 V2 EXTRUDER_COUNT:1 UUID:cede2a2f"]).unwrap();

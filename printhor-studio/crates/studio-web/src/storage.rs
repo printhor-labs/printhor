@@ -142,6 +142,13 @@ pub struct PrintTests {
     /// The settings of the laser focus test, changed from its defaults (`with-laser-or-spindle`)
     #[serde(default)]
     pub laser: Option<studio_core::laser_tests::LaserSetup>,
+    /// The settings of the laser power test, changed from its defaults
+    #[serde(default)]
+    pub laser_power: Option<studio_core::laser_tests::LaserPowerSetup>,
+    /// The settings of the laser cut test on a print, changed from its defaults (a 3D printer with
+    /// a laser)
+    #[serde(default)]
+    pub print_cut: Option<studio_core::print_cut::CutSetup>,
 }
 
 /// The settings of the calibration tests, by machine (the name of its configuration)
@@ -172,6 +179,27 @@ pub fn store_bed_screws(machine: &str, screws: &studio_core::verify::BedScrews) 
     all.insert(machine.to_string(), screws.clone());
     if let Ok(json) = serde_json::to_string(&all) {
         set(BED_SCREWS, &json);
+    }
+}
+
+/// What is kept of a machine by the name of its configuration (the sections marked done, the
+/// calibration tests, the bed screws) follows the configuration renamed: what the new name had
+/// (one deleted) goes
+pub fn rename_machine(old: &str, new: &str) {
+    for name in [VERIFY_DONE, PRINT_TESTS, BED_SCREWS] {
+        let Some(mut all) = get(name).and_then(|json| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&json).ok()) else {
+            continue;
+        };
+        match all.remove(old) {
+            Some(kept) => {
+                all.insert(new.to_string(), kept);
+            }
+            None if all.remove(new).is_some() => {}
+            None => continue,
+        }
+        if let Ok(json) = serde_json::to_string(&all) {
+            set(name, &json);
+        }
     }
 }
 

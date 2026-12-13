@@ -9,6 +9,7 @@
 extern crate studio_core;
 
 mod app;
+mod configs;
 mod console;
 mod glue;
 mod footprint_ui;

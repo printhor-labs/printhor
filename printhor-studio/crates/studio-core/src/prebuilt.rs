@@ -16,7 +16,7 @@ use crate::machine::{Purpose, profile_for};
 use crate::spec::{AUTOMATIC_FEATURES, BuildSpec, CargoProfile, parse_number, profile_features};
 
 /// Where the builds are published: the `firmware-builds` branch, as raw files (served with CORS)
-pub const PUBLISH_BASE_URL: &str = "https://raw.githubusercontent.com/cbruiz/printhor/firmware-builds/";
+pub const PUBLISH_BASE_URL: &str = "https://raw.githubusercontent.com/printhor-labs/printhor/firmware-builds/";
 
 /// The release channel of a build, from a segment of the branch it was built from: `beta` → beta,
 /// `release` → final, `dev` or `dev-…` → dev (`tools/cicd_build_firmware.sh --channel`)
@@ -616,7 +616,7 @@ Command line:
         assert_eq!(index.channels("0.0.10", &beta), vec![Channel::Beta]);
         assert_eq!(
             index.builds[1].url(PUBLISH_BASE_URL, "elf"),
-            "https://raw.githubusercontent.com/cbruiz/printhor/firmware-builds/beta/0.0.10/a-0.0.10-beta.elf"
+            "https://raw.githubusercontent.com/printhor-labs/printhor/firmware-builds/beta/0.0.10/a-0.0.10-beta.elf"
         );
         let json = r#"{"schema":1,"builds":[{"name":"n","frame":"f","board":"b","version":"1.0","channel":"dev","dir":"dev/1.0","size":3}]}"#;
         assert_eq!(PrebuiltIndex::from_json(json).unwrap().builds[0].channel, Channel::Dev);

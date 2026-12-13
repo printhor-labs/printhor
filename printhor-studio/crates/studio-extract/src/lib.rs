@@ -447,6 +447,10 @@ fn validate_overrides(catalog: &Catalog, overrides: &BTreeMap<String, ParamOverr
             if param.inherits.is_some() && number < 0.0 {
                 continue;
             }
+            // Computed by the firmware (and by the studio for the build)
+            if number == 0.0 && studio_core::spec::COMPUTED_DEFAULTS.contains(&param.name.as_str()) {
+                continue;
+            }
             let below = param.min.is_some_and(|m| number < m);
             let above = param.max.is_some_and(|m| number > m);
             if below || above {

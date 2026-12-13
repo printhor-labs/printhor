@@ -5957,11 +5957,16 @@ pub async fn task_integration(
             cfg.get_volumetric().max_filament_speed().is_some_and(|v| (v.to_f64() - 5.0 / area(1.75)).abs() < 1e-4),
             "M200 L5"
         );
-        check!("M200 L25\n", &["?L value out of range (0-20)."]);
+        // Above the maximum (VOLUMETRIC_EXTRUDER_LIMIT_MAX: by default, the flow of the default
+        // max feed rate of the extruder on the default filament) is refused, the maximum is taken
+        let max = hwa::controllers::VolumetricConfig::LIMIT_MAX;
+        let refused = alloc::format!("?L value out of range (0-{}).", max);
+        let above = alloc::format!("M200 L{}\n", max as u32 + 5);
+        check!(above.as_str(), &[refused.as_str()]);
         ensure!(cfg.get_volumetric().limit == hwa::math::FIVE, "an out of range L changed the limit");
-        // The maximum (VOLUMETRIC_EXTRUDER_LIMIT_MAX, 20 by default) is taken
-        check!("M200 L20\n", &["ok"]);
-        ensure!(cfg.get_volumetric().limit == hwa::math::TWENTY, "M200 L20 (the maximum)");
+        let at_max = alloc::format!("M200 L{}\n", max);
+        check!(at_max.as_str(), &["ok"]);
+        ensure!(cfg.get_volumetric().limit == Real::from_lit(max as i64, 0), "M200 L at the maximum");
         check!("M200 L5\n", &["ok"]);
         // A single extruder
         check!("M200 T1 S0\n", &["M200 Invalid extruder 1"]);
@@ -7804,15 +7809,22 @@ pub async fn task_integration(
             let restore = alloc::format!("M851 X{}\n", probe[0]);
             expect!(restore.as_str(), "ok", ["ok"]);
         }
-        // M502: the default offsets (M218 0, the default M851), also in the frame of the tool
-        // still selected
+        // M502: the default offsets (the default M218, X -70 unless built with another one; the
+        // default M851), also in the frame of the tool still selected
         expect!("M502\n", "ok", ["ok"]);
         let probe = probe_offset();
-        let reset = logical(expect!("M114\n", "ok", ["X:"]).as_str());
-        if !matches!((reset, homed_nozzle), (Some(r), Some(n)) if (0..3).all(|i| (r[i] - (n[i] + probe[i])).abs() < 0.01)) {
-            fail!("M502 with the laser/spindle selected: M114 {:?}, expected {:?} + M851 {:?}", reset, homed_nozzle, probe);
+        let default = hwa::Contract::DEFAULT_LASER_SPINDLE_OFFSET_FU;
+        let default = [default.x, default.y, default.z].map(|v| v.map(|v| v.to_f64()).unwrap_or(0.0));
+        let restored = processor.motion_planner.motion_config().get_laser_spindle_offset();
+        let restored = [restored.x, restored.y, restored.z].map(|v| v.map(|v| v.to_f64()).unwrap_or(0.0));
+        if (0..3).any(|i| (restored[i] - default[i]).abs() > 0.001) {
+            fail!("M502: the laser/spindle offset is {:?}, its default {:?}", restored, default);
         }
-        expect!("M218\n", "ok", ["X0", "Y0", "Z0"]);
+        let reset = logical(expect!("M114\n", "ok", ["X:"]).as_str());
+        if !matches!((reset, homed_nozzle), (Some(r), Some(n)) if (0..3).all(|i| (r[i] - (n[i] + probe[i] + default[i])).abs() < 0.01)) {
+            fail!("M502 with the laser/spindle selected: M114 {:?}, expected {:?} + M851 {:?} + M218 {:?}", reset, homed_nozzle, probe, default);
+        }
+        expect!("M218\n", "ok", ["X", "Y", "Z"]);
         expect!("T0\n", "ok", ["ok"]);
         end_test(test_name);
     }

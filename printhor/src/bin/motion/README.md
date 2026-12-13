@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../../../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 ### Interval 1: Acceleration phase, jerk limited acceleration
 $$
 \begin{aligned}

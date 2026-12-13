@@ -180,6 +180,16 @@ pub fn firmware_features(firmware: &Manifest, board_features: &[String]) -> Vec<
             }
         }
     }
+    // The bed mesh needs a Cartesian or Core-XY machine (the `compile_error!` of
+    // printhor/src/bin/hwa/controllers/motion_control/bed_mesh.rs)
+    if names.contains(&"with-mesh-leveling") {
+        for kinematics in ["with-motion-anthropomorphic-kinematics", "with-motion-delta-kinematics"] {
+            if names.contains(&kinematics) {
+                conflicts.push(("with-mesh-leveling".into(), kinematics.into()));
+                conflicts.push((kinematics.into(), "with-mesh-leveling".into()));
+            }
+        }
+    }
     for feature in &mut features {
         feature.conflicts = conflicts.iter().filter(|(a, _)| *a == feature.name).map(|(_, b)| b.clone()).collect();
     }
@@ -239,6 +249,8 @@ float-point-f32-impl = []
 fixed-point-128-impl = []
 with-arcs = []
 with-i-axis = []
+with-mesh-leveling = []
+with-motion-delta-kinematics = []
 
 [dependencies]
 defmt = { version = "1", optional = true }
@@ -272,6 +284,9 @@ cortex-m-rt = { version = "0.7", optional = true }
         assert!(get("float-point-f32-impl").conflicts.is_empty(), "the precisions are ordered, not exclusive");
         assert_eq!(get("with-arcs").conflicts, ["with-i-axis"]);
         assert_eq!(get("with-i-axis").conflicts, ["with-arcs"]);
+        // Only the kinematics the manifest has (no anthropomorphic one here)
+        assert_eq!(get("with-mesh-leveling").conflicts, ["with-motion-delta-kinematics"]);
+        assert_eq!(get("with-motion-delta-kinematics").conflicts, ["with-mesh-leveling"]);
         let tables = crate_tables(&m, &[]);
         assert!(tables.contains_key(FIRMWARE_CRATE));
         assert!(tables[FIRMWARE_CRATE].features.contains_key("default"));

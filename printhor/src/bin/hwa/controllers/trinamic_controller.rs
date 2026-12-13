@@ -77,10 +77,11 @@ const TMC_IHOLD_DELAY: u8 = 10;
 const TMC_TPOWERDOWN: u8 = 128;
 
 /// Whether the drivers interpolate the micro-steps (see [interpolates]): on, every axis (the
-/// extruder included); off, none. On by default; overridable at build time
-/// (`TMC_INTERPOLATE_ALL_AXES=false`), to compare both on a machine or to avoid the lag
+/// extruder included); off, none. Off by default (no lag of up to a micro-step); overridable at
+/// build time (`TMC_INTERPOLATE_ALL_AXES=true`), for quieter motors at low step rates or few
+/// micro-steps
 #[const_env::env_item("TMC_INTERPOLATE_ALL_AXES")]
-const TMC_INTERPOLATE_ALL_AXES: bool = true;
+const TMC_INTERPOLATE_ALL_AXES: bool = false;
 
 /// Whether the driver of `axis` interpolates each micro-step to 256 (`CHOPCONF.intpol`, the
 /// MicroPlyer): the same for every axis, [TMC_INTERPOLATE_ALL_AXES]. Without it, every micro-step

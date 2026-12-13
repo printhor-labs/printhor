@@ -306,6 +306,16 @@ impl Walker {
             if env != const_name {
                 self.warn(scope, line, &format!("env_item(\"{env}\") on const {const_name}: the names differ"));
             }
+            if let Some(expr) = expr.filter(|e| !const_env_replaces(e) && !is_placeholder(e)) {
+                self.warn(
+                    scope,
+                    line,
+                    &format!(
+                        "env_item(\"{env}\") on const {const_name}: `{}` is not a literal, which const_env can not replace: a build that sets {env} does not compile",
+                        expr.to_token_stream()
+                    ),
+                );
+            }
             let default = expr.map(scalar_text).unwrap_or_default();
             let found = Found {
                 name: env,
@@ -388,6 +398,20 @@ fn parse_cfg_if(input: ParseStream) -> syn::Result<Vec<Vec<Branch>>> {
         chains.push(chain);
     }
     Ok(chains)
+}
+
+/// Whether `const_env` can put the value of the variable in place of this initializer: a literal, a
+/// negative literal, an array or a struct (`const_env_impl`'s `value_to_literal`). Anything else (a
+/// call, `cfg!(..)`, a `match`, parentheses, a `const` block) is kept while the variable is unset,
+/// but fails the build once it is set
+fn const_env_replaces(expr: &Expr) -> bool {
+    matches!(expr, Expr::Lit(_) | Expr::Unary(_) | Expr::Array(_) | Expr::Struct(_))
+}
+
+/// A placeholder of a board template (`todo!("fill me")`): filled in the source by whoever ports
+/// the board, never from the environment
+fn is_placeholder(expr: &Expr) -> bool {
+    matches!(expr, Expr::Macro(m) if m.mac.path.segments.last().is_some_and(|s| s.ident == "todo" || s.ident == "unimplemented"))
 }
 
 /// `#[const_env::env_item("NAME")]` → `NAME`
@@ -725,6 +749,45 @@ mod tests {
             w.warnings
         );
         assert_eq!(w.warnings.len(), 1, "{:?}", w.warnings);
+    }
+
+    /// `const_env` replaces only a literal: an env item computed from an expression builds while its
+    /// variable is unset, and fails as soon as a build sets it (Studio sets every parameter it knows
+    /// a value of). Placeholders of a board template are filled in the source
+    #[test]
+    fn a_value_const_env_can_not_replace_is_reported() {
+        let mut w = Walker::new(Path::new("/checkout"));
+        w.walk_source(
+            "c",
+            "src/lib.rs",
+            r#"
+#[const_env::env_item("A_CALL")]
+const A_CALL: u16 = compute();
+#[const_env::env_item("A_CFG")]
+const A_CFG: bool = cfg!(feature = "x");
+#[const_env::env_item("A_MATCH")]
+const A_MATCH: usize = match cfg!(feature = "x") { true => 1, false => 2 };
+#[const_env::env_item("A_PAREN")]
+const A_PAREN: u32 = (5);
+#[const_env::env_item("A_LITERAL")]
+const A_LITERAL: u16 = 0;
+#[const_env::env_item("A_NEGATIVE")]
+const A_NEGATIVE: f32 = -18.2;
+#[const_env::env_item("A_STR")]
+const A_STR: &str = "SKR";
+#[const_env::env_item("A_BOOL")]
+const A_BOOL: bool = true;
+#[const_env::env_item("A_PLACEHOLDER")]
+const A_PLACEHOLDER: u16 = todo!("fill me");
+"#,
+        );
+        let flagged: Vec<&str> = ["A_CALL", "A_CFG", "A_MATCH", "A_PAREN"]
+            .into_iter()
+            .filter(|name| w.warnings.iter().any(|m| m.contains(&format!("env_item(\"{name}\")")) && m.contains("does not compile")))
+            .collect();
+        assert_eq!(flagged, ["A_CALL", "A_CFG", "A_MATCH", "A_PAREN"], "{:?}", w.warnings);
+        assert_eq!(w.warnings.len(), 4, "only those: {:?}", w.warnings);
+        assert_eq!(w.found.len(), 9, "all of them are parameters still");
     }
 
     #[test]
