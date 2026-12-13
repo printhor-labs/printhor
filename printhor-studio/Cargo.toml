@@ -28,6 +28,11 @@ serde_json = "1"
 thiserror = "2"
 object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
 
+# The studio crates in development: file and line in panics and backtraces, not the full debug info
+# (a dev build of studio-web: ~1 GB on disk instead of ~4.7 GB, its wasm 200 MB instead of 1.2 GB)
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = "z"
 lto = true

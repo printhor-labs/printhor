@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # Hybrid motion profile
 
 Every move (segment) is executed along a **motion profile**: the path position $s(t)$, from $0$ to

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # The thermal sensors
 
 The hot-end and the hot-bed (`with-hot-end`, `with-hot-bed`) read an NTC thermistor through the ADC

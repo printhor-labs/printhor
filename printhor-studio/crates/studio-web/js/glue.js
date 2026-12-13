@@ -723,13 +723,54 @@ export function scroll_to(ids, focus, smooth) {
   requestAnimationFrame(attempt);
 }
 
+/// Keeps `--scroller-h` on the main scroller: its height, the part of the window the page shows
+/// (under the header and its 3D schematic). The sticky index of the sections fits in it
+const measured = new WeakSet();
+function measure_scroller() {
+  const scroller = document.getElementById("scroller");
+  if (!scroller || measured.has(scroller)) {
+    return;
+  }
+  measured.add(scroller);
+  new ResizeObserver(() => scroller.style.setProperty("--scroller-h", `${scroller.clientHeight}px`)).observe(scroller);
+}
+
+/// Scrolls the index of the sections (`nav`), and only it, until its current entry shows: the
+/// page does not move
+export function reveal_current(nav) {
+  requestAnimationFrame(() => {
+    const link = nav.querySelector("a.current");
+    if (!link) {
+      return;
+    }
+    const box = nav.getBoundingClientRect();
+    const at = link.getBoundingClientRect();
+    if (nav.scrollHeight > nav.clientHeight + 1) {
+      if (at.top < box.top) {
+        nav.scrollTop -= box.top - at.top + 4;
+      } else if (at.bottom > box.bottom) {
+        nav.scrollTop += at.bottom - box.bottom + 4;
+      }
+    }
+    if (nav.scrollWidth > nav.clientWidth + 1) {
+      if (at.left < box.left) {
+        nav.scrollLeft -= box.left - at.left + 16;
+      } else if (at.right > box.right) {
+        nav.scrollLeft += at.right - box.right + 16;
+      }
+    }
+  });
+}
+
 /// Calls back with the id of the section (`[data-spy]`) at the top of the main scroller as it
 /// scrolls (the panel index highlights it)
 export function watch_sections(on_change) {
   let current = null;
   let queued = false;
+  addEventListener("resize", measure_scroller, { passive: true });
   const update = () => {
     queued = false;
+    measure_scroller();
     const scroller = document.getElementById("scroller");
     if (!scroller) {
       return;

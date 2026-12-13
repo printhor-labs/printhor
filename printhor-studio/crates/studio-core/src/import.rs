@@ -2893,8 +2893,9 @@ fn fit_micro_steps(catalog: &Catalog, spec: &mut BuildSpec, settings: &mut [Appl
         setting.value = value;
         lowered = true;
     }
-    // Fewer micro-steps: interpolated by the drivers, or the motors are louder and rougher
-    if lowered && matches!(spec.overrides.get("TMC_INTERPOLATE_ALL_AXES"), Some(ParamValue::Scalar(v)) if v == "false") {
+    // Fewer micro-steps: interpolated by the drivers, or the motors are louder and rougher (the
+    // firmware does not interpolate by default)
+    if lowered && !matches!(spec.overrides.get("TMC_INTERPOLATE_ALL_AXES"), Some(ParamValue::Scalar(v)) if v == "true") {
         spec.overrides.insert("TMC_INTERPOLATE_ALL_AXES".to_string(), ParamValue::Scalar("true".to_string()));
         if let Some(s) = settings.iter_mut().find(|s| s.param == "TMC_INTERPOLATE_ALL_AXES") {
             s.value = "true".to_string();

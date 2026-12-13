@@ -418,11 +418,12 @@ pub trait HwiContract: Sized {
             /// the extruders (`T<NUM_EXTRUDERS>`, `T1` with one): once selected, the G-code
             /// positions are those of its tip (`G0 X0 Y0 Z0` puts it at the origin); `T0` selects
             /// the nozzle again. Applied at boot and by `M502`; `M500` persists a changed one. By
-            /// default, 0 on every motion axis, overridable at build time with
-            /// `DEFAULT_LASER_SPINDLE_OFFSET_FU_<AXIS>` on every board.
+            /// default, X -70 (the tool 70 mm to the left) and 0 on the other motion axes,
+            /// overridable at build time with `DEFAULT_LASER_SPINDLE_OFFSET_FU_<AXIS>` on every
+            /// board.
             #[cfg(all(feature = "with-e-axis", feature = "with-laser-or-spindle"))]
             const DEFAULT_LASER_SPINDLE_OFFSET_FU: hwa::math::TVector<hwa::math::Real> = const {
-                hwa::make_vector_real!(env = "DEFAULT_LASER_SPINDLE_OFFSET_FU", all=0.0)
+                hwa::make_vector_real!(env = "DEFAULT_LASER_SPINDLE_OFFSET_FU", x=-70.0, all=0.0)
             };
 
             /// The Z probe point in Frame Units: the X, Y where the probe touches the bed to home Z, as

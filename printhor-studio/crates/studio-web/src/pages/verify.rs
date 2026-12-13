@@ -2754,10 +2754,10 @@ fn thermistor_assistant(ctx: Ctx, thermistors: RwSignal<Vec<verify::Thermistor>>
                     }
                 }
             >
-                <header class="panel-head modal-head">
+                <div class="panel-head modal-head">
                     <h2 id="thermistor-title">{t!("Adjust the thermistor resistances")}</h2>
                     <button class="btn btn-small" aria-label=t!("Close") on:click=move |_| close()>"\u{2715}"</button>
-                </header>
+                </div>
                 <div class="panel-body">
                     <p class="muted small">
                         {t!("printhor reads each thermistor through a divider: a pull-up resistor from the 3.3 V of the ADC to its pin, the thermistor from the pin to ground. The pull-up must be the one on the board: a wrong one shifts every temperature, more when hot. Measure one of these with a multimeter and the assistant works out the pull-up.")}

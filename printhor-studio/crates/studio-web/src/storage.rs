@@ -182,6 +182,27 @@ pub fn store_bed_screws(machine: &str, screws: &studio_core::verify::BedScrews) 
     }
 }
 
+/// What is kept of a machine by the name of its configuration (the sections marked done, the
+/// calibration tests, the bed screws) follows the configuration renamed: what the new name had
+/// (one deleted) goes
+pub fn rename_machine(old: &str, new: &str) {
+    for name in [VERIFY_DONE, PRINT_TESTS, BED_SCREWS] {
+        let Some(mut all) = get(name).and_then(|json| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&json).ok()) else {
+            continue;
+        };
+        match all.remove(old) {
+            Some(kept) => {
+                all.insert(new.to_string(), kept);
+            }
+            None if all.remove(new).is_some() => {}
+            None => continue,
+        }
+        if let Ok(json) = serde_json::to_string(&all) {
+            set(name, &json);
+        }
+    }
+}
+
 const SYNCED: &str = "printhor-studio.synced";
 
 /// What the last build and the board have of a configuration: the fingerprints

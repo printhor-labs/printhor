@@ -444,10 +444,10 @@ fn ImportDialog(open: RwSignal<bool>) -> impl IntoView {
                     }
                 }
             >
-                <header class="panel-head modal-head">
+                <div class="panel-head modal-head">
                     <h2 id="import-title">{t!("Import a Klipper or Marlin configuration")}</h2>
                     <button class="btn btn-small" aria-label=t!("Close") on:click=move |_| close()>"\u{2715}"</button>
-                </header>
+                </div>
                 <div class="panel-body import-body">
                     <p class="muted small">
                         {t!("Klipper: printer.cfg (and the files it includes, to read them too). Marlin: Configuration.h and Configuration_adv.h. Importing replaces the configuration being edited with one for the board picked, with the settings of the files.")}

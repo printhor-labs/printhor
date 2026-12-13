@@ -377,7 +377,8 @@ mod tests {
         spec.overrides.insert(Z_PROBE_POINT.into(), ParamValue::Vector([("x".to_string(), "100".to_string())].into()));
         let r = spec.resolve(&catalog).unwrap();
         assert_eq!(r.z_probe_point(), [100.0, 110.0]);
-        // Without a probe the parameter is not compiled
+        // Without a probe (nor the bed mesh on it) the parameter is not compiled
+        spec.set_feature(&catalog, "with-mesh-leveling", false);
         spec.set_feature(&catalog, "with-probe", false);
         let r = spec.resolve(&catalog).unwrap();
         assert!(!r.params().iter().any(|p| p.name == Z_PROBE_POINT));

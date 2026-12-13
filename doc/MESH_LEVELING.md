@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # Mesh bed leveling
 
 A bed is never perfectly flat nor perfectly square to the gantry: a tilt of a few tenths of a
@@ -5,9 +9,13 @@ millimeter across the bed, or a warp in the middle of it, is enough to ruin a fi
 The mesh bed leveling measures the bed with the probe on a grid of points and adds its height under
 the nozzle to every move, so that the first layer is at the same distance from the bed everywhere.
 
-In printhor it is the `with-mesh-leveling` cargo feature (off by default; it brings `with-probe` and
-`with-z-axis`, and needs a Cartesian or Core-XY machine), the `G29` G-code that probes the mesh and
-`M420` that applies it, as Marlin's bilinear leveling (`AUTO_BED_LEVELING_BILINEAR`).
+In printhor it is the `with-mesh-leveling` cargo feature (it brings `with-probe` and `with-z-axis`,
+and needs a Cartesian or Core-XY machine), the `G29` G-code that probes the mesh and `M420` that
+applies it, as Marlin's bilinear leveling (`AUTO_BED_LEVELING_BILINEAR`). It is on by default in the
+FDM profiles of the boards (`<board>_fdm`) and, in Printhor Studio, on the FDM printers, the CNC
+machines and the lasers of every board with a probe (not where the probe shares its pin with the
+laser: the MKS Robin Nano). Until `G29` probes a mesh (or `M501` restores a stored one), the moves
+are not changed.
 
 ## 1. Using it
 

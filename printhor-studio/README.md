@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # Printhor Studio
 
 A Progressive Web App, written in Rust and compiled to WebAssembly, to configure, build and flash

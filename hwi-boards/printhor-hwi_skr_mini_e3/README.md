@@ -3,6 +3,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 ![Discord Shield](https://discordapp.com/api/guilds/1169965662618259456/widget.png?style=shield)
 
+<p align="center">
+  <img src="../../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 <h3>Printhor: The highly reliable but not necessarily functional 3D printer and robotics firmware</h3>
 
 <h5><p align="center"><i>If you are using this product or like the project, please <a href="https://github.com/cbruiz/printhor/stargazers">★</a> this repository to show your support! 🤩</i></p></h5>
@@ -85,7 +89,7 @@ The motion defaults (`board_stm32g0/mod.rs`, cartesian), overridable at build ti
 | Probe offset (`M851`)       | X 33, Y -4, Z -4.8                                          | `NOZZLE_TO_PROBE_OFFSET`       |
 | Position after homing       | X -17.3, Y -21, Z 0 (bed plane); travel X -17.3..202.7, Y -21..199, Z 0..220 | `*_MIN_POS`, `*_MAX_POS` |
 | Homing feed rate            | 51, 51, 5 mm/s (X/Y back-off and slow approach 12.75, Z slow approach 1.25 mm/s) | `HOMING_FEEDRATE_MM_M`, `HOMING_BUMP_DIVISOR` |
-| Micro-step interpolation    | All the drivers, the extruder included (none with `TMC_INTERPOLATE_ALL_AXES=false` at build time) | `*_INTERPOLATE`         |
+| Micro-step interpolation    | None (all the drivers, the extruder included, with `TMC_INTERPOLATE_ALL_AXES=true` at build time) | `*_INTERPOLATE`         |
 | Step ticker / sampling      | 40 kHz (500 mm/s at 80 steps/mm) / 125 Hz, 16 windows of step queue (Core-XY: 50 kHz) | `STEP_TIMER` rate       |
 
 Steps per mm are full steps per mm times the micro-steps (`M92` changes them). The settings stored

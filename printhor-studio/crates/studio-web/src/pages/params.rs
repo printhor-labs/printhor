@@ -896,7 +896,7 @@ fn DerivedRow(derived: Derived, columns: Vec<(String, String)>) -> impl IntoView
                     <span class="p-title">
                         <span class="p-name">{derived.label()}</span>
                         <span class="unit-chip">{derived.unit()}</span>
-                        <span class="badge">"derived"</span>
+                        <span class="badge">{t!("derived")}</span>
                     </span>
                 </div>
             </div>

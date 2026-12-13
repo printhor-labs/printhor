@@ -348,10 +348,10 @@ fn PrebuiltDialog(open: RwSignal<bool>) -> impl IntoView {
                     }
                 }
             >
-                <header class="panel-head modal-head">
+                <div class="panel-head modal-head">
                     <h2 id="prebuilt-title">{t!("Use a prebuilt firmware")}</h2>
                     <button class="btn btn-small" aria-label=t!("Close") on:click=move |_| close()>"\u{2715}"</button>
-                </header>
+                </div>
                 <div class="panel-body">
                     <p class="muted small">
                         {t!("Firmwares built by the project for known machines. Loading one replaces the configuration being \

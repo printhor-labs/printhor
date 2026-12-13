@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # SKR Mini E3 V3 — step generation performance
 
 Which interpolation and sampling frequencies give this board the best combination of **speed** and

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # The coordinate system
 
 This document explains how printhor turns a G-code coordinate into a point of the machine: why
@@ -115,7 +119,7 @@ All of them are per axis (`<NAME>_X`, `<NAME>_Y`, `<NAME>_Z` at build time, see 
 | `INVERT_X_DIR`, `INVERT_Y_DIR`, `INVERT_Z_DIR` | The motor turns the other way round (Marlin's `INVERT_X_DIR`...). Right when `X+` moves the head right, `Y+` the nozzle towards the back of the bed, `Z+` the nozzle away from the bed (section 1) | – |
 | `DEFAULT_HOME_OFFSET_FU` (**O**), *home offset* | Where the **logical origin** of the machine is (X0 Y0 Z0 of the G-code, the origin of every Frame Units value), from the world origin (Marlin's `M206`). Applied at boot and by `M502`. Default 0 on every board (`DEFAULT_HOME_OFFSET_FU_<AXIS>`) | `M206`, saved with `M500` |
 | `DEFAULT_PROBE_OFFSET_FU` (**P**) | Where the probe is relative to the nozzle tip (Marlin's `NOZZLE_TO_PROBE_OFFSET`; a negative Z means the probe triggers below the nozzle) | `M851` |
-| `DEFAULT_LASER_SPINDLE_OFFSET_FU` (**L**), *laser/spindle tool offset* | On an FDM machine with a laser or a spindle (`with-laser-or-spindle` with an extruder): where the tip of that tool (the focus of the laser, the end of the bit) is relative to the probe, where it triggers (relative to the nozzle tip without a probe). Applied while that tool is selected (section 4b) | `M218 T<n>`, saved with `M500` |
+| `DEFAULT_LASER_SPINDLE_OFFSET_FU` (**L**), *laser/spindle tool offset* | On an FDM machine with a laser or a spindle (`with-laser-or-spindle` with an extruder): where the tip of that tool (the focus of the laser, the end of the bit) is relative to the probe, where it triggers (relative to the nozzle tip without a probe). Applied while that tool is selected (section 4b). By default X -70 (the tool 70 mm to the left), 0 on the other axes | `M218 T<n>`, saved with `M500` |
 | `DEFAULT_Z_PROBE_POINT_FU` | The X, Y of the bed where the probe homes Z (Marlin's `Z_SAFE_HOMING_X/Y_POINT`), in G-code coordinates. Default: the center of the travel (section 5) | – |
 | `HOMING_Z_RAISE_MM` | Z raise before homing X and Y (default 10) | – |
 | `Z_AFTER_HOMING_MM` | Height above the bed plane where `G28` leaves the tool (default 10) | – |

@@ -59,7 +59,7 @@ const TAB: f64 = 3.0;
 /// The retraction (and the travel lift) for a travel longer than this (mm)
 const RETRACT_MIN_TRAVEL: f64 = 2.0;
 /// The highest flow limit `M200 L` takes without `VOLUMETRIC_EXTRUDER_LIMIT_MAX` in the catalog
-/// (the firmware's default, Marlin's)
+/// (Marlin's default)
 const FLOW_LIMIT_MAX: f64 = 20.0;
 /// The default flow limit of a build (mm³/s, at boot and `M502`; Marlin's
 /// `DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT`)
@@ -2679,7 +2679,12 @@ mod tests {
         let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
         let mut spec = crate::spec::BuildSpec::new("skr_pico_v1", "skr_pico_v1_fdm");
         let max = |spec: &crate::spec::BuildSpec| Machine::of(&spec.resolve(&catalog).expect("resolves")).flow_limit_max;
-        assert_eq!(max(&spec), 20.0);
+        // By default, the flow of the max speed of the extruder (300 mm/s) on 1.75 mm: 721.6
+        assert_eq!(max(&spec), 722.0);
+        spec.overrides.insert("DEFAULT_MAX_SPEED_PS".into(), crate::catalog::ParamValue::Vector([("e".to_string(), "35".to_string())].into()));
+        assert_eq!(max(&spec), 85.0, "35 mm/s: 84.2 mm³/s");
+        spec.overrides.insert("DEFAULT_FILAMENT_DIAMETER_MM".into(), crate::catalog::ParamValue::Scalar("2.85".into()));
+        assert_eq!(max(&spec), 224.0, "35 mm/s on 2.85 mm: 223.3 mm³/s");
         spec.overrides.insert("VOLUMETRIC_EXTRUDER_LIMIT_MAX".into(), crate::catalog::ParamValue::Scalar("35".into()));
         assert_eq!(max(&spec), 35.0);
     }

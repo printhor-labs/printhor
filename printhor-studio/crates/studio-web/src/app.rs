@@ -357,10 +357,12 @@ impl Studio {
         self.notify(t!("Started over: pick your board."));
     }
 
-    /// Persists the configuration being edited, and asks once for persistent storage
-    pub fn save_as(&self, name: &str) {
+    /// Persists the configuration being edited under a name, with a description (over a saved
+    /// one of that name, if any), and asks once for persistent storage
+    pub fn save_as(&self, name: &str, description: &str) {
         let Some(mut spec) = self.spec.get_untracked() else { return };
         spec.name = name.to_string();
+        spec.description = description.to_string();
         self.spec.set(Some(spec.clone()));
         self.saved.update(|saved| {
             saved.insert(name.to_string(), spec);
@@ -370,6 +372,105 @@ impl Studio {
             glue::persist().await;
         });
         self.notify(t!("Saved \u{201c}{name}\u{201d} in this browser", name = name));
+    }
+
+    /// Renames the configuration being edited, a saved one (to a name no other has): its saved copy
+    /// and what is kept of it by its name (built and flashed, the sections of Verify and adjust
+    /// marked done, the calibration tests, the bed screws) follow, its changes not saved stay
+    pub fn rename_current(&self, name: &str) {
+        let Some(old) = self.spec.with_untracked(|s| s.as_ref().map(|s| s.name.clone())) else { return };
+        if old.is_empty() || old == name || self.saved.with_untracked(|saved| !saved.contains_key(&old) || saved.contains_key(name)) {
+            return;
+        }
+        self.saved.update(|saved| {
+            if let Some(mut spec) = saved.remove(&old) {
+                spec.name = name.to_string();
+                saved.insert(name.to_string(), spec);
+            }
+        });
+        storage::store_saved(&self.saved.get_untracked());
+        // Before the configuration takes the name (a record of its own, see `App`)
+        self.synced.update(|m| match m.remove(&old) {
+            Some(record) => {
+                m.insert(name.to_string(), record);
+            }
+            None => {
+                m.remove(name);
+            }
+        });
+        storage::rename_machine(&old, name);
+        self.spec.update(|s| {
+            if let Some(s) = s {
+                s.name = name.to_string();
+            }
+        });
+        self.notify(t!("Renamed \u{201c}{old}\u{201d} to \u{201c}{name}\u{201d}", old = old, name = name));
+    }
+
+    /// Changes the description of the configuration being edited, and of its saved copy if it is a
+    /// saved one (its changes not saved stay)
+    pub fn describe_current(&self, description: &str) {
+        let Some(name) = self.spec.with_untracked(|s| s.as_ref().filter(|s| s.description != description).map(|s| s.name.clone())) else {
+            return;
+        };
+        self.spec.update(|s| {
+            if let Some(s) = s {
+                s.description = description.to_string();
+            }
+        });
+        if self.saved.with_untracked(|saved| saved.contains_key(&name)) {
+            self.saved.update(|saved| {
+                if let Some(spec) = saved.get_mut(&name) {
+                    spec.description = description.to_string();
+                }
+            });
+            storage::store_saved(&self.saved.get_untracked());
+        }
+    }
+
+    /// Saves a copy of the configuration being edited (its changes included) under a new name,
+    /// which is edited from then on: the original stays as saved. The name of the copy
+    pub fn duplicate_current(&self) -> Option<String> {
+        let (name, description) = self.spec.with_untracked(|s| s.as_ref().map(|s| (s.name.clone(), s.description.clone())))?;
+        let taken = |copy: &String| self.saved.with_untracked(|saved| saved.contains_key(copy));
+        let mut copy = t!("{name} (copy)", name = name);
+        let mut n = 2;
+        while taken(&copy) {
+            copy = t!("{name} (copy {n})", name = name, n = n);
+            n += 1;
+        }
+        self.save_as(&copy, &description);
+        self.notify(t!("Copied to \u{201c}{name}\u{201d}: the copy is the one being edited.", name = copy));
+        Some(copy)
+    }
+
+    /// Drops the changes of the configuration being edited: back to how it is saved
+    pub fn discard_changes(&self) {
+        let Some(name) = self.spec.with_untracked(|s| s.as_ref().map(|s| s.name.clone())) else { return };
+        let Some(spec) = self.saved.with_untracked(|saved| saved.get(&name).cloned()) else { return };
+        self.spec.set(Some(spec));
+        self.notify(t!("Discarded the changes of \u{201c}{name}\u{201d}", name = name));
+    }
+
+    /// Edits a saved configuration (it replaces the one being edited)
+    pub fn load_saved(&self, name: &str) {
+        let Some(spec) = self.saved.with_untracked(|saved| saved.get(name).cloned()) else { return };
+        self.spec.set(Some(spec));
+        self.notify(t!("Loaded \u{201c}{name}\u{201d}", name = name));
+    }
+
+    /// Deletes a saved configuration (the one being edited stays)
+    pub fn delete_saved(&self, name: &str) {
+        self.saved.update(|saved| {
+            saved.remove(name);
+        });
+        storage::store_saved(&self.saved.get_untracked());
+        self.notify(t!("Deleted \u{201c}{name}\u{201d}", name = name));
+    }
+
+    /// Whether the configuration being edited is the one saved under its name, unchanged
+    pub fn current_saved(&self) -> bool {
+        self.spec.with(|s| s.as_ref().is_some_and(|s| !s.name.is_empty() && self.saved.with(|saved| saved.get(&s.name) == Some(s))))
     }
 }
 
@@ -772,7 +873,7 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                             studio.navigate(Route::step(Step::Board));
                         }
                     >
-                        <img src="icons/icon.svg" alt="" width="30" height="30" />
+                        <img src="icons/printhor-icon.svg" alt="" width="44" height="44" />
                         <span>
                             <span class="brand-name">
                                 "Printhor Studio"
@@ -810,6 +911,7 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                     <StartOver />
                     <PrebuiltButton />
                     <ImportButton />
+                    <crate::configs::ConfigsButton />
                 </div>
                 <nav class="stepper" aria-label=t!("Steps")>
                     <span class="stepper-preamble">{t!("First:")}</span>

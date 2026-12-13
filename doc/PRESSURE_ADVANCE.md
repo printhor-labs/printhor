@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # Pressure advance
 
 Pressure advance (Marlin's *linear advance*) compensates the lag between the extruder motor and the

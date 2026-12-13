@@ -88,6 +88,9 @@ pub struct BuildSpec {
     /// Name given by the user
     #[serde(default)]
     pub name: String,
+    /// What the user wrote about it (the saved configurations)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     /// Board id
     pub board: String,
     /// Profile id
@@ -275,6 +278,7 @@ impl BuildSpec {
         BuildSpec {
             schema: SPEC_SCHEMA,
             name: String::new(),
+            description: String::new(),
             board: board.to_string(),
             profile: profile.to_string(),
             extra_features: Vec::new(),
@@ -352,6 +356,7 @@ impl BuildSpec {
     pub fn fingerprint(&self) -> String {
         let mut normalized = self.clone();
         normalized.name.clear();
+        normalized.description.clear();
         // Where the image goes, not what is built
         normalized.sd_image = None;
         // How the geometry was edited: the build depends on the parameters it derives
@@ -496,7 +501,31 @@ impl<'a> ResolvedSpec<'a> {
             return self.catalog.param(other).and_then(|other| self.effective_value(other));
         }
         let value = param.effective_default(self.board, &self.features)?;
+        if param.config_default.is_none()
+            && let Some(computed) = self.computed_default(param, &value)
+        {
+            return Some(computed);
+        }
         Some(self.expand(value))
+    }
+
+    /// The default the firmware computes from other parameters (a `const fn` of the source, not a
+    /// literal), computed the same way: the highest flow limit of `M200 L`
+    /// (`VOLUMETRIC_EXTRUDER_LIMIT_MAX`) from the max speed of the extruder and the filament
+    /// diameter (see [volumetric_limit_max])
+    fn computed_default(&self, param: &Param, source: &ParamValue) -> Option<ParamValue> {
+        let ParamValue::Scalar(text) = source else { return None };
+        if parse_number(text).is_some() {
+            return None;
+        }
+        match param.name.as_str() {
+            "VOLUMETRIC_EXTRUDER_LIMIT_MAX" => {
+                let speed = self.vector("DEFAULT_MAX_SPEED_PS").get("e").copied();
+                let diameter = self.scalar("DEFAULT_FILAMENT_DIAMETER_MM").unwrap_or(1.75);
+                Some(ParamValue::Scalar(volumetric_limit_max(speed, diameter).to_string()))
+            }
+            _ => None,
+        }
     }
 
     /// The value a build gets: the override over the default. Vectors are merged per axis
@@ -758,7 +787,6 @@ impl<'a> ResolvedSpec<'a> {
     }
 }
 
-/// Parses a numeric value as written in the sources (`40_000`, `3950.0`, `-17.3`)
 /// The extruder of a parameter of the hot-end of an extra extruder: 1 for `HOT_END_1_PID_KP`
 pub fn extruder_of(name: &str) -> Option<usize> {
     let rest = name.strip_prefix("HOT_END_")?;
@@ -766,6 +794,22 @@ pub fn extruder_of(name: &str) -> Option<usize> {
     n.parse().ok().filter(|n| *n >= 1)
 }
 
+/// The highest flow limit of `M200 L` the firmware takes by default (`VOLUMETRIC_EXTRUDER_LIMIT_MAX`,
+/// its `default_volumetric_limit_max`): the flow (mm³/s) of the max speed of the extruder on the
+/// filament, rounded up, from 1 to 65535; Marlin's 20 without an extruder speed
+pub fn volumetric_limit_max(speed: Option<f64>, diameter: f64) -> u16 {
+    let radius = diameter / 2.0;
+    let flow = speed.unwrap_or(0.0) * std::f64::consts::PI * radius * radius;
+    if flow.is_nan() || flow <= 0.0 {
+        20
+    } else if flow >= f64::from(u16::MAX) {
+        u16::MAX
+    } else {
+        flow.ceil() as u16
+    }
+}
+
+/// Parses a numeric value as written in the sources (`40_000`, `3950.0`, `-17.3`)
 pub fn parse_number(text: &str) -> Option<f64> {
     let cleaned: String = text.trim().chars().filter(|c| *c != '_').collect();
     let cleaned = cleaned

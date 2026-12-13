@@ -409,11 +409,13 @@ mks_robin_nano_base = [
     "float-point-f32-impl", # default
 ]
 
-# MKS Robin Nano V3.1 as an FDM printer: hot-end, hot-bed, layer fan (FAN2) and extra fan (FAN1)
+# MKS Robin Nano V3.1 as an FDM printer: hot-end, hot-bed, layer fan (FAN2) and extra fan (FAN1);
+# the bed mesh (G29) on the probe of the BLTouch header
 mks_robin_nano_fdm = [
     "mks_robin_nano_base",
     "cartessian-fdm",
     "with-fan-extra-1", # default
+    "with-mesh-leveling", # default
 ]
 
 #### MKS ROBIN NANO V1.2 ###########################################################################
@@ -442,11 +444,12 @@ mks_robin_nano_v1_2_base = [
 ]
 
 # MKS Robin Nano V1.2 as an FDM printer: hot-end (HE0, soft PWM), hot-bed, layer fan (FAN, PB1) and
-# the hot-end fan (HEATER2, PB0: the extra fan, on above 50 °C)
+# the hot-end fan (HEATER2, PB0: the extra fan, on above 50 °C); the bed mesh (G29) on its probe
 mks_robin_nano_v1_2_fdm = [
     "mks_robin_nano_v1_2_base",
     "cartessian-fdm",
     "with-fan-extra-1", # default
+    "with-mesh-leveling", # default
 ]
 
 #### NUCLEO-64 + ARDUINO CNC SHIELD V3 #############################################################
@@ -545,12 +548,13 @@ skr_pico_v1_base = [
 ]
 
 # SKR Pico V1.0 as an FDM printer: hot-end (HE/TH0), bed (HB/THB), layer fan (FAN1) and extra fan
-# (FAN2, M106 P1)
+# (FAN2, M106 P1); the bed mesh (G29) on the BLTouch
 skr_pico_v1_fdm = [
     "skr_pico_v1_base",
     "cartessian-fdm",
     "marlin-compat", # default
     "with-fan-extra-1", # default
+    "with-mesh-leveling", # default
 ]
 
 #################

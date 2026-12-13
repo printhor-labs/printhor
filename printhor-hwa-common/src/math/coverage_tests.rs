@@ -78,6 +78,16 @@ fn assert_rel(label: &str, got: Real, expected: f64, tol: f64) {
 
 //#region "Real: ordering, selection and accessors"
 
+/// The const conversion to `f64` (the build-time constants computed from others) is the runtime one
+#[test]
+fn const_f64_is_the_value() {
+    const TWO: f64 = super::TWO.const_f64();
+    assert_eq!(TWO, 2.0);
+    for v in [0.0, -70.0, 1.75, 35.25, -0.001] {
+        assert_abs("const_f64", r(v), r(v).const_f64(), pick(0.0, 0.0, 0.0, 1e-12));
+    }
+}
+
 #[test]
 fn ord_min_max_clamp_pick_the_right_operand() {
     let lo = r(-2.5);

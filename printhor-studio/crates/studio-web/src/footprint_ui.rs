@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 use studio_core::footprint::{self, Cost, Estimate, PartKind, Slope, kb, signed_kb};
+use studio_core::validate::Severity;
 
 use crate::app::use_studio;
 use crate::pages::Issues;
@@ -249,7 +250,8 @@ pub fn FootprintBreakdown() -> impl IntoView {
         let Some(e) = studio.estimate() else {
             return view! { <p class="muted">{t!("This profile has no measurements in footprint.json.")}</p> }.into_any();
         };
-        let issues = studio.footprint_issues();
+        // Only the notes: the warnings and the errors are in the checks, just before (Review)
+        let issues: Vec<_> = studio.footprint_issues().into_iter().filter(|i| i.severity == Severity::Info).collect();
         let built = studio.built_size();
         let rows = e
             .parts

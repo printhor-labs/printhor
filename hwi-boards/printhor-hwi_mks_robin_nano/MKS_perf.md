@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../doc/logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # MKS Robin Nano V3.1 — step generation performance
 
 Measured on the board (STM32F407VET6 at 168 MHz):
@@ -335,7 +339,7 @@ The longest planner run (0.85 ms) stays well inside the 8 ms step queue.
 - **Micro-stepping**: the step rates, and with them the max feed rate and the jitter, scale with
   the steps per mm. With 16 micro-steps (800 steps/mm) 100 kHz caps the feed rate at 125 mm/s and
   250 kHz at 312 mm/s. For high speed, keep few native micro-steps and let the TMC2209 interpolate
-  to 256: interpolation is on for every axis by default (`TMC_INTERPOLATE_ALL_AXES`).
+  to 256: interpolation is off by default, build with `TMC_INTERPOLATE_ALL_AXES=true` for every axis.
 - **Slow moves**: no move runs slower than the rest speed (10 mm/s at 500 Hz). If slower moves are
   needed (CNC, engraving), use 250 Hz (5 mm/s), which is still clean up to 50000 mm/s³.
 - **Other features** (Z and E axes, input shaping, pressure advance, heaters) were not enabled in

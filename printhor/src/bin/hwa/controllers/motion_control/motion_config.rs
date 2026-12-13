@@ -951,11 +951,35 @@ impl RetractionConfig {
 const DEFAULT_FILAMENT_DIAMETER_MM: f32 = 1.75;
 
 /// The highest volumetric flow limit (world units³/s) that `M200 L` takes (Marlin's
-/// `VOLUMETRIC_EXTRUDER_LIMIT_MAX`, 20 as its default). A larger `L` is refused (`?L value out of
-/// range`): high flow hot ends melt more (a Volcano ~30 mm³/s). Overridable at build time
+/// `VOLUMETRIC_EXTRUDER_LIMIT_MAX`). A larger `L` is refused (`?L value out of range`). By default,
+/// the flow of the default max feed rate of the extruder on the default filament
+/// ([default_volumetric_limit_max]: 722 with 300 mm/s and 1.75 mm), so that no flow the extruder
+/// can feed is refused. Overridable at build time
 #[cfg(feature = "with-volumetric-extrusion")]
 #[const_env::env_item("VOLUMETRIC_EXTRUDER_LIMIT_MAX")]
-const VOLUMETRIC_EXTRUDER_LIMIT_MAX: u16 = 20;
+const VOLUMETRIC_EXTRUDER_LIMIT_MAX: u16 = default_volumetric_limit_max();
+
+/// The flow (world units³/s) of the default max feed rate of the extruder (`DEFAULT_MAX_SPEED_PS`
+/// E, `M203 E`) on a filament of the default diameter ([DEFAULT_FILAMENT_DIAMETER_MM]): the feed
+/// rate times the cross-section of the filament, rounded up (at least 1, at most 65535). Marlin's
+/// 20 without an extruder speed
+#[cfg(feature = "with-volumetric-extrusion")]
+const fn default_volumetric_limit_max() -> u16 {
+    let speed = match Contract::DEFAULT_MAX_SPEED_PS.e {
+        Some(speed) => speed.const_f64(),
+        None => 0.0,
+    };
+    let radius = DEFAULT_FILAMENT_DIAMETER_MM as f64 / 2.0;
+    let flow = speed * core::f64::consts::PI * radius * radius;
+    if flow.is_nan() || flow <= 0.0 {
+        20
+    } else if flow >= u16::MAX as f64 {
+        u16::MAX
+    } else {
+        let whole = flow as u16;
+        if (whole as f64) < flow { whole + 1 } else { whole }
+    }
+}
 
 /// The volumetric flow limit (world units³/s) at boot and after `M502` (Marlin's
 /// `DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT`): the filament feed rate of the extruding moves is capped to

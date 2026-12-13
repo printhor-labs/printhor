@@ -23,10 +23,11 @@ on:
   # Broad globs: the plan picks the branches with the rule of tools/cicd_build_firmware.sh --channel
   push:
     branches: [ "beta", "beta/**", "**/beta", "**/beta/**", "release", "release/**", "**/release", "**/release/**" ]
-    paths: [ "printhor-studio/**", ".github/workflows/studio-pages.yml" ]
+    # The app's icon is doc/logo/printhor-icon.svg itself (copied by the build)
+    paths: [ "printhor-studio/**", "doc/logo/printhor-icon.svg", ".github/workflows/studio-pages.yml" ]
   pull_request:
     branches: [ "main", "dev", "dev/**", "dev-**", "**/dev", "**/dev/**", "**/dev-**", "beta", "beta/**", "**/beta", "**/beta/**", "release", "release/**", "**/release", "**/release/**" ]
-    paths: [ "printhor-studio/**", ".github/workflows/studio-pages.yml" ]
+    paths: [ "printhor-studio/**", "doc/logo/printhor-icon.svg", ".github/workflows/studio-pages.yml" ]
   workflow_dispatch:
 
 permissions:
@@ -207,12 +208,17 @@ jobs:
             mkdir -p site/studio/beta
             cp -R artifacts/studio-beta/. site/studio/beta/
           fi
-          cat > site/index.html <<'EOF'
+          # The icon of the stable app: doc/logo/printhor-icon.svg, copied by its build (a release
+          # from before that has a copy of its own, icons/icon.svg)
+          icon=icons/printhor-icon.svg
+          [ -f "site/studio/$icon" ] || icon=icons/icon.svg
+          cat > site/index.html <<EOF
           <!doctype html>
           <html lang="en">
             <head>
               <meta charset="utf-8" />
               <title>Printhor Studio</title>
+              <link rel="icon" type="image/svg+xml" href="studio/$icon" />
               <meta http-equiv="refresh" content="0; url=studio/" />
               <link rel="canonical" href="studio/" />
             </head>

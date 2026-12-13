@@ -81,6 +81,17 @@ impl Real {
     pub fn floor(&self) -> Self {
         Real(self.0.floor())
     }
+    /// The value as a `f64` in a const context: the build-time constants computed from others
+    /// (the highest volumetric flow limit from the max feed rate of the extruder)
+    pub const fn const_f64(self) -> f64 {
+        let mut value = self.0.mantissa() as f64;
+        let mut scale = self.0.scale();
+        while scale > 0 {
+            value /= 10.0;
+            scale -= 1;
+        }
+        value
+    }
     pub fn to_f64(&self) -> f64 {
         // Every Decimal fits in f64 (with rounding): the fallback is never expected
         self.0.to_f64().unwrap_or(0.0)

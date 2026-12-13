@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/printhor-logo.svg" alt="Printhor" width="400" />
+</p>
+
 # User guide
 
 How to build, flash, configure and calibrate printhor on a supported board, and what to do when
@@ -137,8 +141,8 @@ A typical order for a printer:
    [developers guide](developers_guide.md#tools)): it simulates it and plots the energy per mm along
    the path. On an FDM printer the laser (or the spindle) is one more tool, `T1` with one extruder:
    selected, the G-code positions are those of its tip, offset from the probe by `M218 T1 X Y Z`
-   (from the nozzle without a probe; stored with `M500`; `T0` switches it off and selects the
-   nozzle again). See
+   (from the nozzle without a probe; X -70 by default, `DEFAULT_LASER_SPINDLE_OFFSET_FU`; stored
+   with `M500`; `T0` switches it off and selects the nozzle again). See
    [COORDINATE_SYSTEM.md](COORDINATE_SYSTEM.md#4b-the-laserspindle-tool-of-an-fdm-machine).
    The focus height: the **Laser focus height** test of Printhor Studio (Calibration tests) burns a
    row of short cuts at the origin or at the center of the bed, each with the focus at a Z offset

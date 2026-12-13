@@ -170,6 +170,16 @@ pre {
   text-decoration: none;
   min-width: 0;
 }
+/* The icon's tile as high as the brand: the two lines of its text, the name and the source (their
+   font sizes below, at the line height of the page). The icon (doc/logo/printhor-icon.svg) is 128
+   wide and its tile 120, from 4: the image is 128/120 of the tile, and a negative margin of 4/120
+   of it on each side leaves the tile alone in the layout */
+.brand > img {
+  flex: none;
+  width: calc(1.5 * (1.05rem + 0.78rem) * 128 / 120);
+  height: calc(1.5 * (1.05rem + 0.78rem) * 128 / 120);
+  margin: calc(-1.5 * (1.05rem + 0.78rem) * 4 / 120);
+}
 .brand > span {
   display: flex;
   flex-direction: column;
@@ -1120,14 +1130,17 @@ main#scroller {
   gap: 22px;
   align-items: start;
 }
+/* As high as the part of the window the page shows (the main scroller, under the header and its
+   3D schematic: --scroller-h, see glue.js), its entries scroll inside it */
 .section-index {
   position: sticky;
   top: calc(var(--page-head-h) + 14px);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: calc(100vh - 120px);
+  max-height: max(64px, calc(var(--scroller-h, 100vh) - var(--page-head-h) - 28px));
   overflow-y: auto;
+  scrollbar-width: thin;
 }
 .section-index a {
   display: flex;
@@ -1326,6 +1339,7 @@ main#scroller {
 }
 
 input[type="text"],
+textarea,
 select {
   width: 100%;
   min-width: 0;
@@ -1339,15 +1353,18 @@ select {
   font-variant-numeric: tabular-nums;
 }
 input[type="text"]:hover,
+textarea:hover,
 select:hover {
   border-color: #46577a;
 }
-input[type="text"]:focus {
+input[type="text"]:focus,
+textarea:focus {
   border-color: var(--accent);
   outline: none;
   box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.2);
 }
-input::placeholder {
+input::placeholder,
+textarea::placeholder {
   color: var(--faint);
 }
 select {
@@ -1967,6 +1984,101 @@ input.value.invalid {
   gap: 8px;
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
+}
+/* The configurations (the dialog of the header): the one being edited, marked, its name and its
+   description as fields; each other one picked with a click (its name, description, board and
+   purpose); and their actions */
+.saved-row.saved-active {
+  border-left: 3px solid var(--accent);
+  padding-left: 8px;
+}
+.saved-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.saved-text p {
+  margin: 2px 0 0;
+}
+.saved-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.saved-description {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.saved-fields {
+  display: grid;
+  gap: 6px;
+}
+/* The fields of the one being edited take the whole width: its actions go under them */
+.saved-active .saved-fields {
+  flex-basis: 100%;
+}
+.saved-name-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.saved-fields .saved-name-input {
+  flex: 1 1 160px;
+  width: auto;
+  font-weight: 600;
+}
+.saved-name-input[aria-invalid="true"] {
+  border-color: var(--error);
+}
+.saved-fields textarea {
+  resize: vertical;
+}
+.saved-fields .field-error {
+  margin: 0;
+}
+/* Another one: the whole text picks it (over changes not saved, a second click, warned) */
+.saved-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin: -4px 0 -4px -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.saved-pick:hover {
+  background: rgba(29, 39, 56, 0.55);
+}
+.saved-pick:hover .saved-name {
+  color: var(--accent-strong);
+}
+.saved-warn {
+  color: var(--warn);
+}
+/* Focused only to keep the focus in it (see `keep_focus`): not a control */
+.configs:focus {
+  outline: none;
+}
+.configs h3 {
+  margin: 0 0 6px;
+  font-size: 0.95rem;
+}
+.configs-current {
+  margin-bottom: 16px;
+}
+.configs-actions {
+  margin-top: 12px;
+}
+.configs-import {
+  margin: 0;
+}
+.modal.configs-modal {
+  width: min(720px, 100%);
 }
 .row-actions {
   display: flex;
@@ -2755,7 +2867,8 @@ input.value.invalid {
 /* Start over: under the brand */
 .start-over-row .start-over,
 .start-over-row .prebuilt-open,
-.start-over-row .import-open {
+.start-over-row .import-open,
+.start-over-row .configs-open {
   flex: 0 0 auto;
   height: 26px;
   padding: 0 10px;
@@ -2775,7 +2888,8 @@ input.value.invalid {
   }
   .start-over-row .start-over,
   .start-over-row .prebuilt-open,
-  .start-over-row .import-open {
+  .start-over-row .import-open,
+  .start-over-row .configs-open {
     padding: 0 7px;
   }
   .start-over-row .label-long {

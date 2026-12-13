@@ -17,6 +17,8 @@
 //   AXE=/tmp/a11y-tools/node_modules/axe-core/axe.min.js \
 //   VNU=/tmp/a11y-tools/node_modules/vnu-jar/build/dist/vnu.jar \
 //     node a11y-check.mjs http://127.0.0.1:8090/ /tmp/a11y [en|es]
+// It saves the configuration (so the list of the saved ones is audited too) and, as the last step
+// (configs), opens the dialog of the configurations over the board step.
 // WIDTH (px, 1440 by default) checks a narrow window too, STEPS (board,purpose,...) some steps only,
 // LASER=1 adds the laser (with-laser-or-spindle: the laser calibration tests) and presses the eyes
 // of the calibration tests (what they make, drawn in the 3D schematic), and INJECT=1 adds a field
@@ -107,7 +109,7 @@ async function waitFor(expression, timeout = 15000) {
 }
 let currentStep = "start";
 
-const STEPS = (process.env.STEPS || "board,purpose,kinematics,features,parameters,review,flash,verify,tests").split(",");
+const STEPS = (process.env.STEPS || "board,purpose,kinematics,features,parameters,review,flash,verify,tests,configs").split(",");
 const TAGS = ["wcag2a", "wcag2aa", "wcag2aaa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"];
 
 try {
@@ -133,11 +135,30 @@ try {
     await evaluate(`(() => { const c = document.querySelector('#feature-with-laser-or-spindle input[type=checkbox]'); if (c && !c.checked) c.click(); })()`);
     await sleep(500);
   }
+  // Saved, with a description: the list of the saved configurations has a row
+  await evaluate(`location.hash = '#/board'`);
+  await sleep(800);
+  await evaluate(`(() => {
+    const set = (id, value) => { const e = document.getElementById(id); e.value = value; e.dispatchEvent(new Event('input', { bubbles: true })); };
+    set('workspace-name', 'Audit');
+    set('workspace-description', 'The configuration of the audit');
+  })()`);
+  await sleep(300);
+  await evaluate(`document.getElementById('workspace-name').closest('.configs-current').querySelector('.btn-primary').click()`);
+  await sleep(500);
   const report = {};
   for (const step of STEPS) {
     currentStep = step;
-    await evaluate(`location.hash = '#/${step}'`);
-    await sleep(1500);
+    // The dialog of the configurations, over the board step (the same list twice: no id repeated)
+    if (step === "configs") {
+      await evaluate(`location.hash = '#/board'`);
+      await sleep(1000);
+      await evaluate(`document.getElementById('configs-open').click()`);
+      await sleep(800);
+    } else {
+      await evaluate(`location.hash = '#/${step}'`);
+      await sleep(1500);
+    }
     // A field without id or name on purpose: the check must see it
     if (process.env.INJECT) await evaluate(`document.body.appendChild(document.createElement('input')); document.body.appendChild(Object.assign(document.createElement('button'), { disabled: true, textContent: 'injected' })); 0`);
     // What the calibration tests make, drawn in the schematic: every eye that can be pressed

@@ -1,13 +1,10 @@
 //! Step 1: pick the board; the saved configurations of the workspace.
 
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use studio_core::BuildSpec;
 use studio_core::flash::method_label;
-use wasm_bindgen::JsCast;
 
 use crate::app::use_studio;
-use crate::glue;
 use crate::pages::{ChoiceCard, NextButton, PageHead};
 use crate::route::Step;
 
@@ -106,94 +103,9 @@ pub fn BoardPage() -> impl IntoView {
     }
 }
 
-/// Saved configurations: save, load, delete, export and import (`.printhor.json`)
+/// Saved configurations: the same as the dialog of the header (see [crate::configs])
 #[component]
 fn Workspace() -> impl IntoView {
-    let studio = use_studio();
-    let name = RwSignal::new(String::new());
-    let save = move || {
-        let n = name.get_untracked().trim().to_string();
-        if n.is_empty() {
-            studio.notify(t!("Give the configuration a name first"));
-        } else {
-            studio.save_as(&n);
-            name.set(String::new());
-        }
-    };
-    let import = move |ev: leptos::ev::Event| {
-        let Some(input) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
-        spawn_local(async move {
-            match glue::read_file(&input).await {
-                Ok(Some((file, bytes))) => match BuildSpec::from_json(&String::from_utf8_lossy(&bytes)) {
-                    Ok(mut spec) => {
-                        // The file keeps every value: only the changes remain overrides
-                        if let Some(catalog) = studio.catalog.get_untracked() {
-                            spec.drop_default_overrides(&catalog);
-                        }
-                        studio.spec.set(Some(spec));
-                        studio.notify(t!("Imported {file}", file = file));
-                    }
-                    Err(error) => studio.notify(t!("{file} is not a configuration: {error}", file = file, error = error)),
-                },
-                Ok(None) => {}
-                Err(error) => studio.notify(t!("Import failed: {error}", error = error)),
-            }
-            input.set_value("");
-        });
-    };
-    let rows = move || {
-        studio
-            .saved
-            .get()
-            .into_iter()
-            .map(|(n, spec)| {
-                let (load_spec, export_spec) = (spec.clone(), spec.clone());
-                let (delete_name, export_name) = (n.clone(), n.clone());
-                view! {
-                    <li class="saved-row">
-                        <span>
-                            <strong>{n.clone()}</strong>
-                            <span class="muted small">{format!(" \u{b7} {} / {}", spec.board, spec.profile)}</span>
-                        </span>
-                        <span class="row-actions">
-                            <button
-                                class="btn btn-small"
-                                on:click=move |_| {
-                                    studio.spec.set(Some(load_spec.clone()));
-                                    studio.notify(t!("Configuration loaded"));
-                                }
-                            >
-                                {t!("Load")}
-                            </button>
-                            <button
-                                class="btn btn-small"
-                                on:click=move |_| {
-                                    let json = match studio.catalog.get_untracked() {
-                                        Some(catalog) => export_spec.to_json_with_all_values(&catalog),
-                                        None => export_spec.to_json(),
-                                    };
-                                    glue::download_text(&format!("{export_name}.printhor.json"), &json)
-                                }
-                            >
-                                {t!("Export")}
-                            </button>
-                            <button
-                                class="btn btn-small btn-danger"
-                                on:click=move |_| {
-                                    studio.saved.update(|s| {
-                                        s.remove(&delete_name);
-                                    });
-                                    crate::storage::store_saved(&studio.saved.get_untracked());
-                                }
-                            >
-                                {t!("Delete")}
-                            </button>
-                        </span>
-                    </li>
-                }
-            })
-            .collect_view()
-    };
     view! {
         <section class="panel" id="section-workspace" data-spy>
             <header class="panel-head">
@@ -203,39 +115,7 @@ fn Workspace() -> impl IntoView {
             <p class="muted small">
                 {t!("Configurations are kept in this browser (also offline). Export them to share or back them up.")}
             </p>
-            <div class="inline-form">
-                <input
-                    type="text"
-                    name="config-name"
-                    placeholder=t!("Name of the current configuration")
-                    aria-label=t!("Name of the current configuration")
-                    prop:value=move || name.get()
-                    on:input=move |ev| name.set(event_target_value(&ev))
-                    on:keydown=move |ev| {
-                        if ev.key() == "Enter" {
-                            save();
-                        }
-                    }
-                />
-                <button
-                    class="btn"
-                    prop:disabled=move || studio.spec.with(|s| s.is_none())
-                    title=move || studio.spec.with(|s| s.is_none()).then(|| t!("Pick a board first: there is nothing to save yet."))
-                    on:click=move |_| save()
-                >
-                    {t!("Save")}
-                </button>
-                <label class="btn">
-                    {t!("Import\u{2026}")}
-                    <input type="file" name="import-config" accept=".json,application/json" class="hidden" on:change=import />
-                </label>
-            </div>
-            <Show
-                when=move || studio.saved.with(|s| !s.is_empty())
-                fallback=|| view! { <p class="muted small">{t!("No saved configurations yet.")}</p> }
-            >
-                <ul class="saved">{rows}</ul>
-            </Show>
+            <crate::configs::Configs prefix="workspace" />
             </div>
         </section>
     }

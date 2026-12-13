@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="printhor-community-title">
+  <title id="printhor-community-title">Printhor Community</title>
+  <!-- The icon of the Printhor community. A light bulb (an idea) whose glass is a cloud: wider
+       than high, its puffs of uneven size on its top and sides only (circles of radius 12, 14, 18
+       and 15, from the left), gentle curves at the bottom, the neck and the base under its middle.
+       Inside, the straight filament, lit (the green of the logo, as the bubbles of the flask),
+       between the lead wires. The drawing is centred on the tile (the centre of its bounds, 60
+       62.5, on the one of the tile, 64 64) and scaled so that its closest points to the tile's
+       edge, the top of the cloud and the bottom of the base, are one of its strokes away (5,
+       scaled) -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#10161f"/>
+  <g transform="translate(64 64) scale(1.0909) translate(-60 -62.5)">
+    <g fill="none" stroke="#e8edf5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M54 90Q54 81.75 52 73.5A40 40 0 0 1 29 70A12 12 0 1 1 31.68 46.3A14 14 0 0 1 52.25 30.02A18 18 0 1 1 86.96 39.04A15 15 0 0 1 99.49 63.64A30 30 0 0 1 76 73.5Q74 81.75 74 90M52 90H76M53 97H75M54 104H74M59 110H69" stroke-width="5"/>
+      <path d="M59 90L56 56M69 90L72 56" stroke-width="3"/>
+    </g>
+    <path d="M56 56Q58 50 60 56Q62 62 64 56Q66 50 68 56Q70 62 72 56" fill="none" stroke="#18887d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

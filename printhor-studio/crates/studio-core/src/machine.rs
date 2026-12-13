@@ -128,12 +128,13 @@ impl Purpose {
     /// drivers on every purpose with steppers; the EEPROM settings on the FDM, the CNC and the laser;
     /// Marlin compatibility (hosts and displays) on the FDM and the CNC; the print jobs from the SD
     /// card on the FDM, the CNC and the laser (the SD card brings SPI and the SD over SPI; a board
-    /// without them goes without SPI too); the pressure advance, the input shaping, the volumetric
-    /// extrusion and the firmware retraction on the FDM
+    /// without them goes without SPI too); the bed mesh on the FDM, the CNC and the laser (Cartesian
+    /// or Core-XY, on the probe: a board without one goes without it); the pressure advance, the
+    /// input shaping, the volumetric extrusion and the firmware retraction on the FDM
     pub fn defaults(&self) -> &'static [&'static str] {
         match self {
             Purpose::Fdm => &[
-                "with-motion-chaining", "with-ps-on", "with-probe", "with-homing", "with-endstops",
+                "with-motion-chaining", "with-ps-on", "with-probe", "with-mesh-leveling", "with-homing", "with-endstops",
                 "with-hot-bed", "with-fan-layer", "marlin-compat",
                 "with-print-job", "with-sd-card",
                 "with-arcs", "with-trinamic", "with-eeprom",
@@ -141,13 +142,13 @@ impl Purpose {
                 "with-firmware-retraction",
             ],
             Purpose::Cnc => &[
-                "with-motion-chaining", "with-ps-on", "with-probe", "with-homing", "with-endstops",
+                "with-motion-chaining", "with-ps-on", "with-probe", "with-mesh-leveling", "with-homing", "with-endstops",
                 "with-coolant", "marlin-compat",
                 "with-print-job", "with-sd-card",
                 "with-arcs", "with-trinamic", "with-eeprom",
             ],
             Purpose::Laser => &[
-                "with-motion-chaining", "with-ps-on", "with-probe", "with-homing", "with-endstops",
+                "with-motion-chaining", "with-ps-on", "with-probe", "with-mesh-leveling", "with-homing", "with-endstops",
                 "with-print-job", "with-sd-card",
                 "with-arcs", "with-trinamic", "with-eeprom",
             ],
@@ -453,12 +454,13 @@ pub fn profile_for<'a>(catalog: &Catalog, board: &'a Board, purpose: Purpose) ->
             .count();
         (provided, foreign)
     };
-    // The first of the best ones (most provided, then fewest foreign)
+    // The first of the best ones (fewest foreign, then most provided: the FDM profile of a board,
+    // with the bed mesh a CNC has too, is not the CNC's)
     let mut best = &board.profiles[0];
     let mut best_score = score(best);
     for profile in &board.profiles[1..] {
         let (provided, foreign) = score(profile);
-        if provided > best_score.0 || (provided == best_score.0 && foreign < best_score.1) {
+        if foreign < best_score.1 || (foreign == best_score.1 && provided > best_score.0) {
             best = profile;
             best_score = (provided, foreign);
         }
@@ -497,12 +499,14 @@ pub fn purpose_extra_features(catalog: &Catalog, board: &Board, purpose: Purpose
         // A default the board does not implement, or that does not build on it, is left out (the
         // layer fan of an F410RB)
         .filter(|f| {
-            // A default the board excludes with a required feature, or skips for this purpose
-            let excluded = board.conflict_of(f).any(|(other, _)| purpose.required().contains(&other));
-            let skipped = board
-                .skip_defaults
-                .iter()
-                .any(|s| s.feature == **f && (s.purposes.is_empty() || s.purposes.iter().any(|p| p == purpose.id())));
+            // A default the board excludes with a required feature, or skips for this purpose; also
+            // through what it brings (the bed mesh brings the probe, which shares its pin with the
+            // laser of the MKS Robin Nano)
+            let brought = brought(catalog, &base, f);
+            let excluded = brought.iter().any(|b| board.conflict_of(b).any(|(other, _)| purpose.required().contains(&other)));
+            let skipped = board.skip_defaults.iter().any(|s| {
+                brought.contains(&s.feature) && (s.purposes.is_empty() || s.purposes.iter().any(|p| p == purpose.id()))
+            });
             purpose.required().contains(f)
                 || (!excluded && !skipped && !board.broken_features.contains_key(**f)
                     && board_implements(catalog, board, f)
@@ -513,6 +517,25 @@ pub fn purpose_extra_features(catalog: &Catalog, board: &Board, purpose: Purpose
         })
         .map(|f| f.to_string())
         .collect()
+}
+
+/// A firmware feature and the ones it turns on (through the ones it requires) that the base does not
+/// have
+fn brought(catalog: &Catalog, base: &[String], feature: &str) -> Vec<String> {
+    let mut all = base.to_vec();
+    all.push(feature.to_string());
+    let before = resolve(catalog, base);
+    let mut out = vec![feature.to_string()];
+    if let Some(after) = resolve(catalog, &all) {
+        out.extend(
+            after
+                .of(FIRMWARE_CRATE)
+                .iter()
+                .filter(|f| f.as_str() != feature && !before.as_ref().is_some_and(|b| b.has(FIRMWARE_CRATE, f)))
+                .cloned(),
+        );
+    }
+    out
 }
 
 /// Whether a feature turns on (itself or through the ones it requires) a feature that does not
@@ -1310,9 +1333,12 @@ mod visibility_tests {
             on.set_feature(&catalog, f, true);
             assert!(on.resolve(&catalog).unwrap().has_feature(f), "{f} on");
             let mut off = on.clone();
-            // The print jobs (on by default) keep the SD card they need
+            // The print jobs (on by default) keep the SD card they need, the bed mesh its probe
             if f == "with-sd-card" {
                 off.set_feature(&catalog, "with-print-job", false);
+            }
+            if f == "with-probe" {
+                off.set_feature(&catalog, "with-mesh-leveling", false);
             }
             off.set_feature(&catalog, f, false);
             assert!(!off.resolve(&catalog).unwrap().has_feature(f), "{f} off");

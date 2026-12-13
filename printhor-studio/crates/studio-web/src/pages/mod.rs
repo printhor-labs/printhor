@@ -245,8 +245,18 @@ impl IndexEntry {
 #[component]
 pub fn SectionIndex(step: Step, #[prop(into)] entries: Signal<Vec<IndexEntry>>) -> impl IntoView {
     let studio = use_studio();
+    // The current entry always shows: the index scrolls to it when it changes (the index is as high
+    // as the part of the window the page shows, its entries scroll inside it)
+    let nav = NodeRef::<leptos::html::Nav>::new();
+    Effect::new(move |_| {
+        studio.section.track();
+        entries.track();
+        if let Some(nav) = nav.get() {
+            crate::glue::reveal_current(&nav);
+        }
+    });
     view! {
-        <nav class="section-index" aria-label=t!("Sections")>
+        <nav class="section-index" aria-label=t!("Sections") node_ref=nav>
             <For each=move || entries.get() key=|e| (e.id.clone(), e.label.clone(), e.badge.clone(), e.busy) let:entry>
                 {
                     let route = Route::section(step, &entry.id);
