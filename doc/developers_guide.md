@@ -106,7 +106,8 @@ the board's `StepActuator` (`StepActuatorTrait::select_extruder`), the direction
 drive every E motor. A board declares the extruders it drives with `HwiContract::MAX_EXTRUDERS` (1
 by default), checks the variable in its `build.rs` for a clear message, and gives the extra
 hot-ends in `HwiContext::extra_hot_end_pins` (`ExtraHotEnd*` types). The extra extruders share the
-position, the flow, the pressure advance and the firmware retraction of the first; their hot-ends
+position, the flow, the volumetric extrusion, the pressure advance and the firmware retraction of
+the first (`gcode_processor::is_extruder`: the `T` of their commands takes any of them); their hot-ends
 take its thermistor model and PID defaults, with their own PID (`M301 E<n>`, stored by `M500`).
 Native: `NUM_EXTRUDERS=2 cargo test --bin printhor --features integration-test integration` runs
 the scenario `T47`.

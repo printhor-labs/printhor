@@ -2051,11 +2051,20 @@ pub async fn task_integration(
         ensure!(cfg.get_speed_rate() == 120, "M220 R B did not restore 120");
         check!("M220 R\n", &["ok"]);
         ensure!(cfg.get_speed_rate() == 50, "M220 R B did not back up the previous 50");
-        // M221 T: a single extruder
+        // M221 T: the flow is shared by every extruder, any of them sets it; another tool is invalid
         check!("M221 T0 S90\n", &["ok"]);
         ensure!(cfg.get_flow_rate() == 90, "M221 T0 S90 not applied");
+        #[cfg(not(multi_extruder))]
         check!("M221 T1 S70\n", &["Invalid extruder 1", "ok"]);
-        ensure!(cfg.get_flow_rate() == 90, "M221 T1 changed the flow of E0");
+        // The simulator drives four extruders at most: T9 is not one
+        #[cfg(multi_extruder)]
+        {
+            check!("M221 T1 S85\n", &["ok"]);
+            ensure!(cfg.get_flow_rate() == 85, "M221 T1 S85 not applied (shared by every extruder)");
+            check!("M221 T0 S90\n", &["ok"]);
+            check!("M221 T9 S70\n", &["Invalid extruder 9", "ok"]);
+        }
+        ensure!(cfg.get_flow_rate() == 90, "M221 of no extruder changed the flow");
 
         // M204: S sets both accelerations, P and T each one; zero or negative values are ignored.
         // The retract acceleration may come set from an earlier scenario (a sliced job, e.g. the
@@ -5968,9 +5977,18 @@ pub async fn task_integration(
         check!(at_max.as_str(), &["ok"]);
         ensure!(cfg.get_volumetric().limit == Real::from_lit(max as i64, 0), "M200 L at the maximum");
         check!("M200 L5\n", &["ok"]);
-        // A single extruder
+        // Shared by every extruder: any of them sets it; another tool is invalid (the simulator
+        // drives four extruders at most: T9 is not one)
+        #[cfg(not(multi_extruder))]
         check!("M200 T1 S0\n", &["M200 Invalid extruder 1"]);
-        ensure!(cfg.get_volumetric().enabled, "M200 T1 changed the extruder 0");
+        #[cfg(multi_extruder)]
+        {
+            check!("M200 T1 L4\n", &["ok"]);
+            ensure!(cfg.get_volumetric().limit == hwa::math::FOUR, "M200 T1 L4 not applied (shared by every extruder)");
+            check!("M200 T0 L5\n", &["ok"]);
+            check!("M200 T9 S0\n", &["M200 Invalid extruder 9"]);
+        }
+        ensure!(cfg.get_volumetric().enabled, "M200 of no extruder disabled it");
         // The flow percentage still applies
         check!("M221 S90\n", &["ok"]);
         ensure!(e_factor(0.9 / area(1.75)), "M221 with volumetric extrusion");
