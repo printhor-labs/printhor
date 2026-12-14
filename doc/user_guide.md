@@ -65,8 +65,9 @@ boards stop the build with a message. Unlike the other parameters, cargo rebuild
 - `T0`, `T1`...: the extruder that extrudes from now on (after the queued moves).
 - `M104`/`M109` `T<n>`: the temperature of a hot-end (the active one without `T`); `M301 E<n>` its
   PID, `M303 E<n>` its autotune; `M105` reports every hot-end (`T0:`, `T1:`..., as Marlin).
-- Shared by every extruder: the position, the flow (`M221`), the pressure advance (`M900`) and the
-  firmware retraction (`M207`). The nozzle offsets are left to the slicer, as are the purge and the
+- Shared by every extruder: the position, the flow (`M221`), the volumetric extrusion (`M200`), the
+  pressure advance (`M900`) and the firmware retraction (`M207`); the `T` of their commands takes
+  any extruder of the machine. The nozzle offsets are left to the slicer, as are the purge and the
   wipe of a tool change (its tool change G-code).
 
 # Settings
