@@ -3,6 +3,7 @@
 // The post_build hook of Trunk (pwa-precache.sh) replaces the two placeholders below. In a
 // `trunk serve` session they are replaced too, so the worker behaves the same in development.
 const VERSION = "__VERSION__";
+// The files of this version, each with its integrity (the SHA-384 of the file built): `[[path, integrity], …]`
 const PRECACHE = __PRECACHE__;
 // The caches of this app, by scope: the stable app (`/printhor/studio/`) and the beta
 // (`/printhor/studio/beta/`) share the origin, so the Cache Storage too, and must never drop
@@ -16,18 +17,47 @@ const LEGACY_CACHE = /^printhor-studio-\d+$/;
 // set headers, so the worker adds them to its responses. Off until the toolchain needs it.
 const CROSS_ORIGIN_ISOLATION = false;
 
-// The content-hashed files from the HTTP cache when it has them (the page that registered the worker
-// has just downloaded them, and a copy under the same name is always right): not downloaded twice.
-// The rest straight from the server: a stale copy must not be precached
-function precacheRequest(path) {
+// A version installs only when every file downloads as it was built (the browser checks the
+// integrity of each): a deploy served broken is never offered as an update, and its files never
+// reach the cache. GitHub Pages once served the files of a deploy empty, with a 200, for hours: the
+// new version installed with them, and the app froze on its "Reload".
+// The content-hashed files come from the HTTP cache when it has them (the page that registered the
+// worker has just downloaded them): not downloaded twice, unless that copy is not the file built (an
+// empty or truncated download kept by the browser). The rest straight from the server: a stale copy
+// must not be precached
+async function precache(cache, [path, integrity]) {
   const url = new URL(path, self.registration.scope);
-  return new Request(url, { cache: isContentHashed(url) ? "force-cache" : "reload" });
+  for (const mode of isContentHashed(url) ? ["force-cache", "reload"] : ["reload"]) {
+    try {
+      const response = await fetch(new Request(url, { cache: mode, integrity }));
+      if (response.ok) {
+        return cache.put(url.href, response);
+      }
+    } catch (error) {
+      // Not the file built, or offline: from the server, or the install fails
+    }
+  }
+  throw new Error(`${path} does not download as it was built`);
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE.map(precacheRequest))));
+  event.waitUntil(
+    caches.open(CACHE).then((cache) =>
+      Promise.all(PRECACHE.map((entry) => precache(cache, entry))).catch(async (error) => {
+        // A later attempt starts over
+        await caches.delete(CACHE);
+        throw error;
+      })
+    )
+  );
   // No skipWaiting here: the app asks the user before switching to a new version
 });
+
+// What the cache keeps at run time: a complete response (never the empty files of a broken deploy:
+// the app would not start offline)
+function cacheable(response) {
+  return response.ok && response.headers.get("content-length") !== "0";
+}
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
@@ -58,20 +88,25 @@ function isolate(response) {
 
 async function networkFirst(request) {
   const cache = await caches.open(CACHE);
+  const cached = async () => (await cache.match(request)) || (request.mode === "navigate" ? await cache.match("./") : undefined);
+  let response;
   try {
     // Revalidated with the server: the HTTP cache must not hand back a stale page either
-    const response = await fetch(request, { cache: "no-cache" });
-    if (response.ok) {
-      cache.put(request, response.clone());
-    }
-    return response;
+    response = await fetch(request, { cache: "no-cache" });
   } catch (error) {
-    const cached = (await cache.match(request)) || (request.mode === "navigate" ? await cache.match("./") : undefined);
-    if (cached) {
-      return cached;
+    const copy = await cached();
+    if (copy) {
+      return copy;
     }
     throw error;
   }
+  if (cacheable(response)) {
+    cache.put(request, response.clone());
+    return response;
+  }
+  // An empty file (a broken deploy, see cacheable) is no better than no answer: the copy of this
+  // version, when there is one
+  return (response.ok && (await cached())) || response;
 }
 
 async function cacheFirst(request) {
@@ -81,7 +116,7 @@ async function cacheFirst(request) {
     return cached;
   }
   const response = await fetch(request);
-  if (response.ok) {
+  if (cacheable(response)) {
     cache.put(request, response.clone());
   }
   return response;
