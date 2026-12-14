@@ -38,7 +38,9 @@ const MAGIC: [u8; 4] = *b"PTHR";
 /// 5: the steps per unit stored as the full steps of the motors (`M92` divided by the
 /// micro-steps), unlike Marlin, which stores the micro-steps: a firmware built with other
 /// micro-steps keeps the distances. A version 4 image (its micro-steps of the build that stored
-/// it) is rejected
+/// it) is rejected. The travel (GRBL's `$130`...) was added later as an optional section (see
+/// [LAYOUT_EXT_TRAVEL]): the images of the builds without `grbl-compat` did not change, and one of
+/// a build with it stored before is rejected (its layout differs)
 const VERSION: u8 = 5;
 const HEADER_LEN: usize = 12;
 /// Exact payload length of this firmware (enabled features). The image buffers are sized with
@@ -82,10 +84,15 @@ const PAYLOAD_LEN: usize = {
         // the bed mesh (M420, G29)
         #[cfg(feature = "with-mesh-leveling")]
         {
-            len += hwa::controllers::motion_control::bed_mesh::BedMesh::WORDS * 4;
+            len += hwa::controllers::motion_control::bed_mesh::Mesh::WORDS * 4;
         }
         // the laser/spindle tool offset (M218)
         #[cfg(laser_spindle_tool)]
+        {
+            len += CoordSel::num_axis() * 4;
+        }
+        // the travel, the size of the machine (GRBL's `$130`...)
+        #[cfg(feature = "grbl-compat")]
         {
             len += CoordSel::num_axis() * 4;
         }
@@ -146,13 +153,23 @@ const LAYOUT_EXT_EXTRA_HOT_ENDS_SHIFT: u8 = 2;
 /// mesh: the layout of the machines without it is unchanged
 #[allow(unused)]
 const LAYOUT_EXT_LASER_SPINDLE: u8 = 1 << 5;
+/// The bed mesh stores the lines of its grid and its probe point (see `bed_mesh::BedMesh::store`),
+/// not its first point and its spacing: an image of the evenly spaced mesh (this bit clear) is not
+/// restored, and the layout of the machines without the mesh is unchanged
+#[allow(unused)]
+const LAYOUT_EXT_MESH_GRID: u8 = 1 << 6;
+/// The travel, the size of the machine (GRBL's `$130`, `$131`...: `grbl-compat`, the only way to
+/// change it), after the laser/spindle tool offset: the layout of the machines without the GRBL
+/// protocol is unchanged
+#[allow(unused)]
+const LAYOUT_EXT_TRAVEL: u8 = 1 << 7;
 
 const fn layout_ext_flags() -> u8 {
     #[allow(unused_mut)]
     let mut flags = 0u8;
     #[cfg(feature = "with-mesh-leveling")]
     {
-        flags |= LAYOUT_EXT_MESH;
+        flags |= LAYOUT_EXT_MESH | LAYOUT_EXT_MESH_GRID;
     }
     #[cfg(feature = "with-chamber")]
     {
@@ -161,6 +178,10 @@ const fn layout_ext_flags() -> u8 {
     #[cfg(laser_spindle_tool)]
     {
         flags |= LAYOUT_EXT_LASER_SPINDLE;
+    }
+    #[cfg(all(feature = "with-motion", feature = "grbl-compat"))]
+    {
+        flags |= LAYOUT_EXT_TRAVEL;
     }
     #[cfg(all(feature = "with-hot-end", multi_extruder))]
     {
@@ -360,10 +381,13 @@ struct MotionSettings {
     motor_current: TVector<Real>,
     /// The bed mesh and its state (M420)
     #[cfg(feature = "with-mesh-leveling")]
-    mesh: hwa::controllers::motion_control::bed_mesh::BedMesh,
+    mesh: hwa::controllers::motion_control::bed_mesh::Mesh,
     /// The laser/spindle tool offset (M218)
     #[cfg(laser_spindle_tool)]
     laser_spindle_offset: TVector<Real>,
+    /// The travel, the size of the machine (GRBL's `$130`...)
+    #[cfg(feature = "grbl-compat")]
+    travel: TVector<Real>,
 }
 
 /// Encodes the current settings. Returns the payload and the length written (`PAYLOAD_LEN`)
@@ -429,6 +453,8 @@ async fn encode(processor: &processing::GCodeProcessor) -> ([u8; PAYLOAD_LEN], u
         hwa::controllers::motion_control::bed_mesh::with(|m| m.store(|v| w.real(v)));
         #[cfg(laser_spindle_tool)]
         w.vector(&cfg.get_laser_spindle_offset());
+        #[cfg(feature = "grbl-compat")]
+        w.vector(&cfg.get_machine_bounds());
     }
     #[cfg(feature = "with-hot-end")]
     {
@@ -497,9 +523,11 @@ fn decode(payload: &[u8]) -> Settings {
             #[cfg(feature = "with-trinamic")]
             motor_current: r.vector(),
             #[cfg(feature = "with-mesh-leveling")]
-            mesh: hwa::controllers::motion_control::bed_mesh::BedMesh::restore(|| r.real()),
+            mesh: hwa::controllers::motion_control::bed_mesh::Mesh::restore(|| r.real()),
             #[cfg(laser_spindle_tool)]
             laser_spindle_offset: r.vector(),
+            #[cfg(feature = "grbl-compat")]
+            travel: r.vector(),
         });
     }
     #[cfg(feature = "with-hot-end")]
@@ -604,6 +632,15 @@ async fn apply(processor: &processing::GCodeProcessor, s: Settings) {
         // GCodeProcessor::set_tool_frame)
         #[cfg(laser_spindle_tool)]
         cfg.update_laser_spindle_offset(&m.laser_spindle_offset);
+        // The travel: the soft end-stops follow it (and the homing, see `travel_changed`)
+        #[cfg(feature = "grbl-compat")]
+        {
+            let before = cfg.get_machine_bounds();
+            let mut travel = before;
+            travel.assign_if_set(CoordSel::all_axis(), &positive(&m.travel));
+            cfg.set_world_size(travel);
+            processor.travel_changed(&before);
+        }
         // The run currents: written to the drivers as M907 does, at the end (not awaited here:
         // the settings would stay alive across the wait, in the state of every task that runs it)
         #[cfg(feature = "with-trinamic")]

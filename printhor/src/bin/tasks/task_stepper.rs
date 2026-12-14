@@ -9,8 +9,6 @@
 //!     - Compute number of steps to do in each axis (independently)
 //!     - Compute pulse rate across each axis (independently) and construct an iterator leveraging [`MultiTimer`](hwa::controllers::motion_control::MultiTimer)
 //!     - Consume a micro-segment until iterator is exhausted
-//!
-//! TODO: This is a work still in progress
 
 use crate::{hwa, motion};
 
@@ -245,6 +243,11 @@ pub async fn task_stepper(
     // The position of the motors: whole steps since an anchor, so that the floating point position
     // never accumulates rounding errors along a job (see `motion::MotorPosition`)
     let mut motor_position = motion::MotorPosition::new();
+
+    // The time scale of the feed hold (GRBL's `!` and `~`): common to the segments, a ramp goes on
+    // across them
+    #[cfg(feature = "grbl-compat")]
+    let mut feed_hold = motion::FeedHoldRamp::new();
 
     loop {
         let consumed = match embassy_time::with_timeout(
@@ -494,7 +497,13 @@ pub async fn task_stepper(
                         let mut delta = hwa::MotionDelta::new();
 
                         // Pressure advance: the extruder steps, when the segment carries a lead
-                        // (see `motion::pressure_advance`). The interpolator moves the other axes
+                        // (see `motion::pressure_advance`). The interpolator moves the other axes.
+                        // The limits of the extruder motor: only to release a lead
+                        #[cfg(feature = "with-pressure-advance")]
+                        let (e_speed, e_accel) = match pressure_advance.is_leading() {
+                            true => motion_planner.motion_config().get_extruder_limits(),
+                            false => (None, None),
+                        };
                         #[cfg(feature = "with-pressure-advance")]
                         let mut extruder_advance = pressure_advance.begin(
                             // The K the move was planned with (M900/M572 in G-code order)
@@ -504,8 +513,13 @@ pub async fn task_stepper(
                             steps_per_su.get_coord(CoordSel::E).unwrap_or(math::ZERO),
                             trajectory.eval_velocity(math::ZERO),
                             trajectory.eval_acceleration(math::ZERO),
+                            trajectory.end_time(),
                             STEPPER_PLANNER_CLOCK_PERIOD_US,
-                            pressure_advance_build_s,
+                            &motion::LeadTiming {
+                                build_s: pressure_advance_build_s,
+                                e_speed,
+                                e_accel,
+                            },
                         );
                         // The axes moved by the interpolator, and the steppers enabled
                         #[cfg(feature = "with-pressure-advance")]
@@ -523,6 +537,8 @@ pub async fn task_stepper(
 
                         let mut segment_iterator =
                             SegmentSampler::new(&trajectory, micro_segment_period_secs);
+                        #[cfg(feature = "grbl-compat")]
+                        segment_iterator.set_scale(feed_hold.scale());
 
                         // The extruder moved by the interpolator starts where the previous segment
                         // left it relative to its nominal position (in its direction of motion)
@@ -627,8 +643,12 @@ pub async fn task_stepper(
                         #[cfg(any(feature = "verbose-timings", feature = "with-motion-broadcast"))]
                         let mut micro_segment_id: u32 = 0;
 
-                        // Profile velocity at the start of the current window (second-order DDA)
+                        // Profile velocity at the start of the current window (second-order DDA):
+                        // the real one, under the time scale of the feed hold
+                        #[cfg(not(feature = "grbl-compat"))]
                         let mut v_window_start = trajectory.eval_velocity(math::ZERO);
+                        #[cfg(feature = "grbl-compat")]
+                        let mut v_window_start = segment_iterator.current_speed();
 
                         // Laser dynamic power (M4): the mean speed of each window relative to the
                         // programmed one, in thousandths (`(v_start + v_end) · 500 / v_programmed`).
@@ -662,15 +682,51 @@ pub async fn task_stepper(
 
                             hwa::trace!("Micro-segment START");
 
+                            // Standing still in the feed hold: nothing more to push (the CPU is
+                            // free) until it is resumed, or the motion stopped
+                            #[cfg(feature = "grbl-compat")]
+                            if feed_hold.settled() {
+                                while motion::feed_hold::requested() && !motion_aborted() {
+                                    embassy_time::Timer::after_millis(10).await;
+                                }
+                            }
+
                             if motion_aborted() {
                                 hwa::warn!(
                                     "[task_stepper] order_num:{:?} Motion aborted",
                                     _order_num
                                 );
+                                #[cfg(feature = "grbl-compat")]
+                                {
+                                    feed_hold.reset();
+                                    motion::feed_hold::set_held(false);
+                                }
                                 break;
                             }
 
-                            if let Some(estimated_position) = segment_iterator.next() {
+                            // The window, under the time scale of the feed hold
+                            #[cfg(feature = "grbl-compat")]
+                            let sample = {
+                                let (s_start, s_end) = feed_hold.advance(
+                                    motion::feed_hold::requested(),
+                                    STEPPER_PLANNER_MICROSEGMENT_PERIOD_US,
+                                    &segment.constraints,
+                                    || {
+                                        // The rest speed of the move, as the planner computes it
+                                        let min_speed = motion_planner.motion_config().get_min_speed();
+                                        motion::feed_hold::at_rest(
+                                            segment_iterator.profile_speed(),
+                                            segment_iterator.profile_acceleration(),
+                                            (segment.unit_vector_dir.abs() * min_speed).norm2().unwrap_or(math::ZERO),
+                                        )
+                                    },
+                                );
+                                motion::feed_hold::set_held(s_end.is_zero());
+                                segment_iterator.next_scaled(s_start, s_end)
+                            };
+                            #[cfg(not(feature = "grbl-compat"))]
+                            let sample = segment_iterator.next();
+                            if let Some(estimated_position) = sample {
                                 cfg_if::cfg_if! {
                                     if #[cfg(any(feature = "verbose-timings", feature = "with-motion-broadcast"))] {
                                         micro_segment_id += 1;
@@ -1425,6 +1481,9 @@ static MOTION_ABORT: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 /// discarded without being executed.
 pub fn abort_motion(abort: bool) {
     if abort {
+        // A stop ends the feed hold (its motion is discarded)
+        #[cfg(feature = "grbl-compat")]
+        motion::feed_hold::request(false);
         // A load and a store: no read-modify-write atomics on the Cortex-M0+ (only the aborts,
         // in turn, write it)
         let aborts = ABORTS.load(core::sync::atomic::Ordering::Relaxed);

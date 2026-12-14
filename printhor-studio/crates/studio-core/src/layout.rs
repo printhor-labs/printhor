@@ -32,6 +32,12 @@ pub enum Row {
     },
     /// Read-only figure computed from other rows (see [Derived])
     Derived(Derived),
+    /// The extrusion calculator of an FDM printer (see [crate::extrusion]): the E steps a step of
+    /// each motion axis lays for a line, and the micro-stepping of E that makes it one to one
+    Extrusion,
+    /// The run current calculator of the Trinamic drivers (see [crate::run_current]): the current
+    /// the load, the speed and the acceleration of each motion axis ask for
+    RunCurrent,
 }
 
 /// Figures computed from the parameters, shown in a matrix
@@ -97,7 +103,7 @@ impl Panel {
                 match row {
                     Row::Vector(name) => Box::new(std::iter::once(*name)),
                     Row::Cells { cells, .. } => Box::new(cells.iter().map(|(_, p)| *p)),
-                    Row::Derived(_) => Box::new(std::iter::empty()),
+                    Row::Derived(_) | Row::Extrusion | Row::RunCurrent => Box::new(std::iter::empty()),
                 }
             })
             .chain(self.scalars.iter().copied())
@@ -201,6 +207,7 @@ pub const PANELS: &[Panel] = &[
             Row::Vector("DEFAULT_MICRO_STEPS_PER_AXIS"),
             Row::Derived(Derived::StepsPerMm),
             Row::Derived(Derived::MmPerStep),
+            Row::Extrusion,
         ],
         scalars: &[],
     },
@@ -250,6 +257,7 @@ pub const PANELS: &[Panel] = &[
                 notes: &[],
             },
             Row::Vector("TRINAMIC_RUN_CURRENT_MA"),
+            Row::RunCurrent,
             Row::Vector("SERVO_DIRECTION"),
         ],
         scalars: &[
@@ -564,7 +572,7 @@ mod tests {
                             }
                         }
                     }
-                    Row::Derived(_) => {}
+                    Row::Derived(_) | Row::Extrusion | Row::RunCurrent => {}
                 }
             }
             for name in panel.scalars {

@@ -178,6 +178,14 @@ where
                                         GCodeValue::Status,
                                     ));
                                 }
+                                #[cfg(feature = "grbl-compat")]
+                                async_gcode::GCode::RealTimeCommand(byte) => {
+                                    return Ok(GCodeCmd::new(
+                                        self.raw_parser.get_current_line(),
+                                        tagged_line_num,
+                                        GCodeValue::RealTime(byte),
+                                    ));
+                                }
                                 async_gcode::GCode::BlockDelete => {
                                     skip_gcode = true;
                                     //crate::debug!("BlockDelete");
@@ -402,8 +410,9 @@ where
 /// Initialize and EMPTY GCodeValue variant from ch, frx spec coming from parser
 fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
     match (ch, frx) {
+        // A GRBL system command (`$`, `$$`, `$<n>=<value>`, `$J=`...): its words follow
         #[cfg(feature = "grbl-compat")]
-        ('$', None) => Some(GCodeValue::GRBLCmd),
+        ('$', frx) => Some(GCodeValue::GRBLCmd(crate::processing::GrblCmd::from_value(frx))),
         ('g', None) => Some(GCodeValue::G),
         #[cfg(feature = "with-motion")]
         ('g', Some((0, 0))) => Some(GCodeValue::G0(FXYZ::new())),
@@ -508,6 +517,7 @@ fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
         ('m', Some((106, 0))) => Some(GCodeValue::M106(SPD::new())),
         #[cfg(any(feature = "with-fan-layer", feature = "with-fan-extra-1"))]
         ('m', Some((107, 0))) => Some(GCodeValue::M107),
+        ('m', Some((108, 0))) => Some(GCodeValue::M108),
         #[cfg(feature = "with-hot-end")]
         ('m', Some((109, 0))) => Some(GCodeValue::M109(HotEndSR::new())),
         ('m', Some((110, 0))) => Some(GCodeValue::M110(N::new())),
@@ -618,12 +628,10 @@ fn update_current(
 ) {
     match &mut gcode_cmd.value {
         #[cfg(feature = "grbl-compat")]
-        GCodeValue::Status => match (ch, frx) {
-            ('I', Some(_val)) => {
-                hwa::warn!("TODO!!");
-            }
-            _ => {}
-        },
+        GCodeValue::GRBLCmd(cmd) => cmd.update(ch, frx, |_coords| {
+            #[cfg(feature = "with-motion")]
+            update_efsxyz(_coords, ch, frx)
+        }),
         #[cfg(feature = "with-motion")]
         #[cfg(all(feature = "with-probe", feature = "with-z-axis"))]
         #[allow(unused_variables)] // Without X/Y axes: every word is ignored
@@ -1734,17 +1742,39 @@ mod tests {
         }
     }
 
-    /// GRBL system commands (`grbl-compat`): `$I` (and `$`, `$$`) is the build info request, and
-    /// the next line is parsed as usual
+    /// GRBL system commands (`grbl-compat`): each one, built from its words, and the next line is
+    /// parsed as usual
     #[cfg(feature = "grbl-compat")]
     #[futures_test::test]
     async fn test_grbl_system_commands() {
-        for line in ["$I\n", "$\n", "$$\n"] {
-            let stream = BufferStream::new(alloc::format!("{}M105\n", line).as_bytes().to_vec().into());
+        use crate::processing::GrblCmd;
+        let r = |v: i32, scale: u32| hwa::math::Real::new(v.into(), scale);
+        let cases = [
+            ("$", GrblCmd::Info),
+            ("$I", GrblCmd::Info),
+            ("$$", GrblCmd::Settings),
+            ("$G", GrblCmd::ParserState),
+            ("$#", GrblCmd::Offsets),
+            ("$H", GrblCmd::Home),
+            ("$X", GrblCmd::Unlock),
+            ("$21=1", GrblCmd::Set(21, Some(r(1, 0)))),
+            ("$130 = 220.5", GrblCmd::Set(130, Some(r(2205, 1)))),
+            // Without a value, a setting is not a command (refused when executed)
+            ("$21", GrblCmd::Set(21, None)),
+            // Not supported: refused when executed
+            ("$C", GrblCmd::Unsupported),
+            ("$SLP", GrblCmd::Unsupported),
+            ("$N0=G21", GrblCmd::Unsupported),
+            ("$$1", GrblCmd::Unsupported),
+            ("$HX", GrblCmd::Unsupported),
+            ("$1.5=2", GrblCmd::Unsupported),
+        ];
+        for (line, expected) in cases {
+            let stream = BufferStream::new(alloc::format!("{}\nM105\n", line).as_bytes().to_vec().into());
             let mut parser = GCodeLineParser::new(stream);
             assert_eq!(
                 parser.next_gcode(CommChannel::Internal).await.map(|g| g.value),
-                Ok(GCodeValue::GRBLCmd),
+                Ok(GCodeValue::GRBLCmd(expected)),
                 "{:?}",
                 line
             );
@@ -1755,6 +1785,45 @@ mod tests {
                 line
             );
         }
+    }
+
+    /// GRBL jogs (`$J=`): the coordinates, the feed rate, the distance mode and the units of each
+    /// one, and why the invalid ones are refused (`GRBL` errors 16 and 22)
+    #[cfg(all(feature = "grbl-compat", feature = "with-motion", feature = "with-x-axis", feature = "with-y-axis"))]
+    #[futures_test::test]
+    async fn test_grbl_jogs() {
+        use crate::processing::GrblCmd;
+        let r = |v: i32, scale: u32| hwa::math::Real::new(v.into(), scale);
+        async fn parse(line: &str) -> crate::processing::grbl::Jog {
+            let stream = BufferStream::new(alloc::format!("{}\n", line).as_bytes().to_vec().into());
+            let mut parser = GCodeLineParser::new(stream);
+            match parser.next_gcode(CommChannel::Internal).await.map(|g| g.value) {
+                Ok(GCodeValue::GRBLCmd(GrblCmd::Jog(jog))) => jog,
+                other => panic!("{:?}: {:?}", line, other),
+            }
+        }
+        macro_rules! jog {
+            ($line:expr) => {
+                parse($line).await
+            };
+        }
+        // As UGS sends it: the units, the distance mode, the displacement and the feed rate
+        let j = jog!("$J=G21G91X-10.5F600");
+        assert_eq!((j.relative, j.inches, j.refusal()), (Some(true), false, None));
+        assert_eq!((j.coords.x, j.coords.y, j.coords.f), (Some(r(-105, 1)), None, Some(r(600, 0))));
+        // Spaces, an absolute target in inches
+        let j = jog!("$J= G20 G90 X1 Y2 F10");
+        assert_eq!((j.relative, j.inches, j.refusal()), (Some(false), true, None));
+        assert_eq!((j.coords.x, j.coords.y), (Some(r(1, 0)), Some(r(2, 0))));
+        // The modal distance mode when none is given
+        assert_eq!(jog!("$J=X1F100").relative, None);
+        // Refused: without the feed rate, without `=`, with a word a jog does not take
+        assert_eq!(jog!("$J=G91X5").refusal(), Some(22));
+        assert_eq!(jog!("$JX5F100").refusal(), Some(16));
+        assert_eq!(jog!("$J=G53X5F100").refusal(), Some(16));
+        assert_eq!(jog!("$J=G91 M3 X5 F100").refusal(), Some(16));
+        assert_eq!(jog!("$J=G91 S100 X5 F100").refusal(), Some(16));
+        assert_eq!(jog!("$J=G91 X5 F0").refusal(), Some(22));
     }
 
     #[futures_test::test]
@@ -1853,6 +1922,22 @@ mod tests {
                 GCodeValue::M118(Some("Hello World!".into()))
             ))
         )
+    }
+
+    /// The abort sequence of a BTT TFT printing from its own media: its words are part of the text
+    /// (see `EchoWords`)
+    #[futures_test::test]
+    async fn test_m118_words_and_m108() {
+        let stream = BufferStream::new("M118 P0 A1 action:cancel\nM108\n".as_bytes().to_vec().into());
+        let mut parser = GCodeLineParser::new(stream);
+        assert_eq!(
+            parser.next_gcode(CommChannel::Internal).await,
+            Ok(GCodeCmd::new(0, None, GCodeValue::M118(Some("P0 A1 action:cancel".into()))))
+        );
+        assert_eq!(
+            parser.next_gcode(CommChannel::Internal).await,
+            Ok(GCodeCmd::new(1, None, GCodeValue::M108))
+        );
     }
 
     #[futures_test::test]

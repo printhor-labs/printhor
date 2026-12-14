@@ -23,3 +23,6 @@ pub mod task_stepper;
 pub mod task_temperature;
 #[cfg(all(feature = "with-motion", feature = "with-trinamic"))]
 pub mod task_trinamic;
+/// The state of the firmware for the simulator panel of the browser board
+#[cfg(feature = "wasm")]
+pub mod task_sim_telemetry;

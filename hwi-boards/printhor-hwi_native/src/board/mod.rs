@@ -90,8 +90,9 @@ impl hwa::HwiContract for Contract {
 
     cfg_if::cfg_if! {
         if #[cfg(feature = "with-motion")] {
-            /// The homing moves of the simulator run 20 times faster than on a real machine: tests
-            /// do not wait for them (see [crate::simulation] for the simulated end-stops)
+            /// The homing moves of the simulator (and the Z raises of its probing, `G30`) run 20
+            /// times faster than on a real machine: tests do not wait for them (see
+            /// [crate::simulation] for the simulated end-stops)
             #[const_env::env_item("HOMING_STEP_FREQUENCY_SCALE")]
             const HOMING_STEP_FREQUENCY_SCALE: u64 = 20;
 
@@ -150,13 +151,16 @@ impl hwa::HwiContract for Contract {
                     const DEFAULT_MAX_SPEED_PS: hwa::math::TVector<hwa::math::Real> = const {
                         hwa::make_vector_real!(env = "DEFAULT_MAX_SPEED_PS", all = 500.0)
                     };
-                    /// Default max speed in physical units by second
+                    /// Default max acceleration in physical units by second squared: a fast
+                    /// simulated machine (three times the 1200 º/s² it had), so that the tests do
+                    /// not wait for its moves
                     const DEFAULT_MAX_ACCEL_PS: hwa::math::TVector<hwa::math::Real> = const {
-                        hwa::make_vector_real!(env = "DEFAULT_MAX_ACCEL_PS", all = 1200.0)
+                        hwa::make_vector_real!(env = "DEFAULT_MAX_ACCEL_PS", all = 3600.0)
                     };
-                    /// Default max speed in physical units by second
+                    /// Default max jerk in physical units by second cubed (three times the 2400
+                    /// º/s³ it had, as the acceleration)
                     const DEFAULT_MAX_JERK_PS: hwa::math::TVector<hwa::math::Real> = const {
-                        hwa::make_vector_real!(env = "DEFAULT_MAX_JERK_PS", all = 2400.0)
+                        hwa::make_vector_real!(env = "DEFAULT_MAX_JERK_PS", all = 7200.0)
                     };
                     /// Default max speed in physical units by second
                     const DEFAULT_TRAVEL_SPEED_PS: hwa::math::Real = const {
@@ -216,18 +220,25 @@ impl hwa::HwiContract for Contract {
                         hwa::make_vector_real!(env = "DEFAULT_WORLD_CENTER_FU", x=110.0, y=110.0, z=110.0)
                     };
 
-                    /// Z and E: 250, the most the step planner clock allows them (100 kHz, one step per
-                    /// tick, at 400 steps/mm). Above it they were executed slower than planned
+                    /// Z: 250, the most the step planner clock allows it (100 kHz, one step per tick,
+                    /// at 400 steps/mm; above it the moves were executed slower than planned), so
+                    /// that the tests do not wait for its moves: the Z raises of the probing (`G30`)
+                    /// go at 100 mm/s (see `HOMING_STEP_FREQUENCY_SCALE`), below it
                     const DEFAULT_MAX_SPEED_PS: hwa::math::TVector<hwa::math::Real> = const {
-                        hwa::make_vector_real!(env = "DEFAULT_MAX_SPEED_PS", x=500.0, y=500.0, z=100.0, e=300.0)
+                        hwa::make_vector_real!(env = "DEFAULT_MAX_SPEED_PS", x=500.0, y=500.0, z=250.0, e=300.0)
                     };
 
+                    /// A fast simulated machine (three times the 3600 mm/s² it had), so that the
+                    /// tests do not wait for its moves: the short segments of a print or a plot
+                    /// (the bulk of their time) are limited by the acceleration, not by their feed
+                    /// rate. The step rates do not grow: they are set by the max speeds
                     const DEFAULT_MAX_ACCEL_PS: hwa::math::TVector<hwa::math::Real> = const {
-                        hwa::make_vector_real!(env = "DEFAULT_MAX_ACCEL_PS", x=3600.0, y=3600.0, z=3600.0, e=3600.0)
+                        hwa::make_vector_real!(env = "DEFAULT_MAX_ACCEL_PS", x=10800.0, y=10800.0, z=10800.0, e=10800.0)
                     };
 
+                    /// Three times the 7200 mm/s³ it had, as the acceleration
                     const DEFAULT_MAX_JERK_PS: hwa::math::TVector<hwa::math::Real> = const {
-                        hwa::make_vector_real!(env = "DEFAULT_MAX_JERK_PS", x=7200.0, y=7200.0, z=7200.0, e=7200.0)
+                        hwa::make_vector_real!(env = "DEFAULT_MAX_JERK_PS", x=21600.0, y=21600.0, z=21600.0, e=21600.0)
                     };
                     /// Default max speed in physical units by second
                     const DEFAULT_TRAVEL_SPEED_PS: hwa::math::Real = const {
@@ -280,6 +291,17 @@ impl hwa::HwiContract for Contract {
             /// left the value to each board (a slight correction of the nominal 4.7 kΩ, 2024)
             #[const_env::env_item("HOT_END_THERM_PULL_UP_RESISTANCE")]
             const HOT_END_THERM_PULL_UP_RESISTANCE: f32 = 4685.0;
+
+            /// The PID of the simulated hot-end ([crate::simulation::ThermalProfile::HOT_END]),
+            /// three times faster than a real one: with the PID of a real one (the default) it
+            /// would oscillate a few degrees around the target. It reaches 60ºC from 25ºC in
+            /// ~2.5 s and 200ºC in ~14 s with no oscillation, read every 500 ms
+            #[const_env::env_item("HOT_END_PID_KP")]
+            const HOT_END_PID_KP: f32 = 15.0;
+            #[const_env::env_item("HOT_END_PID_KI")]
+            const HOT_END_PID_KI: f32 = 6.0;
+            #[const_env::env_item("HOT_END_PID_KD")]
+            const HOT_END_PID_KD: f32 = 10.0;
         }
     }
 
@@ -306,6 +328,16 @@ impl hwa::HwiContract for Contract {
             /// left the value to each board (a slight correction of the nominal 4.7 kΩ, 2024)
             #[const_env::env_item("HOT_BED_THERM_PULL_UP_RESISTANCE")]
             const HOT_BED_THERM_PULL_UP_RESISTANCE: f32 = 4685.0;
+
+            /// The PID of the simulated hot-bed ([crate::simulation::ThermalProfile::HOT_BED]), as
+            /// the one of the hot-end: it reaches 40ºC from 25ºC in ~3.5 s and 100ºC in ~15 s with
+            /// no oscillation (the default, of a real bed, oscillates a few degrees around it)
+            #[const_env::env_item("HOT_BED_PID_KP")]
+            const HOT_BED_PID_KP: f32 = 40.0;
+            #[const_env::env_item("HOT_BED_PID_KI")]
+            const HOT_BED_PID_KI: f32 = 6.0;
+            #[const_env::env_item("HOT_BED_PID_KD")]
+            const HOT_BED_PID_KD: f32 = 40.0;
         }
     }
 

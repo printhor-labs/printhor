@@ -898,7 +898,7 @@ fn reference_board(catalog: &Catalog, board: &crate::catalog::Board) -> bool {
 /// - each feature the board takes code for (`board_dependent`), with what it needs and what it
 ///   enables (its block, see `needs`), measured alone too: the base of its cost. The ones that only
 ///   depend on the target (the motion features, the kinematics, the precision, one extra axis), on
-///   one board of each group that measures the same only ([same_measures]: the target, and code
+///   one board of each group that measures the same only (`same_measures`: the target, and code
 ///   moved to RAM in the base or not). Not the diagnostics (development aids);
 /// - each purpose the board supports, with its default kinematics: a measured combination close
 ///   to most configurations (an estimate from it does not add up what features share). Also with
@@ -908,7 +908,8 @@ fn reference_board(catalog: &Catalog, board: &crate::catalog::Board) -> bool {
 pub fn plan(catalog: &Catalog, profile_id: &str) -> Vec<Job> {
     let Some(board) = catalog.board_of_profile(profile_id) else { return vec![] };
     let Some(profile) = board.profile(profile_id) else { return vec![] };
-    if board.profiles.first().is_none_or(|first| first.id != profile_id) {
+    // The browser simulator has no flash to fill
+    if board.is_simulator() || board.profiles.first().is_none_or(|first| first.id != profile_id) {
         return vec![];
     }
     let reference = reference_board(catalog, board);

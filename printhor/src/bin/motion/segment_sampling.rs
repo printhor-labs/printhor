@@ -15,6 +15,10 @@ use printhor_hwa_common::math;
 /// * No window is shorter than half a period: a short tail is merged into the previous window
 ///   (formerly a sub-microsecond tail rounded to a zero-width window and was dropped).
 ///
+/// With `grbl-compat` it also scales the time ([Self::next_scaled], the feed hold): the profile
+/// time then advances `s` times as fast as the real time of the windows, and the speed and the
+/// acceleration it gives are the real ones.
+///
 /// # Type Parameters
 /// - `'a`: Lifetime of the motion profile reference.
 /// - `P`: Type of the motion profile, which must implement the [motion::MotionProfile] trait.
@@ -37,6 +41,16 @@ where
     ds: Real,
     /// State flag indicating whether the iterator is exhausted.
     exhausted: bool,
+    /// The time scale at the last sample (1: the profile time is the real time), see
+    /// [Self::next_scaled]
+    #[cfg(feature = "grbl-compat")]
+    scale: Real,
+    /// How fast the time scale changed along the last window (1/s)
+    #[cfg(feature = "grbl-compat")]
+    scale_rate: Real,
+    /// The real width of the last window in µs (its profile time with a time scale of 1)
+    #[cfg(feature = "grbl-compat")]
+    width_us: u64,
 }
 
 /// `Real` seconds → integer microseconds (rounded, saturating at 0)
@@ -80,7 +94,32 @@ where
             last_evaluated_position_su: Real::zero(),
             ds: Real::zero(),
             exhausted: false,
+            #[cfg(feature = "grbl-compat")]
+            scale: math::ONE,
+            #[cfg(feature = "grbl-compat")]
+            scale_rate: math::ZERO,
+            #[cfg(feature = "grbl-compat")]
+            width_us: 0,
         }
+    }
+
+    /// Sets the time scale the sampling starts with (see [Self::next_scaled]): the speed and the
+    /// acceleration at the start of the profile are scaled by it
+    #[cfg(feature = "grbl-compat")]
+    pub fn set_scale(&mut self, scale: Real) {
+        self.scale = scale;
+    }
+
+    /// The speed of the profile at the last sample, unscaled (see [Self::next_scaled])
+    #[cfg(feature = "grbl-compat")]
+    pub fn profile_speed(&self) -> Real {
+        self.profile.eval_velocity(self.current_time())
+    }
+
+    /// The acceleration of the profile at the last sample, unscaled (see [Self::next_scaled])
+    #[cfg(feature = "grbl-compat")]
+    pub fn profile_acceleration(&self) -> Real {
+        self.profile.eval_acceleration(self.current_time())
     }
 
     pub fn current_position(&self) -> Real {
@@ -91,11 +130,21 @@ where
         self.profile.eval_interval(self.current_time())
     }
 
+    /// The speed at the last sample (with a time scale, the real one: the speed of the profile
+    /// times the scale)
     pub fn current_speed(&self) -> Real {
+        #[cfg(feature = "grbl-compat")]
+        return self.profile_speed() * self.scale;
+        #[cfg(not(feature = "grbl-compat"))]
         self.profile.eval_velocity(self.current_time())
     }
 
+    /// The acceleration at the last sample (with a time scale `s`, the real one: `s²·a + v·ds/dt`
+    /// of the acceleration `a` and the speed `v` of the profile)
     pub fn current_acceleration(&self) -> Real {
+        #[cfg(feature = "grbl-compat")]
+        return self.profile_acceleration() * self.scale * self.scale + self.profile_speed() * self.scale_rate;
+        #[cfg(not(feature = "grbl-compat"))]
         self.profile.eval_acceleration(self.current_time())
     }
 
@@ -118,9 +167,15 @@ where
         us_to_secs(self.dt_us())
     }
 
-    /// Gets the width in microseconds of the last advance (≥ 1 after the first sample)
+    /// Gets the width in microseconds of the last advance (≥ 1 after the first sample): its real
+    /// time, also with a time scale (see [Self::next_scaled])
     pub fn dt_us(&self) -> u64 {
-        self.now_us - self.prev_us
+        #[cfg(feature = "grbl-compat")]
+        return self.width_us;
+        #[cfg(not(feature = "grbl-compat"))]
+        {
+            self.now_us - self.prev_us
+        }
     }
 
     /// Gets the mean speed \[\frac{ds}{dt}\] of the last advance
@@ -156,7 +211,17 @@ where
         }
         self.prev_us = self.now_us;
         self.now_us = t_next;
+        #[cfg(feature = "grbl-compat")]
+        {
+            self.width_us = t_next - self.prev_us;
+        }
+        Some(self.sample_at(t_next))
+    }
 
+    /// The position at the profile instant `t_next` (µs): exactly the end at it or beyond, never
+    /// behind the last one. The last advance (`ds`) and position follow
+    #[inline]
+    fn sample_at(&mut self, t_next: u64) -> Real {
         let end_pos = self.profile.end_pos();
         let p = if t_next >= self.end_us {
             self.exhausted = true;
@@ -169,7 +234,52 @@ where
         };
         self.ds = p - self.last_evaluated_position_su;
         self.last_evaluated_position_su = p;
-        Some(p)
+        p
+    }
+
+    /// Advances the iterator by a window of real time scaled from `s_start` to `s_end` (the feed
+    /// hold, see `motion::FeedHoldRamp`): the window lasts a period of real time, the profile time
+    /// advances by the period times the mean scale (rounded to whole µs: nothing at a scale 0). The
+    /// window that reaches the end of the profile (within half its advance) takes the rest of it,
+    /// in the same proportion of real time. A scale of 1 throughout is [Self::next].
+    ///
+    /// The speed and the acceleration after it ([Self::current_speed],
+    /// [Self::current_acceleration]) are the real ones at `s_end`
+    #[cfg(feature = "grbl-compat")]
+    pub fn next_scaled(&mut self, s_start: Real, s_end: Real) -> Option<Real> {
+        if s_start == math::ONE && s_end == math::ONE {
+            self.scale = math::ONE;
+            self.scale_rate = math::ZERO;
+            return self.next();
+        }
+        if self.exhausted {
+            return None;
+        }
+        let period = self.period_us;
+        let advance = ((s_start + s_end) * math::HALF * Real::from_lit(period as i64, 0))
+            .round()
+            .to_i64()
+            .map_or(0, |v| v.max(0) as u64);
+        let mut width = period;
+        let mut t_next = self.now_us + advance;
+        if advance > 0 && t_next + (advance >> 1) >= self.end_us {
+            let rest = self.end_us.saturating_sub(self.now_us);
+            width = (period * rest / advance).max(1);
+            t_next = self.end_us;
+        }
+        self.prev_us = self.now_us;
+        self.now_us = t_next;
+        self.width_us = width;
+        self.scale = s_end;
+        self.scale_rate = (s_end - s_start) / us_to_secs(period);
+        Some(match advance {
+            // Standing still: the same position
+            0 => {
+                self.ds = math::ZERO;
+                self.last_evaluated_position_su
+            }
+            _ => self.sample_at(t_next),
+        })
     }
 
     /// Checks if the segment is exhausted

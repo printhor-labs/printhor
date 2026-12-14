@@ -19,6 +19,9 @@ cfg_if::cfg_if! {
     else if #[cfg(feature="native")] {
         pub use printhor_hwi_native::*;
     }
+    else if #[cfg(feature="wasm")] {
+        pub use printhor_hwi_wasm::*;
+    }
     else {
         compile_error!("You need to select a board");
     }

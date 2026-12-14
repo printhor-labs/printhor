@@ -14,6 +14,9 @@ mod input_shaping;
 #[cfg(feature = "with-pressure-advance")]
 mod pressure_advance;
 mod segment_sampling;
+/// Feed hold (GRBL's `!`, resumed by `~`: feature `grbl-compat`)
+#[cfg(feature = "grbl-compat")]
+pub mod feed_hold;
 /// On-target benchmarks (M801)
 #[cfg(feature = "mcu-bench")]
 pub mod mcu_bench;
@@ -24,6 +27,17 @@ mod op_cost;
 /// Step timing regularity of the executed step train (host)
 #[cfg(test)]
 mod step_timing_tests;
+/// The park after the homing: at the travel speed, within the maxima of the axes
+#[cfg(all(
+    test,
+    feature = "native",
+    feature = "with-homing",
+    feature = "with-x-axis",
+    feature = "with-y-axis",
+    feature = "with-z-axis",
+    not(any(feature = "with-motion-anthropomorphic-kinematics", feature = "with-motion-delta-kinematics"))
+))]
+mod park_tests;
 /// FDM extrusion along ironing and bridging sequences, planned and executed (see the module doc).
 /// Cartesian and Core-XY: `F` is the speed of the head along its path in both
 #[cfg(all(
@@ -50,6 +64,8 @@ pub use input_shaping::*;
 #[cfg(feature = "with-pressure-advance")]
 pub use pressure_advance::*;
 pub use segment_sampling::*;
+#[cfg(feature = "grbl-compat")]
+pub use feed_hold::FeedHoldRamp;
 
 #[cfg(all(feature = "with-pressure-advance", not(feature = "with-e-axis")))]
 compile_error!("feature `with-pressure-advance` requires `with-e-axis`");

@@ -5,7 +5,8 @@
 //!
 //! The protocol helpers are in `studio_core::console`; the port itself in `js/glue.js` (one
 //! command at a time, each waiting for its `ok`). Chromium browsers only: the others get the
-//! settings script and the baud rate for a terminal program.
+//! settings script and the baud rate for a terminal program. With the browser simulator (the `wasm`
+//! board) the port is the USB port of the module running in the page (`crate::sim`), in any browser.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -395,23 +396,34 @@ pub fn connect(studio: Studio, choose: bool) {
         0 => ports.first().map(ConsolePort::baud).unwrap_or(115_200),
         b => b,
     };
+    let simulator = studio.is_simulator_board();
+    if simulator && !studio.sim.is_running() {
+        console.link.set(Link::Lost(t!("The simulator is not running: run its module first (the Flash step).")));
+        return;
+    }
     spawn_local(async move {
-        let reused = match choose {
-            true => None,
-            false => glue::serial_reuse().await,
+        let description = if simulator {
+            // The USB port of the simulator running in the page
+            glue::sim_use_as_serial_port()
+        } else {
+            let reused = match choose {
+                true => None,
+                false => glue::serial_reuse().await,
+            };
+            let description = match reused {
+                Some(d) => d,
+                None => match glue::serial_pick(filter).await {
+                    Ok(Some(d)) => d,
+                    Ok(None) => return,
+                    Err(error) => {
+                        console.link.set(Link::Lost(t!("No port: {error}", error = error)));
+                        return;
+                    }
+                },
+            };
+            console.remembered.set(Some(description.clone()));
+            description
         };
-        let description = match reused {
-            Some(d) => d,
-            None => match glue::serial_pick(filter).await {
-                Ok(Some(d)) => d,
-                Ok(None) => return,
-                Err(error) => {
-                    console.link.set(Link::Lost(t!("No port: {error}", error = error)));
-                    return;
-                }
-            },
-        };
-        console.remembered.set(Some(description.clone()));
         console.link.set(Link::Opening);
         let opened = glue::serial_open(
             baud,
@@ -652,8 +664,10 @@ fn ChecksTable(checks: Vec<Check>) -> impl IntoView {
 pub fn ConsolePanel() -> impl IntoView {
     let studio = use_studio();
     let console = studio.console;
-    let supported = glue::serial_supported();
-    if supported {
+    // The simulator's port needs no Web Serial
+    let simulator = studio.is_simulator_board();
+    let supported = glue::serial_supported() || simulator;
+    if supported && !simulator {
         find_remembered(studio);
     }
     let ports_text = move || {
@@ -715,6 +729,28 @@ pub fn ConsolePanel() -> impl IntoView {
             Link::Lost(m) => Some(m.clone()),
             _ => None,
         });
+        if simulator {
+            let sim = studio.sim;
+            return view! {
+                <p class="muted small">
+                    {t!("Talk to the printhor running in the simulator: check what it runs, apply the runtime settings of this \
+                     configuration and save them (kept in this browser), or send G-code. The console takes its USB port.")}
+                </p>
+                <div class="row-actions console-connect">
+                    <button
+                        class="btn btn-primary"
+                        id="console-connect"
+                        disabled=move || !sim.is_running()
+                        title=move || sim.stopped_reason()
+                        on:click=move |_| connect(studio, false)
+                    >
+                        {t!("Connect to the simulator")}
+                    </button>
+                </div>
+                {message.map(|m| view! { <p class="small field-error console-message">{m}</p> })}
+            }
+            .into_any();
+        }
         view! {
             <p class="muted small">
                 {t!("Talk to the printhor running on the board: check what it runs, apply the runtime settings of this \
@@ -871,7 +907,7 @@ pub fn ConsolePanel() -> impl IntoView {
                 {if supported {
                     view! {
                         {move || if console.is_open() { open() } else { closed() }}
-                        <div class="console-log build-log" id="console-log" node_ref=log_ref role="log">
+                        <div class="console-log build-log" id="console-log" node_ref=log_ref role="log" tabindex="0" aria-label=t!("Board console")>
                             <For
                                 each=move || console.log.with(|l| l.iter().map(|line| line.id).collect::<Vec<_>>())
                                 key=|id| *id

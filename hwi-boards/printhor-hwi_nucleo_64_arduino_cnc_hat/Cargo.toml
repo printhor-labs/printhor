@@ -123,7 +123,7 @@ embassy-time = { version = "0.5.1", default-features = false, features = [] }
 
 printhor-hwa-common = { version = "0.1.0", default-features = false, features = [], path = "../../printhor-hwa-common" }
 printhor-hwa-utils = { version = "0.1.0", default-features = false, features = [], path = "../../printhor-hwa-utils" }
-async-gcode = { package = "printhor-async-gcode", version = "0.5.0", path = "../../libs/async-gcode", default-features = false, features=["parse-trailing-comment", "optional-value", "string-value"] }
+async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../../libs/async-gcode", default-features = false, features=["parse-trailing-comment", "optional-value", "string-value"] }
 embedded-io-async = { version = "0.7.0", default-features = false, optional = true, features = [] }
 
 pwm-pca9685 = { version = "1.0.0", default-features = false, optional = true}

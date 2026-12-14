@@ -42,6 +42,39 @@ pub const DEFAULT_ORIGINS: [&str; 3] = ["http://127.0.0.1:8080", "http://localho
 /// The header carrying the token (a custom header also forces a CORS preflight)
 pub const TOKEN_HEADER: &str = "x-printhor-studio-token";
 
+/// The port where the helper relays the USB serial port of the browser simulator to the host
+/// programs (raw TCP and WebSocket on the same port: Pronterface `127.0.0.1:8899`, Universal
+/// G-code Sender `tcp://127.0.0.1:8899` or `ws://127.0.0.1:8899`)
+pub const DEFAULT_SIM_PORT: u16 = 8899;
+
+/// The path of the helper where the browser simulator attaches its USB serial port (a WebSocket:
+/// binary frames carry the bytes both ways, text frames the [SimRelayStatus] from the helper). The
+/// token goes in the `token` query parameter (a browser WebSocket sends no custom header)
+pub const SIM_DEVICE_PATH: &str = "/api/sim/device";
+
+/// Where the host programs reach the browser simulator through the helper
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SimRelayStatus {
+    /// `127.0.0.1:<port>`: raw TCP and WebSocket. `None` when the helper does not listen (see
+    /// [Self::listen_error])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// Why the helper does not listen for the host programs (the port is taken, or `--sim-port 0`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_error: Option<String>,
+    /// The serial device of a pseudo-terminal (Linux, macOS): a serial port for the programs that
+    /// only open those. `None` on Windows
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_device: Option<String>,
+    /// A link to [Self::serial_device] that keeps its name across restarts
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_link: Option<String>,
+    /// The host programs connected now (TCP and WebSocket)
+    pub clients: u32,
+    /// A simulator is attached (this one, on its own WebSocket)
+    pub attached: bool,
+}
+
 /// The `DEFMT_LOG` levels the helper accepts
 pub const DEFMT_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
 

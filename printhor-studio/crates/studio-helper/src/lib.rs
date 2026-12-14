@@ -9,13 +9,15 @@
 //! checkout needs, picotool), on Linux, macOS and Windows alike. The C compiler and linker are the
 //! exception: they are installed system wide, and [system] tells the user how when they are missing.
 //! The sandbox's [picotool] flashes RP2040 boards over USB; [probe_rs] (the user's) flashes the
-//! boards with a debug probe.
+//! boards with a debug probe. The [sim_relay] offers the USB serial port of the browser simulator to
+//! the host programs (Pronterface, Universal G-code Sender).
 
 pub mod builds;
 pub mod picotool;
 pub mod probe_rs;
 pub mod sandbox;
 pub mod security;
+pub mod sim_relay;
 pub mod system;
 pub mod toolchain;
 
@@ -81,13 +83,17 @@ pub struct AppState {
     picotool: Arc<tokio::sync::Mutex<()>>,
     /// The probe-rs flashing running: since when, its step and the share of it done
     probe_progress: Mutex<Option<(std::time::Instant, ProbeStep, Option<u8>)>>,
+    /// The relay of the browser simulator
+    pub relay: Arc<sim_relay::Relay>,
 }
 
 pub type Shared = Arc<AppState>;
 
 impl AppState {
     pub fn new(config: Config) -> Shared {
+        let relay = sim_relay::Relay::new(config.allowed_origins.clone());
         Arc::new(AppState {
+            relay,
             config,
             builds: builds::Registry::default(),
             c_compiler: Mutex::default(),
@@ -202,6 +208,8 @@ pub fn router(state: Shared) -> Router {
         .route("/api/probe-rs/progress", get(probe_rs_progress))
         .route("/api/sandbox", get(sandbox_usage))
         .route("/api/sandbox/{part}", axum::routing::delete(clean_sandbox))
+        .route("/api/sim", get(sim_relay::status))
+        .route(studio_core::helper::SIM_DEVICE_PATH, get(sim_relay::device))
         .fallback(|| async { Failure::new(StatusCode::NOT_FOUND, ApiError::new("not-found", "no such endpoint")) })
         .layer(axum::middleware::from_fn_with_state(state.clone(), security::guard))
         .with_state(state)
@@ -439,6 +447,7 @@ fn firmware_image(body: &[u8], memory: &Memory, lang: Lang) -> Result<Option<u32
             invalid(i18n::with_lang(lang, || t!("Not a firmware for this board: {error}", error = e.to_string())))
         }),
         FileKind::Uf2 => Err(invalid(i18n::with_lang(lang, || t!("send the firmware ELF or its BIN image (not a UF2 image)")))),
+        FileKind::Wasm => Err(invalid(i18n::with_lang(lang, || t!("a WebAssembly module runs in the simulator of the app, not on a board")))),
     }
 }
 

@@ -1776,6 +1776,125 @@ input.value.invalid {
 .mx-derived-row {
   background: rgba(15, 22, 34, 0.5);
 }
+/* The extrusion calculator of an FDM printer, under the resolution (Steps per mm): the line inline,
+   then the figures as term · value lines. The E-axis stripe tells it apart from the parameters */
+.xcalc {
+  margin: 4px 0 6px;
+  padding: 10px 12px 12px;
+  border-radius: 6px;
+  background: rgba(15, 22, 34, 0.5);
+  box-shadow: inset 2px 0 0 var(--axis-e);
+}
+.rcalc {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.rcalc .xcalc-inputs + .xcalc-inputs {
+  margin-top: 6px;
+}
+.xcalc-field select {
+  width: auto;
+  max-width: 17rem;
+}
+.xcalc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.xcalc-reset {
+  margin-left: auto;
+}
+.xcalc-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 14px;
+  margin: 10px 0 4px;
+}
+.xcalc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.xcalc-field input[type="text"] {
+  width: 6.5rem;
+  text-align: right;
+}
+.xcalc-field.changed input[type="text"] {
+  border-color: var(--accent);
+  background: rgba(245, 165, 36, 0.08);
+  color: var(--accent-strong);
+}
+.xcalc-axes {
+  width: auto;
+}
+.xcalc-axes button {
+  min-width: 2.6rem;
+  padding: 6px 10px;
+}
+.xcalc-out {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px 16px;
+  margin: 12px 0 0;
+}
+.xcalc-out > div {
+  display: contents;
+}
+.xcalc-out dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.xcalc-out dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.xcalc-ratio {
+  font-weight: 650;
+}
+.xcalc-dir {
+  white-space: nowrap;
+}
+.xcalc-aside {
+  color: var(--muted);
+}
+.xcalc-aside .xcalc-ratio {
+  font-weight: 500;
+}
+.xcalc-exact {
+  color: var(--ok);
+  font-weight: 650;
+}
+.xcalc-note {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.xcalc-warn {
+  color: var(--warn);
+}
+.xcalc-error {
+  margin: 10px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--error);
+  border-radius: 0 7px 7px 0;
+  background: var(--error-soft);
+  font-size: 0.86rem;
+}
+@media (max-width: 560px) {
+  .xcalc-out {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .xcalc-out dd {
+    margin-bottom: 8px;
+  }
+}
+
 .mx-reset {
   display: flex;
   justify-content: center;
@@ -2080,10 +2199,17 @@ input.value.invalid {
 .modal.configs-modal {
   width: min(720px, 100%);
 }
+/* A row of buttons with their labels, values and inputs: all centered on one line (a text that
+   stretched to the height of the row sat at its top) */
 .row-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+/* A checkbox in a row: no margin of its own (it would lift it off the line) */
+.row-actions > .verify-check {
+  margin-bottom: 0;
 }
 /* The jog buttons: a row per axis, the steps in columns (X −10 over Y −10) */
 .row-actions.jog-row {
@@ -2612,7 +2738,6 @@ input.value.invalid {
 .console-connect,
 .console-actions {
   margin: 10px 0 6px;
-  align-items: center;
 }
 .console-connect select {
   width: auto;
@@ -2667,7 +2792,6 @@ input.value.invalid {
 }
 .console-bootsel {
   margin-top: 12px;
-  align-items: center;
 }
 .console-checks table {
   width: auto;
@@ -3444,9 +3568,11 @@ button.info-btn::before {
   margin: 6px 0 10px;
   color: var(--muted);
 }
+/* The fields side by side: their inputs on one line, whatever their labels wrap to */
 .assistant-inputs {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-end;
   gap: 10px 18px;
   margin-bottom: 10px;
 }
@@ -3773,7 +3899,6 @@ button.info-btn::before {
 
 /* Calibration tests: the settings in a grid, the bed seen from above, the progress */
 .tests-material {
-  align-items: center;
   margin: 8px 0;
 }
 .tests-check {
@@ -3904,4 +4029,192 @@ button.info-btn::before {
 }
 .verify-mesh .verify-mesh-low {
   color: var(--axis-z);
+}
+
+/* ---- The browser simulator panel (the Simulator step, src/sim.rs) ---- */
+.sim-waiting {
+  margin: 0 0 16px;
+}
+.sim-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 0 16px;
+}
+.sim-facts {
+  margin-bottom: 10px;
+}
+.sim-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.sim-flag {
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+  color: var(--info);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+}
+.sim-flag-ok {
+  color: var(--ok);
+  border-color: rgba(76, 196, 136, 0.4);
+}
+.sim-flag-alarm {
+  color: var(--error);
+  border-color: rgba(255, 122, 110, 0.5);
+  background: var(--error-soft);
+}
+.sim-motion {
+  display: grid;
+  grid-template-columns: minmax(110px, 160px) 1fr;
+  gap: 14px;
+  align-items: start;
+}
+.sim-top {
+  width: 100%;
+  height: auto;
+}
+.sim-bed {
+  fill: var(--surface-2);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.sim-head {
+  fill: var(--accent);
+}
+.sim-planned {
+  fill: none;
+  stroke: var(--info);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+  vector-effect: non-scaling-stroke;
+}
+.sim-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+.sim-table th,
+.sim-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+.sim-table thead th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.74rem;
+}
+.sim-table .num {
+  text-align: right;
+}
+.sim-table th.axis-x {
+  color: var(--axis-x);
+}
+.sim-table th.axis-y {
+  color: var(--axis-y);
+}
+.sim-table th.axis-z {
+  color: var(--axis-z);
+}
+.sim-table th.axis-e {
+  color: var(--axis-e);
+}
+.sim-temp {
+  font-weight: 600;
+}
+.sim-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+.sim-bar {
+  position: relative;
+  display: inline-block;
+  flex: 1;
+  min-width: 60px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  overflow: hidden;
+  vertical-align: middle;
+}
+.sim-bar > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--info);
+  transition: width 0.15s linear;
+}
+.sim-bar-heat > span {
+  background: var(--accent);
+}
+.sim-sub {
+  margin: 14px 0 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.sim-outputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 4px 14px;
+}
+.sim-output {
+  display: grid;
+  grid-template-columns: 70px 1fr 44px;
+  align-items: center;
+  gap: 6px;
+}
+.sim-pins {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 4px;
+}
+.sim-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.74rem;
+}
+.sim-pin.on {
+  color: var(--text);
+  border-color: rgba(76, 196, 136, 0.4);
+}
+.sim-led {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+}
+.sim-led.on {
+  background: var(--ok);
+  border-color: var(--ok);
+  box-shadow: 0 0 5px rgba(149, 226, 188, 0.6);
+}
+.sim-lines {
+  max-height: 260px;
+}
+@media (max-width: 560px) {
+  .sim-motion {
+    grid-template-columns: 1fr;
+  }
+  .sim-top {
+    max-width: 200px;
+  }
 }

@@ -103,6 +103,8 @@ pub struct Studio {
     pub helper: Helper,
     /// The board console (Web Serial)
     pub console: Console,
+    /// The browser simulator (the `wasm` board)
+    pub sim: crate::sim::Simulator,
 }
 
 pub fn use_studio() -> Studio {
@@ -260,6 +262,17 @@ impl Studio {
     pub fn purpose(&self) -> Option<Purpose> {
         let catalog = self.catalog.get()?;
         self.spec.with(|s| s.as_ref().and_then(|s| s.effective_purpose(&catalog)))
+    }
+
+    /// The board of the configuration is the browser simulator (tracks it)
+    pub fn is_simulator_board(&self) -> bool {
+        let Some(catalog) = self.catalog.get() else { return false };
+        self.spec.with(|s| s.as_ref().and_then(|s| catalog.board(&s.board)).is_some_and(|b| b.is_simulator()))
+    }
+
+    /// The tab of the simulator panel shows: with the simulator board, or a module loaded
+    pub fn simulator_shown(&self) -> bool {
+        self.is_simulator_board() || self.sim.module.with(Option::is_some)
     }
 
     /// Whether the decisions a step needs are made
@@ -509,8 +522,10 @@ pub fn App() -> impl IntoView {
         notice: RwSignal::new(None),
         helper: Helper::new(),
         console: Console::new(),
+        sim: crate::sim::Simulator::new(),
     };
     provide_context(studio);
+    crate::sim::init(studio);
 
     // The language of the texts: every text of the page follows it (the page is rebuilt below)
     i18n::set_lang(studio.lang.get_untracked());
@@ -675,6 +690,7 @@ pub fn App() -> impl IntoView {
                 Step::Flash => view! { <FlashPage /> }.into_any(),
                 Step::Verify => view! { <VerifyPage /> }.into_any(),
                 Step::Tests => view! { <TestsPage /> }.into_any(),
+                Step::Simulator => view! { <crate::sim::SimulatorPage /> }.into_any(),
             }
         };
         if phone {
@@ -873,7 +889,14 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
     };
     // The configuration on the first line; flashing and verifying the machine after it
     let steps = Step::ALL[..Step::CONFIGURE].iter().map(|s| step_link(*s)).collect_view();
-    let finally = Step::ALL[Step::CONFIGURE..].iter().map(|s| step_link(*s)).collect_view();
+    // The simulator panel: with the browser simulator board, or while a module runs
+    let finally = Step::ALL[Step::CONFIGURE..]
+        .iter()
+        .map(|s| match *s {
+            Step::Simulator => view! { <Show when=move || studio.simulator_shown()>{step_link(Step::Simulator)}</Show> }.into_any(),
+            s => step_link(s).into_any(),
+        })
+        .collect_view();
 
     view! {
         <header class="topbar" class:no-schematic=move || !shown()>

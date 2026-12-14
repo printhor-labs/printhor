@@ -1,7 +1,8 @@
 //! Step 8: verify and adjust the machine. Guided tests over the serial console, in the order a
-//! new machine needs them: end-stops, directions, extrusion, positioning, heaters, speed. Each one
-//! says what to look at, sends a few G-codes and asks what happened; what it finds can be applied
-//! at once (`M92`, `M851`... then `M500`) and to the configuration (the next build).
+//! new machine needs them ([ORDER]): end-stops, directions, speed, positioning, leveling, heaters,
+//! extrusion. Each one says what to look at, sends a few G-codes and asks what happened; what it
+//! finds can be applied at once (`M92`, `M851`... then `M500`) and to the configuration (the next
+//! build).
 //!
 //! Safety first (see `studio_core::verify`):
 //! - a STOP button (and the Esc key) always visible: `M112` past the queue of commands, whatever
@@ -26,7 +27,7 @@ use studio_core::verify::{
     CornerReading, MeshReport, TRAMMING_INSET, TRAMMING_TOLERANCE, parse_m105, parse_m114, parse_m119, parse_m802, parse_mesh, parse_pid,
     parse_probe, parse_probe_offset, parse_probe_z, plausible_room_temp, probe_points, probe_z_after_paper, shift_origin, spread,
     tramming_corners, tramming_plan, turned_the_other_way, BedScrews, MeshCheck, ScrewTurn, TrammingPlan, PROBE_REPEATABILITY, SCREW_PITCHES,
-    mesh_check, Dynamics, Extrusion, NOZZLES, SpeedProfile, dynamics_command, extruder_dynamics,
+    mesh_check, Dynamics, Extrusion, NOZZLES, Retraction, SpeedProfile, dynamics_command, extruder_dynamics, limits_mismatch,
     speed_test_home, speed_test_moves, speed_test_z_stroke,
 };
 
@@ -45,6 +46,16 @@ const JOG_PAPER_STEPS: [f64; 2] = [-0.02, 0.02];
 /// Long commands (a homing, a 100 mm extrusion): every line of the board restarts the wait
 const LONG_MS: u32 = 180_000;
 const SHORT_MS: u32 = 10_000;
+
+/// The sections, in their order (their number is their place, also when a build leaves some out):
+/// the motion checked first (end-stops, directions, speed) with its own homing, then the
+/// positioning, the leveling and the heaters, and the extrusion once homed, leveled and the PID tuned
+const ORDER: [&str; 11] = ["start", "endstops", "direction", "speed", "positioning", "mcu", "leveling", "heaters", "extrusion", "laser-spindle", "finish"];
+
+/// The number of a section ([ORDER])
+fn number(id: &str) -> usize {
+    ORDER.iter().position(|s| *s == id).unwrap_or(0)
+}
 
 /// Why what needs the position cannot run: it is not known
 fn not_homed() -> String {
@@ -84,6 +95,9 @@ struct Ctx {
     homed: RwSignal<bool>,
     /// The position is known: set by hand in the middle of the axes (direction test)
     middle: RwSignal<bool>,
+    /// The probe offset of the board (`M851`: X, Y, Z), as last read or set by a test: its EEPROM
+    /// may keep another one than the configuration. Forgotten without a connection
+    probe_offset: RwSignal<Option<[Option<f64>; 3]>>,
     /// A test set a temperature: the heaters are turned off when leaving
     heated: StoredValue<bool>,
     /// The configuration changed during the calibration: build and flash again
@@ -311,6 +325,11 @@ fn has_laser_spindle_tool(studio: Studio) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the build extrudes: an E axis and a hot-end (the extrusion section)
+fn has_extrusion(studio: Studio) -> bool {
+    has(studio, "with-e-axis") && has(studio, "with-hot-end")
+}
+
 /// Whether the build has a heater
 fn has_heaters(studio: Studio) -> bool {
     has(studio, "with-hot-end") || has(studio, "with-hot-bed") || has(studio, "with-chamber")
@@ -467,12 +486,19 @@ pub fn VerifyPage() -> impl IntoView {
         cancelled: StoredValue::new(false),
         homed: RwSignal::new(false),
         middle: RwSignal::new(false),
+        probe_offset: RwSignal::new(None),
         heated: StoredValue::new(false),
         changed: RwSignal::new(false),
         alive: StoredValue::new(true),
         done: RwSignal::new(storage::load_verify_done(&machine_key(studio))),
         machine: StoredValue::new(machine_key(studio)),
     };
+    // Another board may be connected next
+    Effect::new(move |_| {
+        if !studio.console.is_open() {
+            ctx.probe_offset.set(None);
+        }
+    });
     let stop = move || {
         if !studio.console.is_open() {
             return;
@@ -518,25 +544,25 @@ pub fn VerifyPage() -> impl IntoView {
             out.push(("endstops", t!("End-stops")));
         }
         out.push(("direction", t!("Directions")));
-        if has(studio, "with-e-axis") && has(studio, "with-hot-end") {
-            out.push(("extrusion", t!("Extrusion")));
-        }
+        out.push(("speed", t!("Speed and acceleration")));
         out.push(("positioning", t!("Positioning")));
+        if mcu_bench(studio) {
+            out.push(("mcu", t!("MCU performance")));
+        }
         if has(studio, "with-z-axis") {
             out.push(("leveling", match has(studio, "with-mesh-leveling") {
                 true => t!("Leveling and bed mesh"),
                 false => t!("Leveling"),
             }));
         }
-        if has_laser_spindle_tool(studio) {
-            out.push(("laser-spindle", t!("Laser/spindle tool")));
-        }
         if has_heaters(studio) {
             out.push(("heaters", t!("Heaters")));
         }
-        out.push(("speed", t!("Speed and acceleration")));
-        if mcu_bench(studio) {
-            out.push(("mcu", t!("MCU performance")));
+        if has_extrusion(studio) {
+            out.push(("extrusion", t!("Extrusion")));
+        }
+        if has_laser_spindle_tool(studio) {
+            out.push(("laser-spindle", t!("Laser/spindle tool")));
         }
         out.push(("finish", t!("Save")));
         out.push(("console", t!("Console")));
@@ -639,22 +665,22 @@ pub fn VerifyPage() -> impl IntoView {
                     <EndstopsSection ctx=ctx />
                 </Show>
                 <DirectionSection ctx=ctx />
-                <Show when=move || has(studio, "with-e-axis") && has(studio, "with-hot-end")>
-                    <ExtrusionSection ctx=ctx />
-                </Show>
+                <SpeedSection ctx=ctx />
                 <PositioningSection ctx=ctx />
+                <Show when=move || mcu_bench(studio)>
+                    <McuSection ctx=ctx />
+                </Show>
                 <Show when=move || has(studio, "with-z-axis")>
                     <LevelingSection ctx=ctx />
-                </Show>
-                <Show when=move || has_laser_spindle_tool(studio)>
-                    <LaserSpindleSection ctx=ctx />
                 </Show>
                 <Show when=move || has_heaters(studio)>
                     <HeatersSection ctx=ctx />
                 </Show>
-                <SpeedSection ctx=ctx />
-                <Show when=move || mcu_bench(studio)>
-                    <McuSection ctx=ctx />
+                <Show when=move || has_extrusion(studio)>
+                    <ExtrusionSection ctx=ctx />
+                </Show>
+                <Show when=move || has_laser_spindle_tool(studio)>
+                    <LaserSpindleSection ctx=ctx />
                 </Show>
                 <FinishSection ctx=ctx />
                 // What goes to the board and what it answers, and a free command line
@@ -664,21 +690,13 @@ pub fn VerifyPage() -> impl IntoView {
     }
 }
 
-/// A section of the page, with its "done" check: marking it done runs `on_done` (turns off what
-/// the section left running in the background)
-fn section(
-    ctx: Ctx,
-    id: &'static str,
-    number: usize,
-    title: String,
-    intro: String,
-    body: impl IntoView + 'static,
-    on_done: impl Fn() + 'static,
-) -> impl IntoView {
+/// A section of the page (numbered by its place in [ORDER]), with its "done" check: marking it
+/// done runs `on_done` (turns off what the section left running in the background)
+fn section(ctx: Ctx, id: &'static str, title: String, intro: String, body: impl IntoView + 'static, on_done: impl Fn() + 'static) -> impl IntoView {
     view! {
         <section class="panel verify-section" class:verify-section-done=move || ctx.is_done(id) id=format!("section-{id}") data-spy>
             <header class="panel-head">
-                <h2>{format!("{number}. {title}")}</h2>
+                <h2>{format!("{}. {title}", number(id))}</h2>
                 <label class="verify-done-check" title=t!("Mark it done when you finish it: it shows what is left (and turns off what it left running)")>
                     <input
                         type="checkbox"
@@ -769,7 +787,7 @@ fn StartSection(ctx: Ctx) -> impl IntoView {
         {note_view(note)}
     };
     // The power stays as the user left it
-    section(ctx, "start", 0, t!("Before you start"), t!("The tests send G-codes to the running printhor and ask what you see. What they find goes to the board (and saved with M500) and, for the build settings, to the configuration: build and flash again then."), body, || {})
+    section(ctx, "start", t!("Before you start"), t!("The tests send G-codes to the running printhor and ask what you see. What they find goes to the board (and saved with M500) and, for the build settings, to the configuration: build and flash again then."), body, || {})
 }
 
 /// Releases the motors (the head can be moved by hand): the position is no longer known
@@ -948,7 +966,7 @@ fn EndstopsSection(ctx: Ctx) -> impl IntoView {
             ctx.quietly(vec!["M402".into()]);
         }
     };
-    section(ctx, "endstops", 1, t!("End-stops"), t!("Whether each end-stop responds, reads open at rest (else its signal is inverted) and where it is: at the lowest or the highest position of its axis."), body, on_done)
+    section(ctx, "endstops", t!("End-stops"), t!("Whether each end-stop responds, reads open at rest (else its signal is inverted) and where it is: at the lowest or the highest position of its axis."), body, on_done)
 }
 
 #[component]
@@ -1031,9 +1049,16 @@ fn DirectionSection(ctx: Ctx) -> impl IntoView {
         })}
         {note_view(note)}
     };
-    section(ctx, "direction", 2, t!("Directions"), t!("Each motor must move its axis the positive way. Done before any homing: a motor turning the wrong way would drive the head into the frame."), body, || {})
+    section(ctx, "direction", t!("Directions"), t!("Each motor must move its axis the positive way. Done before any homing: a motor turning the wrong way would drive the head into the frame."), body, || {})
 }
 
+/// The extrusion, once homed (the firmware moves nothing, not even the extruder, before; `G28` parks
+/// the head at the homing corner, raised after the Z homing: the purge falls there), leveled and the
+/// PID tuned: the hot-end heated, the filament purged until it comes out of the nozzle (its
+/// direction), the strand looked at (bubbles, an uneven thickness), the oozing stopped by the
+/// retraction (its length and speed, saved) and the steps per mm. Every extrusion runs at the speed
+/// set, ends with a retraction, as a print does, and gives back the one before first: the filament
+/// gone in is known, the retractions included
 #[component]
 fn ExtrusionSection(ctx: Ctx) -> impl IntoView {
     let studio = ctx.studio;
@@ -1059,37 +1084,296 @@ fn ExtrusionSection(ctx: Ctx) -> impl IntoView {
             send_all(studio, &powered(studio, selected(vec![format!("M104 S{}", gcode_number(t))])), SHORT_MS).await.map(|_| t!("Heating: wait for the temperature below."))
         })
     };
+    let pos: Position = RwSignal::new([None; 4]);
+    let homed = move || ctx.homed.get();
+    let z_after_homing = scalar(studio, "Z_AFTER_HOMING_MM").filter(|z| *z > 0.0).unwrap_or(10.0);
+    // The extrusion speed (mm/s of filament), for every extrusion here: the flow any hot-end melts
+    // at first, never above the top speed of E on the board (`M203 E`, read with `M503`)
+    let usual = Extrusion::default();
+    let filament = scalar(studio, "DEFAULT_FILAMENT_DIAMETER_MM").filter(|d| *d > 0.0).unwrap_or(usual.filament);
+    // With the volumetric extrusion (`with-volumetric-extrusion`) the lengths are by default of strand
+    // out of the nozzle (its diameter from the settings of the calibration tests), as a print gives
+    // it; unticked, of filament going into the extruder. The steps per mm test always in filament
+    let volumetric_build = has(studio, "with-volumetric-extrusion");
+    let nozzle = storage::load_print_tests(&machine_key(studio)).common.unwrap_or_default().nozzle;
+    let nozzle = if nozzle.is_finite() && nozzle > 0.0 { nozzle } else { 0.4 };
+    let out_of_nozzle = RwSignal::new(volumetric_build);
+    let units_of = move |on: bool| match volumetric_build && on {
+        true => verify::ExtrudeUnits::Nozzle(nozzle),
+        false => verify::ExtrudeUnits::Filament,
+    };
+    let units_note = move || {
+        let units = units_of(out_of_nozzle.get());
+        let (volume, fed) = (units.volume_of(10.0, filament), units.filament_of(10.0, filament));
+        match units {
+            verify::ExtrudeUnits::Nozzle(_) => t!("10 mm come out of the nozzle: {volume} mm\u{b3}, {fed} mm of filament go in. The steps per mm test extrudes filament: it measures what goes in.", volume = fmt(volume), fed = fmt(fed)),
+            verify::ExtrudeUnits::Filament => t!("10 mm of filament go into the extruder: {volume} mm\u{b3}.", volume = fmt(volume)),
+        }
+    };
+    // Every extrusion of the section with the pressure advance of the board (`M900 K`: the
+    // retractions and the recovers are not advanced) or, unticked, without it (`K0` for their
+    // moves, the board's back after them): ticked by default in the builds with it
+    let pa_build = has(studio, "with-pressure-advance");
+    let with_pa = RwSignal::new(pa_build);
+    let pa_k = RwSignal::new(None::<f64>);
+    let e_max = RwSignal::new(None::<f64>);
+    let speed_max = move || e_max.get().unwrap_or(verify::MAX_EXTRUDE_SPEED);
+    let slow = move || verify::speed_of_flow(verify::EXTRUDE_FLOW, filament, speed_max());
+    let speed = RwSignal::new(verify::speed_of_flow(verify::EXTRUDE_FLOW, filament, verify::MAX_EXTRUDE_SPEED));
+    let flow = move || verify::extrude_flow(speed.get(), filament);
+    // The retraction tried: the configuration's, the board's once read (`M503`: `M207`, `M208`)
+    let firmware_retraction = has(studio, "with-firmware-retraction");
+    let eeprom = has(studio, "with-eeprom");
+    let retract_length = RwSignal::new(scalar(studio, "DEFAULT_RETRACT_LENGTH_MM").unwrap_or(usual.retract_length));
+    let retract_speed = RwSignal::new(scalar(studio, "DEFAULT_RETRACT_SPEED_PS").unwrap_or(usual.retract_speed));
+    let recover_speed = RwSignal::new(scalar(studio, "DEFAULT_RECOVER_SPEED_PS").unwrap_or(usual.recover_speed));
+    let tried = move || {
+        Retraction { length: retract_length.get_untracked(), speed: retract_speed.get_untracked(), recover_speed: recover_speed.get_untracked() }.clamped()
+    };
+    let shown = move || Retraction { length: retract_length.get(), speed: retract_speed.get(), recover_speed: recover_speed.get() }.clamped();
+    // The filament each extruder has retracted (mm): the last extrusion here pulled it back, the
+    // next one gives it back first
+    let retracted = RwSignal::new(vec![0.0f64; extruders.max(1)]);
+    let retracted_now = move || retracted.with(|r| r.get(extruder.get()).copied().unwrap_or(0.0));
     let direction = RwSignal::new(None::<bool>);
+    // What the strand looks like: 0 smooth and even, 1 bubbles, 2 thick and thin parts
+    let strand = RwSignal::new(None::<u8>);
+    let dripping = RwSignal::new(None::<bool>);
+    let retract_note = RwSignal::new(None);
     let steps_now = RwSignal::new(None::<f64>);
-    let remaining = RwSignal::new(20.0f64);
+    // The steps per mm test: the filament that went in (the retractions included), and what is
+    // left from the mark to the entrance of the extruder
+    let fed = RwSignal::new(None::<f64>);
+    let left = RwSignal::new(None::<f64>);
     let new_steps = move || {
         let current = steps_now.get()?;
-        e_steps(current, 100.0, 120.0 - remaining.get())
+        e_steps(current, fed.get()?, STEPS_MARK_MM - left.get()?)
     };
-    let read_steps = move || {
+    // What the board runs (`M503`): the steps and the top speed of E (the extrusion speed kept
+    // below it) and, with `retraction`, its retraction in the inputs
+    let take_report = move |report: &studio_core::console::Report, retraction: bool| {
+        steps_now.set(report.get("M92").and_then(|w| w.get(&'E').copied()));
+        pa_k.set(report.get("M900").and_then(|w| w.get(&'K').copied()).filter(|k| k.is_finite() && *k >= 0.0));
+        let max = report.get("M203").and_then(|w| w.get(&'E').copied()).filter(|v| v.is_finite() && *v > 0.0);
+        e_max.set(max);
+        if let Some(max) = max {
+            speed.update(|s| *s = verify::extrude_speed(*s, max));
+        }
+        if retraction && firmware_retraction {
+            let now = tried();
+            let board = Extrusion { retract_length: now.length, retract_speed: now.speed, recover_speed: now.recover_speed, ..usual }.with_report(report);
+            retract_length.set(board.retract_length);
+            retract_speed.set(board.retract_speed);
+            recover_speed.set(board.recover_speed);
+            dripping.set(None);
+        }
+    };
+    let read_board = move || {
         spawn_local(async move {
             if let Ok(lines) = send(studio, "M503", SHORT_MS).await {
-                let report = studio_core::console::parse_report(&lines);
-                steps_now.set(report.get("M92").and_then(|w| w.get(&'E').copied()));
+                take_report(&studio_core::console::parse_report(&lines), true);
             }
         });
     };
-    let extrude = move |mm: f64, feed: f64| {
+    // Homed (`G28`): the head parked at the homing corner, raised after the Z homing; then what
+    // the board runs (not its retraction: the inputs keep what was typed)
+    let home = move |_| {
+        act(ctx, t!("Homing"), note, move || async move {
+            send_all(studio, &powered(studio, vec!["G28".into(), "M400".into()]), LONG_MS).await?;
+            ctx.homed.set(true);
+            ctx.middle.set(false);
+            pos.set(position(studio).await?);
+            if let Ok(lines) = send(studio, "M503", SHORT_MS).await {
+                take_report(&studio_core::console::parse_report(&lines), false);
+            }
+            Ok(t!("Homed: the nozzle is parked at the homing corner, raised above the bed."))
+        })
+    };
+    // Homed already (here, in another section, before another extrusion): back to where the homing
+    // parks the head, at the default travel speed, without homing again
+    let travel = scalar(studio, "DEFAULT_TRAVEL_SPEED_PS").filter(|v| *v > 0.0).unwrap_or(verify::PARK_TRAVEL_FALLBACK);
+    let to_park = move |_| {
+        act(ctx, t!("Going to the homing corner"), note, move || async move {
+            let layout = layout(studio).ok_or_else(|| t!("No geometry"))?;
+            let z_now = position(studio).await?[2];
+            send_all(studio, &powered(studio, verify::to_homing_park(&layout, z_after_homing, z_now, travel)), LONG_MS).await?;
+            pos.set(position(studio).await?);
+            Ok(t!("The nozzle is at the homing corner, at Z {z}: the purged filament falls there.", z = fmt(z_after_homing)))
+        })
+    };
+    // Feeds `mm` at the extrusion speed as a print does: the last retraction given back, the
+    // extrusion, the retraction tried. `into`: where the filament gone in is kept
+    let extrude = move |mm: f64, into: Option<RwSignal<Option<f64>>>| {
+        let n = extruder.get_untracked();
+        let recover = retracted.with_untracked(|r| r.get(n).copied().unwrap_or(0.0));
+        let retraction = tried();
+        let feed = (speed.get_untracked() * 60.0).round().max(1.0);
+        // The steps per mm test (`into`) measures the filament that goes in: always in filament
+        let units = match into {
+            Some(_) => verify::ExtrudeUnits::Filament,
+            None => units_of(out_of_nozzle.get_untracked()),
+        };
+        let without_pa = pa_build && !with_pa.get_untracked();
         act(ctx, t!("Extruding {mm} mm", mm = mm), note, move || async move {
-            // Millimetres of filament whatever the mode: a volumetric extrusion enabled (printhor
-            // boots with it) is turned off for the move and back on after it, also when it fails
-            let volumetric = send(studio, verify::VOLUMETRIC_QUERY, SHORT_MS).await.is_ok_and(|reply| verify::volumetric_enabled(&reply));
-            let fed = send_all(studio, &powered(studio, selected(verify::extrude(mm, feed, volumetric))), LONG_MS).await;
-            let restored = match volumetric {
-                true => send_all(studio, &[verify::VOLUMETRIC_ON.to_string()], SHORT_MS).await.map(|_| ()),
-                false => Ok(()),
+            // The volumetric extrusion as the units need it for the moves (printhor boots with it
+            // on): back as the board had it after them, also when they fail
+            let (volumetric, diameter) =
+                send(studio, verify::VOLUMETRIC_QUERY, SHORT_MS).await.map(|reply| verify::board_volumetric(&reply)).unwrap_or((false, None));
+            if matches!(units, verify::ExtrudeUnits::Nozzle(_)) && diameter.is_none() {
+                return Err(t!("The board reports no volumetric extrusion (M200): untick the lengths out of the nozzle to extrude filament."));
+            }
+            // Without pressure advance: K0 for the moves, the board's back after them, also when
+            // they fail (nothing to do when the board has K0)
+            let pressure = match without_pa {
+                true => {
+                    let reply = send(studio, verify::PRESSURE_ADVANCE_QUERY, SHORT_MS).await?;
+                    let k = verify::board_pressure_advance(&reply)
+                        .ok_or_else(|| t!("The board does not report its pressure advance (M900): tick the pressure advance to extrude with the board's."))?;
+                    pa_k.try_set(Some(k));
+                    verify::without_pressure_advance(k)
+                }
+                false => None,
             };
-            fed.and(restored).map(|_| String::new())
+            let mut commands = verify::extrude_in(units, mm, feed, recover, &retraction, volumetric, diameter.unwrap_or(filament));
+            if let Some([off, _]) = &pressure {
+                commands.insert(0, off.clone());
+            }
+            let moved = send_all(studio, &powered(studio, selected(commands)), LONG_MS).await;
+            let restored = match verify::extrude_restore(units, volumetric) {
+                Some(command) => send_all(studio, &[command.to_string()], SHORT_MS).await.map(|_| ()),
+                None => Ok(()),
+            };
+            let pressure_back = match &pressure {
+                Some([_, back]) => send_all(studio, std::slice::from_ref(back), SHORT_MS).await.map(|_| ()),
+                None => Ok(()),
+            };
+            // Cancelled or failed midway, what is retracted is not known: the next one gives
+            // nothing back
+            let pulled = if moved.is_ok() { retraction.length } else { 0.0 };
+            retracted.try_update(|r| {
+                if let Some(x) = r.get_mut(n) {
+                    *x = pulled;
+                }
+            });
+            moved.and(restored).and(pressure_back)?;
+            if let Some(into) = into {
+                into.try_set(Some(retraction.fed(mm, recover)));
+            }
+            Ok(String::new())
+        })
+    };
+    // Homed and hot first: the firmware moves nothing before the homing, nor extrudes cold
+    let extrude_button = move |mm: f64, label: String, primary: bool, into: Option<RwSignal<Option<f64>>>| {
+        view! {
+            <button class="btn" class:btn-primary=primary prop:disabled=move || !ctx.idle() || !homed() || !warm() title=move || ctx.home_blocked().or_else(|| (!warm()).then(cold)) on:click=move |_| extrude(mm, into)>{label}</button>
+        }
+    };
+    let set_speed = move |v: f64| {
+        speed.set(verify::extrude_speed(v, speed_max()));
+        strand.set(None);
+    };
+    // A speed typed: within the minimum and the top speed (said when capped); not a number, the
+    // input shows the speed again
+    let type_speed = move |ev: leptos::ev::Event| match event_target_value(&ev).trim().parse::<f64>() {
+        Ok(v) => {
+            let kept = verify::extrude_speed(v, speed_max());
+            if kept < v {
+                note.set(Some((false, t!("Capped at {max} mm/s: the top speed of E on the board (M203 E), or of these tests.", max = fmt(kept)))));
+            }
+            set_speed(kept);
+        }
+        Err(_) => speed.update(|_| {}),
+    };
+    let speed_input = view! {
+        <div class="row-actions">
+            <label class="small" for="verify-extrude-speed">{t!("Extrusion speed")}</label>
+            <input
+                class="verify-number"
+                type="number"
+                id="verify-extrude-speed"
+                name="verify-extrude-speed"
+                min=gcode_number(verify::MIN_EXTRUDE_SPEED)
+                max=move || gcode_number(speed_max())
+                step="0.1"
+                prop:value=move || gcode_number(speed.get())
+                on:change=type_speed
+            />
+            <span class="small">"mm/s"</span>
+            <span class="small muted">{move || t!("{flow} mm\u{b3}/s of {filament} mm filament", flow = fmt(flow()), filament = fmt(filament))}</span>
+            {move || e_max.get().map(|max| view! {
+                <span class="small muted" title=t!("The top speed of E on the board (M203 E): the extrusion never goes above it")>{format!("\u{2264} {}", fmt(max))}</span>
+            })}
+        </div>
+        <p class="small muted">{t!("Every extrusion of this section runs at this speed (the filament going into the extruder). The default, {flow} mm\u{b3}/s, is what any hot-end melts; faster, it shows where yours stops keeping up (the strand turns thin or uneven).", flow = fmt(verify::EXTRUDE_FLOW))}</p>
+    };
+    // The retraction typed, kept: with the firmware retraction on the board (`M207`, `M500` with
+    // an EEPROM) and in the configuration; without it, in the settings of the calibration tests
+    // (their retractions as E moves) and in the slicer, by hand
+    let save_retraction = move |_| {
+        let r = tried();
+        if !firmware_retraction {
+            if !studio_core::print_tests::retraction_in_range(r.length, r.speed) {
+                retract_note.set(Some((false, t!("The test settings take a retraction of 0-10 mm at 5-150 mm/s."))));
+                return;
+            }
+            let machine = ctx.machine.get_value();
+            let mut tests = storage::load_print_tests(&machine);
+            let mut common = tests.common.clone().unwrap_or_default();
+            common.retract = r.length;
+            common.retract_speed = r.speed;
+            tests.common = Some(common);
+            storage::store_print_tests(&machine, &tests);
+            retract_note.set(Some((true, t!("Retraction {length} mm at {speed} mm/s saved in the test settings (Calibration tests). Set it as the retraction of your slicer too.", length = fmt(r.length), speed = fmt(r.speed)))));
+            return;
+        }
+        act(ctx, t!("Saving the retraction"), retract_note, move || async move {
+            let mut commands = vec![
+                format!("M207 S{} F{}", gcode_number(r.length), gcode_number(r.speed * 60.0)),
+                format!("M208 F{}", gcode_number(r.recover_speed * 60.0)),
+            ];
+            if eeprom {
+                commands.push("M500".into());
+            }
+            send_all(studio, &commands, SHORT_MS).await?;
+            set_number(ctx, "DEFAULT_RETRACT_LENGTH_MM", r.length);
+            set_number(ctx, "DEFAULT_RETRACT_SPEED_PS", r.speed);
+            set_number(ctx, "DEFAULT_RECOVER_SPEED_PS", r.recover_speed);
+            Ok(match eeprom {
+                true => t!("Retraction {length} mm at {speed} mm/s, recovered at {recover} mm/s: applied, saved on the board (M207, M208, M500) and set in the configuration.", length = fmt(r.length), speed = fmt(r.speed), recover = fmt(r.recover_speed)),
+                false => t!("Retraction {length} mm at {speed} mm/s, recovered at {recover} mm/s: applied (M207, M208) and set in the configuration. This board has no EEPROM: build and flash to keep it.", length = fmt(r.length), speed = fmt(r.speed), recover = fmt(r.recover_speed)),
+            })
         })
     };
     let micro = move || axis_value(studio, "DEFAULT_MICRO_STEPS_PER_AXIS", "e");
+    // The retraction inputs: a change asks for a new check of the oozing
+    let retraction_input = move |id: &'static str, label: String, unit: &'static str, value: RwSignal<f64>, max: f64, step: &'static str| {
+        view! {
+            <label class="small" for=id>{label}</label>
+            <input class="verify-number" type="number" id=id name=id min="0" max=max.to_string() step=step prop:value=move || gcode_number(value.get()) on:change=move |ev| {
+                if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                    value.set(v);
+                    dripping.set(None);
+                    retract_note.set(None);
+                }
+            } />
+            <span class="small">{unit}</span>
+        }
+    };
+    let strand_choice = move |id: &'static str, value: u8, label: String| {
+        view! {
+            <button class="btn btn-small" id=id class:selected=move || strand.get() == Some(value) on:click=move |_| strand.set(Some(value))>{label}</button>
+        }
+    };
     let body = view! {
-        {step("1", t!("Heat the hot-end to the temperature of your filament (PLA about 200 \u{b0}C). The firmware does not extrude cold."), view! {
+        {step("1", t!("Home every axis first: the firmware moves nothing, not even the extruder, until the position is known. After the Z homing the nozzle rises {z} mm and parks at the start of the X/Y travel (the homing corner): the purged filament falls there, away from the middle of the bed. Remove what piles up under the nozzle with tweezers (it is hot). Homed already (in another section, or before another extrusion): send the nozzle back there at the travel speed, without homing again.", z = fmt(z_after_homing)), view! {
+            <div class="row-actions">
+                <button class="btn btn-primary" id="verify-extrude-home" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=home>{t!("Home (G28)")}</button>
+                <button class="btn" id="verify-extrude-park" prop:disabled=move || !ctx.idle() || !homed() title=move || ctx.home_blocked() on:click=to_park>{t!("To the homing corner ({v} mm/s)", v = fmt(travel))}</button>
+                <span class="small mono">{move || position_text(pos)}</span>
+                {move || homed().then(|| view! { <span class="ok small">{t!("Homed \u{2713}")}</span> })}
+            </div>
+        })}
+        {step("2", t!("Heat the hot-end to the temperature of your filament (PLA about 200 \u{b0}C). The firmware does not extrude cold."), view! {
             {(extruders > 1).then(|| view! {
                 <div class="row-actions">
                     <label for="verify-extruder">{t!("Extruder")}</label>
@@ -1118,30 +1402,181 @@ fn ExtrusionSection(ctx: Ctx) -> impl IntoView {
                 {move || warm().then(|| view! { <span class="ok">" \u{2713}"</span> })}
             </p>
         })}
-        {step("2", t!("Direction: extrude 10 mm. The filament must go into the hot-end."), view! {
+        {step("3", t!("Purge and direction: with the filament loaded down to the hot-end, extrude until it comes out of the nozzle (again and again if needed: a Bowden tube or an empty hot-end takes a few). Each extrusion ends with a retraction, as a print does."), view! {
+            {volumetric_build.then(|| view! {
+                <label class="switch-label small">
+                    <input type="checkbox" id="verify-extrude-volumetric" prop:checked=move || out_of_nozzle.get() on:change=move |ev| out_of_nozzle.set(event_target_checked(&ev)) />
+                    {t!("Volumetric: the lengths are of strand out of the nozzle (\u{2300} {d} mm, from the settings of the calibration tests); unticked, of filament into the extruder", d = fmt(nozzle))}
+                </label>
+                <p class="small muted" id="verify-extrude-units">{units_note}</p>
+            })}
+            <label class="switch-label small" title=move || (!pa_build).then(|| t!("This build has no pressure advance (with-pressure-advance): the extrusions run without it. Enable the feature, build and flash to try them with it."))>
+                <input type="checkbox" id="verify-extrude-pressure-advance" prop:disabled=!pa_build prop:checked=move || with_pa.get() on:change=move |ev| {
+                    with_pa.set(event_target_checked(&ev));
+                    strand.set(None);
+                    dripping.set(None);
+                } />
+                {t!("Pressure advance: every extrusion of this section with the factor of the board (M900 K; never its retraction nor what it gives back); unticked, without it (K0 for their moves, the board's back after them)")}
+            </label>
+            {move || (pa_build && with_pa.get()).then(|| match pa_k.get() {
+                Some(k) if k > 0.0 => view! { <p class="small muted" id="verify-extrude-pa">{t!("K {k} on the board: the extruder leads by K times its speed while it extrudes (the retraction and what it gives back run as without it). Compare the strand and the oozing with it ticked and unticked.", k = fmt(k))}</p> }.into_any(),
+                Some(_) => view! { <p class="small warn-text" id="verify-extrude-pa">{t!("The board has K0: the extrusions run without pressure advance either way. Set it (Calibration tests, the pressure advance test) to compare.")}</p> }.into_any(),
+                None => view! { <p class="small muted" id="verify-extrude-pa">{t!("With the factor of the board, read when homing.")}</p> }.into_any(),
+            })}
+            {speed_input}
+            <p class="small"><strong>{t!("The filament must come out of the nozzle.")}</strong></p>
             <div class="row-actions">
-                <button class="btn" prop:disabled=move || !ctx.idle() || !warm() title=move || ctx.blocked().or_else(|| (!warm()).then(cold)) on:click=move |_| extrude(10.0, 120.0)>{t!("Extrude 10 mm")}</button>
-                <button class="btn btn-small" class:selected=move || direction.get() == Some(true) on:click=move |_| direction.set(Some(true))>{t!("It went in")}</button>
-                <button class="btn btn-small" class:selected=move || direction.get() == Some(false) on:click=move |_| direction.set(Some(false))>{t!("It came out")}</button>
-                {move || (direction.get() == Some(false)).then(|| {
-                    let now = flag(studio, "INVERT_E_DIR");
-                    view! { <button class="btn btn-small btn-primary" on:click=move |_| set_flag(ctx, "INVERT_E_DIR", !now)>{t!("Invert the extruder in the configuration")}</button> }
-                })}
+                {extrude_button(10.0, t!("Extrude 10 mm"), false, None)}
+                {extrude_button(50.0, t!("Extrude 50 mm"), false, None)}
             </div>
-        })}
-        {step("3", t!("Steps per mm: mark the filament 120 mm above where it enters the extruder, extrude 100 mm (slowly, about a minute) and measure what is left from the mark to the entrance."), view! {
             <div class="row-actions">
-                <button class="btn" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=move |_| read_steps()>{t!("Read the current steps (M503)")}</button>
+                <span class="small">{t!("The filament:")}</span>
+                <button class="btn btn-small" id="verify-filament-out" class:selected=move || direction.get() == Some(true) on:click=move |_| direction.set(Some(true))>{t!("comes out of the nozzle")}</button>
+                <button class="btn btn-small" id="verify-filament-back" class:selected=move || direction.get() == Some(false) on:click=move |_| direction.set(Some(false))>{t!("goes back up, out of the extruder")}</button>
+            </div>
+            {move || match direction.get() {
+                Some(true) => Some(view! { <p class="small ok">{t!("The extruder turns the right way \u{2713}")}</p> }.into_any()),
+                Some(false) => {
+                    let now = flag(studio, "INVERT_E_DIR");
+                    Some(view! {
+                        <p class="small warn-text">{t!("The extruder turns the other way: invert it in the configuration, build and flash, and purge again.")}</p>
+                        <div class="row-actions">
+                            <button class="btn btn-small btn-primary" on:click=move |_| set_flag(ctx, "INVERT_E_DIR", !now)>{t!("Invert the extruder in the configuration")}</button>
+                        </div>
+                    }.into_any())
+                }
+                None => None,
+            }}
+        })}
+        {step("4", t!("The extruded filament: extrude 50 mm watching and listening as it comes out, then let it cool and measure it with a caliper at five points. Right, it comes out silent, smooth and glossy (some materials are matte), straight down and equally thick all along: a little thicker than the nozzle (about 0.45 mm from a 0.4 mm nozzle)."), view! {
+            <div class="row-actions">
+                {extrude_button(50.0, t!("Extrude 50 mm"), false, None)}
+                <span class="small muted">{move || t!("at {speed} mm/s ({flow} mm\u{b3}/s)", speed = fmt(speed.get()), flow = fmt(flow()))}</span>
+            </div>
+            <div class="row-actions">
+                <span class="small">{t!("The strand:")}</span>
+                {strand_choice("verify-strand-even", 0, t!("smooth and even"))}
+                {strand_choice("verify-strand-bubbles", 1, t!("bubbles, pops or steam"))}
+                {strand_choice("verify-strand-uneven", 2, t!("thick and thin parts"))}
+            </div>
+            {move || match strand.get() {
+                Some(0) => Some(view! { <p class="small ok">{t!("The extrusion is even \u{2713}")}</p> }.into_any()),
+                Some(1) => Some(view! {
+                    <p class="small warn-text">{t!("Bubbles, crackles or hissing, and steam at the nozzle: something boils in the hot-end. In this order, extruding 50 mm again after each change (at the same speed and temperature, to compare):")}</p>
+                    <ol class="verify-rules small">
+                        <li>{t!("Water in the filament, the usual cause (PETG, nylon, TPU and an open spool of PLA take it from the air in days). Dry the spool in a filament dryer, or in an oven whose temperature you trust: PLA 45-50 \u{b0}C, TPU 50 \u{b0}C, PETG 65 \u{b0}C, ABS and ASA 80 \u{b0}C, 4 to 6 hours; nylon 70-80 \u{b0}C, 8 to 12 hours. Then keep it in a closed box with desiccant, or print from the dryer.")}</li>
+                        <li>{t!("Too hot: lower the hot-end 5-10 \u{b0}C (Heat) and extrude again. Above its range the plastic decomposes and gives off gas; the temperature test (Calibration tests) finds the best one.")}</li>
+                        <li>{t!("Only in the first centimetres after the hot-end waited hot: plastic cooked in the nozzle. Purge 50 mm more: the bubbles must go away. Keep it hot for less time without extruding.")}</li>
+                        <li>{t!("Still there with dry filament at a normal temperature: the spool itself (a humid or poor batch). Try another one.")}</li>
+                    </ol>
+                }.into_any()),
+                Some(2) => Some(view! {
+                    <p class="small warn-text">{t!("The thickness varies (thin and thick parts, pulses, a strand that curls to one side): in this order, extruding 50 mm again after each check:")}</p>
+                    <ol class="verify-rules small">
+                        <li>
+                            {move || t!("Too fast for the hot-end: at {flow} mm\u{b3}/s it may not melt the filament as fast as it is pushed. Halve the speed and extrude again: if it comes out even, that was its melting limit. Print below that flow, or 5-10 \u{b0}C hotter; the maximum flow test (Calibration tests) measures it.", flow = fmt(flow()))}
+                            " "
+                            <button class="btn btn-small" id="verify-extrude-halve" prop:disabled=move || speed.get() <= verify::MIN_EXTRUDE_SPEED title=move || (speed.get() <= verify::MIN_EXTRUDE_SPEED).then(|| t!("Already the slowest extrusion speed.")) on:click=move |_| {
+                                set_speed(speed.get_untracked() / 2.0);
+                                note.set(Some((true, t!("Extrusion speed {speed} mm/s ({flow} mm\u{b3}/s): extrude 50 mm again.", speed = fmt(speed.get_untracked()), flow = fmt(verify::extrude_flow(speed.get_untracked(), filament))))));
+                            }>{t!("Halve the speed")}</button>
+                        </li>
+                        <li>{t!("The extruder slips: it clicks or knocks, leaves filament dust, or the bites of its gear on the filament are irregular or flattened. Clean the teeth of the gear (a brush), set the tension of the idler (clear bites, the filament not flattened) and check the current of the E driver (Parameters).")}</li>
+                        <li>{t!("A partial clog: the strand curls to one side, or comes out thin or in pulses while the extruder pushes hard. Do a cold pull: at printing temperature push some filament by hand, let it cool to about 90 \u{b0}C (PLA; 130 \u{b0}C PETG and ABS) and pull it out firmly. Repeat until its tip comes out clean, with the shape of the inside of the nozzle.")}</li>
+                        <li>{t!("Heat creep: the fan of the hot-end heat sink must blow whenever the hot-end is hot. Without it the filament softens above the melt zone and jams in pulses.")}</li>
+                        <li>{t!("A Bowden tube that does not reach the nozzle: the gap fills with molten plastic that drags. With the hot-end hot, push the tube fully down and lock its coupling.")}</li>
+                        <li>{t!("The filament itself: measure it every 10 cm over a metre. A good one stays within \u{b1}0.03 mm of {filament} mm; more spread prints the same variations: change the spool.", filament = fmt(filament))}</li>
+                        <li>{t!("A variation that repeats at a fixed length of filament (one turn of the extruder gear): an eccentric gear, a loose grub screw on the motor shaft, or a worn gear.")}</li>
+                    </ol>
+                }.into_any()),
+                _ => None,
+            }}
+        })}
+        {step("5", t!("Oozing: clean the filament hanging from the nozzle (with tweezers: it is hot) and watch it for half a minute. After the retraction it must stop dripping. If it still drips, lengthen the retraction; if the extruder clicks, skips steps or sounds forced when it retracts, slow it down. Then extrude again, clean the nozzle and watch."), view! {
+            {firmware_retraction.then(|| view! {
+                <div class="row-actions">
+                    <button class="btn" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=move |_| read_board()>{t!("Read the retraction of the board (M503)")}</button>
+                </div>
+            })}
+            <div class="row-actions">
+                {retraction_input("verify-retract-length", t!("Retraction length"), "mm", retract_length, verify::MAX_RETRACT_LENGTH, "0.1")}
+                {retraction_input("verify-retract-speed", t!("Retraction speed"), "mm/s", retract_speed, verify::MAX_RETRACT_SPEED, "1")}
+                {firmware_retraction.then(|| retraction_input("verify-recover-speed", t!("Recover speed"), "mm/s", recover_speed, verify::MAX_RETRACT_SPEED, "1"))}
+            </div>
+            // Faster than E may go: the board retracts at its top speed
+            {move || e_max.get().filter(|max| firmware_retraction && shown().speed > *max).map(|max| view! {
+                <p class="small warn-text">{t!("The top speed of E on the board is {max} mm/s (M203 E): it retracts at that. Raise it (M203 E{speed}), or run the speed test again and keep its limits: E follows the retraction.", max = fmt(max), speed = fmt(shown().speed))}</p>
+            })}
+            {move || e_max.get().filter(|max| firmware_retraction && shown().recover_speed > *max).map(|max| view! {
+                <p class="small warn-text">{t!("The top speed of E on the board is {max} mm/s (M203 E): it recovers at that. Raise it (M203 E{speed}), or run the speed test again and keep its limits: E follows the recover.", max = fmt(max), speed = fmt(shown().recover_speed))}</p>
+            })}
+            <div class="row-actions">
+                {extrude_button(5.0, t!("Extrude 5 mm and retract"), false, None)}
+            </div>
+            <div class="row-actions">
+                <span class="small">{t!("After cleaning it, the nozzle:")}</span>
+                <button class="btn btn-small" id="verify-ooze-stopped" class:selected=move || dripping.get() == Some(false) on:click=move |_| dripping.set(Some(false))>{t!("stopped dripping")}</button>
+                <button class="btn btn-small" id="verify-ooze-drips" class:selected=move || dripping.get() == Some(true) on:click=move |_| dripping.set(Some(true))>{t!("still drips")}</button>
+            </div>
+            {move || match dripping.get() {
+                Some(true) => Some(view! {
+                    <p class="small warn-text">{t!("Lengthen the retraction by about 0.5 mm (direct drive) or 1 mm (Bowden) and try again. A direct drive rarely needs more than 2 mm, a Bowden 6 mm: beyond that, lower the temperature or dry the filament.")}</p>
+                }.into_any()),
+                Some(false) => {
+                    let r = shown();
+                    Some(view! {
+                        <p class="small ok">{t!("The retraction holds the filament: {length} mm at {speed} mm/s \u{2713}", length = fmt(r.length), speed = fmt(r.speed))}</p>
+                    }.into_any())
+                }
+                None => None,
+            }}
+            <div class="row-actions">
+                {match firmware_retraction {
+                    true => view! {
+                        <button class="btn btn-primary" id="verify-retract-save" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=save_retraction>
+                            {if eeprom { t!("Save the retraction (M207, M208, M500)") } else { t!("Save the retraction (M207, M208)") }}
+                        </button>
+                    }.into_any(),
+                    false => view! {
+                        <button class="btn btn-primary" id="verify-retract-save" on:click=save_retraction>{t!("Save the retraction in the test settings")}</button>
+                    }.into_any(),
+                }}
+            </div>
+            <p class="small muted">{match firmware_retraction {
+                true => t!("Saves the length and the speeds typed above, whenever you want: on the board (M207, M208, kept with M500) and in the configuration, for the next build. The slicer then retracts with G10/G11 (its \"use firmware retraction\")."),
+                false => t!("This build has no firmware retraction: the retraction is the slicer's. Saves the length and the speed typed above in the settings of the Calibration tests (their retractions); set them in the slicer too."),
+            }}</p>
+            {note_view(retract_note)}
+        })}
+        {step("6", t!("Steps per mm: mark the filament 120 mm above where it enters the extruder, extrude 100 mm (slowly, about a minute) and measure what is left from the mark to the entrance. The retractions count: the extruder first gives back what the last one pulled back, and retracts again at the end."), view! {
+            <div class="row-actions">
+                <button class="btn" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=move |_| read_board()>{t!("Read the current steps (M503)")}</button>
                 <span class="small">{move || steps_now.get().map(|s| t!("Now: {steps} steps/mm", steps = fmt(s))).unwrap_or_default()}</span>
             </div>
+            // Too fast, the extruder slips and the steps come out too high
+            {move || (flow() > verify::STEPS_TEST_MAX_FLOW).then(|| view! {
+                <p class="small warn-text">{t!("At {flow} mm\u{b3}/s the hot-end may not melt all the filament: the extruder slips and the new steps come out too high. Extrude slower for this test.", flow = fmt(flow()))}</p>
+                <div class="row-actions">
+                    <button class="btn btn-small" id="verify-extrude-slow" on:click=move |_| set_speed(slow())>{move || t!("Extrusion speed {speed} mm/s", speed = fmt(slow()))}</button>
+                </div>
+            })}
+            <p class="small">{move || {
+                let before = retracted_now();
+                let after = shown().length;
+                let goes_in = before + 100.0 - after;
+                t!("Now: {before} mm given back first (the last retraction), 100 mm extruded and {after} mm retracted at the end, so {fed} mm go in: with the right steps, {left} mm are left from the mark.", before = fmt(before), after = fmt(after), fed = fmt(goes_in), left = fmt(STEPS_MARK_MM - goes_in))
+            }}</p>
             <div class="row-actions">
-                <button class="btn btn-primary" prop:disabled=move || !ctx.idle() || !warm() title=move || ctx.blocked().or_else(|| (!warm()).then(cold)) on:click=move |_| extrude(100.0, 100.0)>{t!("Extrude 100 mm")}</button>
+                {extrude_button(100.0, t!("Extrude 100 mm"), true, Some(fed))}
                 <label class="small" for="verify-remaining">{t!("Left from the mark:")}</label>
-                <input class="verify-number" type="number" id="verify-remaining" name="verify-remaining" step="0.1" prop:value=move || remaining.get().to_string() on:change=move |ev| remaining.set(event_target_value(&ev).parse().unwrap_or(20.0)) />
+                <input class="verify-number" type="number" id="verify-remaining" name="verify-remaining" step="0.1" placeholder=move || fed.get().map(|f| fmt(STEPS_MARK_MM - f)).unwrap_or_default() prop:value=move || left.get().map(fmt).unwrap_or_default() on:change=move |ev| left.set(event_target_value(&ev).parse().ok()) />
                 <span class="small">"mm"</span>
             </div>
+            {move || fed.get().map(|f| view! {
+                <p class="small">{t!("{fed} mm fed: measure what is left from the mark ({left} mm with the right steps).", fed = fmt(f), left = fmt(STEPS_MARK_MM - f))}</p>
+            })}
             {move || new_steps().map(|s| view! {
-                <p class="small">{t!("Extruded {mm} mm: the new value is {steps} steps/mm.", mm = fmt(120.0 - remaining.get()), steps = fmt(s))}</p>
+                <p class="small">{t!("{fed} mm should have gone in and {measured} mm did: the new value is {steps} steps/mm.", fed = fmt(fed.get().unwrap_or_default()), measured = fmt(STEPS_MARK_MM - left.get().unwrap_or_default()), steps = fmt(s))}</p>
                 <div class="row-actions">
                     <button class="btn btn-primary" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=move |_| act(ctx, t!("Applying"), note, move || async move {
                         send_all(studio, &[format!("M92 E{}", gcode_number(s)), "M500".into()], SHORT_MS).await?;
@@ -1161,7 +1596,30 @@ fn ExtrusionSection(ctx: Ctx) -> impl IntoView {
         polling.set(false);
         ctx.quietly(verify::heaters_off(true, extruders, false, false));
     };
-    section(ctx, "extrusion", 3, t!("Extrusion"), t!("The extruder pushes the filament the right way, and as much as asked."), body, on_done)
+    section(ctx, "extrusion", t!("Extrusion"), t!("The extruder pushes the filament the right way, evenly and as much as asked, and its retraction stops the nozzle from oozing."), body, on_done)
+}
+
+/// The mark of the steps per mm test: this far above the entrance of the extruder (mm)
+const STEPS_MARK_MM: f64 = 120.0;
+
+/// Before the positioning and the leveling, on a machine that extrudes: the nozzle clean. The
+/// extrusion comes later (homed, leveled and the PID tuned); a dirty nozzle is heated, cleaned
+/// and turned off with the Heat and Off of its section, linked here
+fn clean_nozzle_note(studio: Studio, text: String) -> Option<impl IntoView> {
+    has_extrusion(studio).then(|| {
+        let route = Route::section(Step::Verify, "extrusion");
+        let target = route.clone();
+        view! {
+            <p class="note small" role="note">
+                {text}
+                " "
+                <a href=route.href() on:click=move |ev| {
+                    ev.prevent_default();
+                    studio.navigate(target.clone());
+                }>{format!("{}. {}", number("extrusion"), t!("Extrusion"))}</a>
+            </p>
+        }
+    })
 }
 
 /// The position read (`M114`): X, Y, Z (and E)
@@ -1219,10 +1677,172 @@ fn jog_button(ctx: Ctx, note: Note, pos: Position, axis: char, mm: f64, label: S
     }
 }
 
+/// X, Y, Z values as `X.. Y.. Z..` (those known)
+fn xyz_text(values: &[Option<f64>]) -> String {
+    values.iter().take(3).enumerate().filter_map(|(i, v)| v.map(|v| format!("{}{}", XYZ[i], fmt(v)))).collect::<Vec<_>>().join(" ")
+}
+
 /// The position read, as `X.. Y.. Z..`
 fn position_text(pos: Position) -> String {
-    let p = pos.get();
-    (0..3).filter_map(|i| p[i].map(|v| format!("{}{}", XYZ[i], fmt(v)))).collect::<Vec<_>>().join(" ")
+    xyz_text(&pos.get())
+}
+
+/// The probe offset of the configuration (X, Y, Z; `None` for an axis the build lacks)
+fn config_probe_offset(studio: Studio) -> [Option<f64>; 3] {
+    ["x", "y", "z"].map(|axis| axis_value(studio, "DEFAULT_PROBE_OFFSET_FU", axis))
+}
+
+/// Where the full homing leaves Z with the offsets of the configuration and the probe Z offset
+/// `probe_z` (see [verify::homing_z]). `None` without a Z axis, or on a robot (its homing ends at
+/// its home pose)
+fn expected_homing_z(studio: Studio, probe_z: Option<f64>) -> Option<f64> {
+    if !has(studio, "with-z-axis") || has(studio, "with-motion-anthropomorphic-kinematics") {
+        return None;
+    }
+    let after = scalar(studio, "Z_AFTER_HOMING_MM")?;
+    let origin = axis_value(studio, "DEFAULT_WORLD_ORIGIN_WU", "z").unwrap_or(0.0);
+    let home_offset = axis_value(studio, "DEFAULT_HOME_OFFSET_FU", "z").unwrap_or(0.0);
+    Some(verify::homing_z(origin, home_offset, probe_z, after))
+}
+
+/// The probe offset of the board (`M851`, read: [Ctx::probe_offset]) and the one edited to apply
+#[derive(Clone, Copy)]
+struct ProbeOffset {
+    board: RwSignal<Option<[Option<f64>; 3]>>,
+    edited: RwSignal<[Option<f64>; 3]>,
+}
+
+impl ProbeOffset {
+    /// Reads the probe offset of the board (`M851`): the values to edit become its own
+    async fn read(self, studio: Studio) -> Result<[Option<f64>; 3], String> {
+        let offset = board_probe_offset(studio).await?.ok_or_else(|| t!("The board reported no probe offset (M851)."))?;
+        self.board.try_set(Some(offset));
+        self.edited.try_set(offset);
+        Ok(offset)
+    }
+
+    /// Puts `offset` on the board (`M851`, saved with `M500` when it has an EEPROM) and in the
+    /// configuration, then reads it back. A new Z forgets the position: Z0 comes from the homing
+    async fn apply(self, ctx: Ctx, offset: [Option<f64>; 3]) -> Result<String, String> {
+        let studio = ctx.studio;
+        let command = verify::probe_offset_command(&offset).ok_or_else(no_probe_offset)?;
+        let before = self.board.get_untracked().and_then(|b| b[2]);
+        let eeprom = has(studio, "with-eeprom");
+        let mut commands = vec![command.clone()];
+        if eeprom {
+            commands.push("M500".into());
+        }
+        send_all(studio, &commands, SHORT_MS).await?;
+        self.read(studio).await?;
+        let config = config_probe_offset(studio);
+        for m in verify::probe_offset_mismatch(&offset, &config) {
+            set_axis(ctx, "DEFAULT_PROBE_OFFSET_FU", &m.axis.to_ascii_lowercase().to_string(), m.board);
+        }
+        let mut text = match eeprom {
+            true => t!("{command}: applied, saved on the board (M500) and set in the configuration.", command = command),
+            false => t!("{command}: applied and set in the configuration. This board has no EEPROM: build and flash to keep it.", command = command),
+        };
+        let z_changed = match (before, offset[2]) {
+            (Some(b), Some(z)) => (b - z).abs() > verify::PROBE_OFFSET_TOLERANCE,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if z_changed && ctx.homed.get_untracked() {
+            ctx.homed.set(false);
+            text.push(' ');
+            text.push_str(&t!("Z0 comes from the homing: home again."));
+        }
+        Ok(text)
+    }
+}
+
+/// Why the probe offset cannot be applied: no axis given
+fn no_probe_offset() -> String {
+    t!("Give the offset of an axis at least.")
+}
+
+/// The probe offset of the board, read and settled before the homing: where the probe is from the
+/// nozzle tip (`M851`), the values the board uses (an EEPROM may keep older ones than the
+/// configuration) and the edit of them
+fn probe_offset_step(ctx: Ctx, n: &'static str, offset: ProbeOffset, note: Note) -> impl IntoView {
+    let studio = ctx.studio;
+    let mismatch = Memo::new(move |_| match offset.board.get() {
+        Some(board) => verify::probe_offset_mismatch(&board, &config_probe_offset(studio)),
+        None => Vec::new(),
+    });
+    let read = move |_| {
+        act(ctx, t!("Reading the probe offset"), note, move || async move {
+            let board = offset.read(studio).await?;
+            Ok(match verify::probe_offset_mismatch(&board, &config_probe_offset(studio)).is_empty() {
+                true => t!("The board uses the probe offset of the configuration: {offset} \u{2713}", offset = xyz_text(&board)),
+                // The mismatch says it, with its buttons
+                false => String::new(),
+            })
+        })
+    };
+    let apply = move |_| {
+        let values = offset.edited.get_untracked();
+        act(ctx, t!("Applying the probe offset"), note, move || offset.apply(ctx, values));
+    };
+    let put_config = move |_| {
+        let values = config_probe_offset(studio);
+        act(ctx, t!("Applying the probe offset"), note, move || offset.apply(ctx, values));
+    };
+    let keep_board = move |_| {
+        for m in mismatch.get_untracked() {
+            set_axis(ctx, "DEFAULT_PROBE_OFFSET_FU", &m.axis.to_ascii_lowercase().to_string(), m.board);
+        }
+        let board = offset.board.get_untracked().unwrap_or_default();
+        note.set(Some((true, t!("{offset}: the probe offset of the board, set in the configuration.", offset = xyz_text(&board)))));
+    };
+    let apply_blocked = move || ctx.blocked().or_else(|| offset.edited.get().iter().all(Option::is_none).then(no_probe_offset));
+    let mismatch_view = move || {
+        let m = mismatch.get();
+        (!m.is_empty()).then(|| {
+            let list = m.iter().map(|x| format!("{} {} \u{2192} {}", x.axis, fmt(x.board), fmt(x.config))).collect::<Vec<_>>().join("; ");
+            view! {
+                <p class="small warn-text" id="verify-probe-offset-mismatch">{t!("The board does not use the probe offset of the configuration (board \u{2192} configuration, mm): {list}. It was built with another one, or its EEPROM keeps an older one (saved with M500, restored at every boot). The homing takes Z from it: settle it before homing.", list = list)}</p>
+                <div class="row-actions">
+                    <button class="btn btn-small btn-primary" id="verify-probe-offset-config" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=put_config>{t!("Put the configuration's on the board (M851)")}</button>
+                    <button class="btn btn-small" id="verify-probe-offset-board" on:click=keep_board>{t!("Keep the board's in the configuration")}</button>
+                </div>
+            }
+        })
+    };
+    let axes = studio.with_resolved(|r| r.xyz()).unwrap_or([true; 3]);
+    let input = move |i: usize| {
+        let axis = XYZ[i];
+        let id = format!("verify-probe-offset-{}", axis.to_ascii_lowercase());
+        view! {
+            <label class="small" for=id.clone()>{axis.to_string()}</label>
+            <input
+                class="verify-number"
+                type="number"
+                step="any"
+                id=id.clone()
+                name=id
+                aria-label=t!("{axis}: probe offset (mm)", axis = axis)
+                prop:value=move || offset.edited.get()[i].map(fmt).unwrap_or_default()
+                on:change=move |ev| {
+                    let v = event_target_value(&ev).trim().parse::<f64>().ok();
+                    offset.edited.update(|e| e[i] = v);
+                }
+            />
+            <span class="small">"mm"</span>
+        }
+    };
+    step(n, t!("The probe offset (M851): where the probe is from the nozzle tip. The homing takes Z from it, and the board may keep an older one in its EEPROM (saved with M500, restored at every boot): read it and settle it before homing. X and Y: measure them with a ruler, from the nozzle to the probe pin; Z: the paper test (Leveling) adjusts it."), view! {
+        <div class="row-actions">
+            <button class="btn" id="verify-probe-offset-read" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=read>{t!("Read the board's (M851)")}</button>
+            <span class="small" id="verify-probe-offset-board-value">{move || offset.board.get().map(|b| t!("Board: {offset}", offset = xyz_text(&b)))}</span>
+        </div>
+        {mismatch_view}
+        <div class="row-actions">
+            {(0..3).filter(|i| axes[*i]).map(input).collect_view()}
+            <button class="btn btn-small" id="verify-probe-offset-apply" prop:disabled=move || apply_blocked().is_some() title=apply_blocked on:click=apply>{t!("Apply (M851)")}</button>
+        </div>
+        {note_view(note)}
+    })
 }
 
 #[component]
@@ -1231,7 +1851,63 @@ fn PositioningSection(ctx: Ctx) -> impl IntoView {
     let note = RwSignal::new(None);
     let probe = has(studio, "with-probe");
     let pos: Position = RwSignal::new([None; 4]);
-    let home = move |_| home_all(ctx, note, pos, true);
+    let offset = ProbeOffset {
+        board: ctx.probe_offset,
+        edited: RwSignal::new(ctx.probe_offset.get_untracked().unwrap_or_else(|| config_probe_offset(studio))),
+    };
+    // The values to edit follow the board's, also when another test sets it (the paper test)
+    Effect::new(move |_| {
+        if let Some(board) = offset.board.get() {
+            offset.edited.set(board);
+        }
+    });
+    let offset_note = RwSignal::new(None);
+    // The homing of this section left Z where the configuration puts it (with the probe offset of
+    // the board, the configuration's): the origin can be looked for. Losing the position (STOP,
+    // the motors released, a new probe Z offset) asks for a new homing here
+    let checked = RwSignal::new(false);
+    Effect::new(move |_| {
+        if !ctx.homed.get() {
+            checked.set(false);
+        }
+    });
+    let home_n = if probe { "2" } else { "1" };
+    let home = move |_| {
+        act(ctx, t!("Homing"), note, move || async move {
+            // The homing takes Z from the probe offset of the board: the configuration's first
+            let probe_z = match probe {
+                true => {
+                    let board = offset.read(studio).await?;
+                    if !verify::probe_offset_mismatch(&board, &config_probe_offset(studio)).is_empty() {
+                        return Err(t!("Not homed: the board does not use the probe offset of the configuration. Settle it first (step 1)."));
+                    }
+                    board[2]
+                }
+                false => None,
+            };
+            send_all(studio, &unleveled(studio, vec!["G28".into(), "M400".into()]), LONG_MS).await?;
+            ctx.homed.set(true);
+            ctx.middle.set(false);
+            let p = position(studio).await?;
+            pos.set(p);
+            match (p[2], expected_homing_z(studio, probe_z)) {
+                (Some(z), Some(expected)) if (z - expected).abs() > verify::HOMING_Z_TOLERANCE => Err(t!(
+                    "Homed, but at Z {z}: with the configuration the homing leaves the nozzle at Z {expected}. The board shifts Z by {shift} mm: its home offset (M206) or its probe offset (M851) is not the configuration's (M503 reports both). Going to the origin waits until the homing leaves Z where it must.",
+                    z = fmt(z),
+                    expected = fmt(expected),
+                    shift = fmt(z - expected)
+                )),
+                (Some(z), Some(_)) => {
+                    checked.set(true);
+                    Ok(t!("Homed at Z {z}, where the configuration puts it \u{2713}", z = fmt(z)))
+                }
+                _ => {
+                    checked.set(true);
+                    Ok(t!("Homed."))
+                }
+            }
+        })
+    };
     // Probe repeatability: three G30 with the probe over the Z probe point
     let probe_note = RwSignal::new(None);
     let repeat = move |_| {
@@ -1252,7 +1928,12 @@ fn PositioningSection(ctx: Ctx) -> impl IntoView {
             }
         })
     };
-    // The corner: where X0 Y0 really is
+    // The corner: where X0 Y0 really is. Only after the homing of this section: with the offsets
+    // of the board not the configuration's, Z5 may be below the bed
+    let origin_blocked = move || {
+        ctx.home_blocked()
+            .or_else(|| (!checked.get()).then(|| t!("Home here first (step {n}): it checks the probe offset of the board and where the homing leaves Z.", n = home_n)))
+    };
     let corner_note = RwSignal::new(None);
     let to_corner = move |_| {
         act(ctx, t!("Going to X0 Y0"), corner_note, move || async move {
@@ -1274,33 +1955,34 @@ fn PositioningSection(ctx: Ctx) -> impl IntoView {
     let axes = move || studio.with_resolved(|r| r.xyz()).unwrap_or([true; 3]);
     let homed = move || ctx.homed.get();
     let body = view! {
-        {step("1", t!("Home every axis. Only after the end-stops and the directions are right: each axis must head towards its end-stop. One that heads away has its motor inverted (Directions), not its end-stop on the other side."), view! {
+        {clean_nozzle_note(studio, t!("Check that the nozzle is clean: no filament hanging from it nor stuck to its tip (it hides where the nozzle is and touches the bed first). If it is not, heat the hot-end, pull the filament off with tweezers, wipe the tip with a brass brush and turn it off again; its Heat and Off are in:"))}
+        {probe.then(|| probe_offset_step(ctx, "1", offset, offset_note))}
+        {step(home_n, t!("Home every axis. Only after the end-stops and the directions are right: each axis must head towards its end-stop. One that heads away has its motor inverted (Directions), not its end-stop on the other side."), view! {
             <div class="row-actions">
                 <button class="btn btn-primary" id="verify-home" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=home>{t!("Home (G28)")}</button>
                 <span class="small mono">{move || position_text(pos)}</span>
             </div>
+            {note_view(note)}
         })}
-        {probe.then(|| step("2", t!("The probe repeats itself: three probes at the same point must agree within 0.02 mm."), view! {
+        {probe.then(|| step("3", t!("The probe repeats itself: three probes at the same point must agree within 0.02 mm."), view! {
             <div class="row-actions">
                 <button class="btn" prop:disabled=move || !ctx.idle() || !homed() title=move || ctx.home_blocked() on:click=repeat>{t!("Probe 3 times (G30)")}</button>
             </div>
             {note_view(probe_note)}
         }))}
-        {step(if probe { "3" } else { "2" }, t!("The origin: the nozzle at X0 Y0 must be right over the G-code origin (the front left corner of the bed, as the slicers expect). Move it there with the buttons; the offset to origin follows."), view! {
+        {step(if probe { "4" } else { "2" }, t!("The origin: the nozzle at X0 Y0 must be right over the G-code origin (the front left corner of the bed, as the slicers expect). Move it there with the buttons; the offset to origin follows."), view! {
             <div class="row-actions">
-                <button class="btn" prop:disabled=move || !ctx.idle() || !homed() title=move || ctx.home_blocked() on:click=to_corner>{t!("Go to X0 Y0")}</button>
+                <button class="btn" id="verify-to-origin" prop:disabled=move || origin_blocked().is_some() title=origin_blocked on:click=to_corner>{t!("Go to X0 Y0")}</button>
                 <span class="small mono">{move || position_text(pos)}</span>
             </div>
             {move || jog_rows(axes(), &[], jog_btn)}
             <div class="row-actions">
-                <button class="btn btn-primary" prop:disabled=move || !ctx.idle() || !homed() title=move || ctx.home_blocked() on:click=corner_here>{t!("It is over the corner")}</button>
+                <button class="btn btn-primary" id="verify-origin-here" prop:disabled=move || origin_blocked().is_some() title=origin_blocked on:click=corner_here>{t!("It is over the corner")}</button>
             </div>
             {note_view(corner_note)}
         })}
-        {note_view(note)}
-        <p class="small muted">{t!("The tool to probe offset in X and Y: measure it with a ruler (from the nozzle to the probe pin) and set it in the parameters (Tool to probe offset).")}</p>
     };
-    section(ctx, "positioning", 4, t!("Positioning"), t!("The homing, the probe and the origin: X0 Y0 is the corner of the bed."), body, || {})
+    section(ctx, "positioning", t!("Positioning"), t!("The homing, the probe and the origin: X0 Y0 is the corner of the bed."), body, || {})
 }
 
 /// The leveling: Z0 at the bed (paper test), with `with-mesh-leveling` the bed mesh (probed with
@@ -1359,6 +2041,11 @@ fn LevelingSection(ctx: Ctx) -> impl IntoView {
                 };
                 let new = probe_z_after_paper(old, z);
                 send_all(studio, &[format!("M851 Z{}", gcode_number(new)), "M500".into()], SHORT_MS).await?;
+                ctx.probe_offset.try_update(|o| {
+                    if let Some(o) = o {
+                        o[2] = Some(new);
+                    }
+                });
                 set_axis(ctx, "DEFAULT_PROBE_OFFSET_FU", "z", new);
                 board_z_offset.set(Some(new));
                 // Z0 comes from the homing: until the next one, every probing (G29, G30) would be
@@ -1585,6 +2272,7 @@ fn LevelingSection(ctx: Ctx) -> impl IntoView {
         })
     };
     let body = view! {
+        {clean_nozzle_note(studio, t!("Check that the nozzle is clean: no filament hanging from it nor stuck to its tip (the paper would drag on the filament, not on the nozzle, and every height measured here would be off). If it is not, heat the hot-end, pull the filament off with tweezers, wipe the tip with a brass brush and turn it off again; its Heat and Off are in:"))}
         {step("1", t!("Home every axis first: these steps need the position known."), view! {
             <div class="row-actions">
                 <button class="btn btn-primary" id="verify-level-home" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=home>{t!("Home (G28)")}</button>
@@ -1652,7 +2340,7 @@ fn LevelingSection(ctx: Ctx) -> impl IntoView {
         ),
         false => (t!("Leveling"), t!("Z0 at the bed (paper test) and the bed trammed by its screws: the first layer at the same height everywhere.")),
     };
-    section(ctx, "leveling", 5, title, intro, body, || {})
+    section(ctx, "leveling", title, intro, body, || {})
 }
 
 /// The leveling screws of the machine (kept by machine, see [storage::load_bed_screws]): the
@@ -2349,7 +3037,6 @@ fn LaserSpindleSection(ctx: Ctx) -> impl IntoView {
     section(
         ctx,
         "laser-spindle",
-        6,
         t!("Laser/spindle tool"),
         match has(studio, "with-probe") {
             true => t!("The laser or spindle of the printer is the tool T{tool}: selected, the G-code positions are those of its tip. Its offset from the probe is measured here on a mark the nozzle leaves, once the probe offset is right (Positioning, and the paper test): the probe offset counts in the measure.", tool = tool),
@@ -2540,7 +3227,7 @@ fn HeatersSection(ctx: Ctx) -> impl IntoView {
         }
         ctx.quietly(commands);
     };
-    section(ctx, "heaters", 7, t!("Heaters"), t!("The thermistors read right, and the heaters hold their temperature (PID)."), body, on_done)
+    section(ctx, "heaters", t!("Heaters"), t!("The thermistors read right, and the heaters hold their temperature (PID)."), body, on_done)
 }
 
 /// The voltage of the ADC pin of a thermistor and the reference of its ADC (`M802`, printhor 0.1.0
@@ -2819,6 +3506,16 @@ fn config_dynamics(studio: Studio, axis: char) -> Option<Dynamics> {
     Some(Dynamics::new(value(0)?, value(1)?, value(2)?))
 }
 
+/// The steps per second the board keeps up with, all its motors together: its `MAX_STEP_RATE`, at
+/// most one step per tick of the step clock (`0`: no cap, the clock alone)
+fn step_rate(studio: Studio) -> Option<f64> {
+    let clock = scalar(studio, "STEP_PLANNER_CLOCK_FREQUENCY").filter(|c| *c > 0.0);
+    match (scalar(studio, "MAX_STEP_RATE").filter(|r| *r > 0.0), clock) {
+        (Some(rate), Some(clock)) => Some(rate.min(clock)),
+        (rate, clock) => rate.or(clock),
+    }
+}
+
 /// The value of a number parameter in this build
 fn scalar(studio: Studio, name: &str) -> Option<f64> {
     studio
@@ -2848,6 +3545,7 @@ async fn read_limits(studio: Studio, board: RwSignal<[Option<Dynamics>; 4]>, ext
 
 fn profile_label(p: SpeedProfile) -> String {
     match p {
+        SpeedProfile::Config => t!("The limits of the configuration"),
         SpeedProfile::Board => t!("The limits of the board"),
         SpeedProfile::Low => t!("Low speed: quality"),
         SpeedProfile::Medium => t!("Medium speed: everyday printing"),
@@ -2858,6 +3556,7 @@ fn profile_label(p: SpeedProfile) -> String {
 
 fn profile_hint(p: SpeedProfile) -> String {
     match p {
+        SpeedProfile::Config => t!("Your configuration (Parameters): the maximum speed, acceleration and jerk the next build boots with."),
         SpeedProfile::Board => t!("What the board runs at now (M203, M201, M800)."),
         SpeedProfile::Low => t!("Fine details and overhangs, at low acceleration."),
         SpeedProfile::Medium => t!("The usual speed and acceleration of a well built printer."),
@@ -2875,31 +3574,59 @@ fn dynamics_label(i: usize) -> (String, &'static str) {
     }
 }
 
+/// A run of the speed test: the table, its speeds by a factor (0.5, 1), or X and Y at the travel
+/// speed (the park after G28 and G29)
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SpeedRun {
+    Table(f64),
+    Travel(f64),
+}
+
 #[component]
 fn SpeedSection(ctx: Ctx) -> impl IntoView {
     let studio = ctx.studio;
     let note = RwSignal::new(None);
     let answer = RwSignal::new(None::<u8>);
+    // The last run: the table (its speeds by a factor) or the travel speed
+    let last_run = RwSignal::new(None::<SpeedRun>);
     let has_e = has(studio, "with-e-axis");
     // The rows tried: X, Y and Z
     let rows = if has(studio, "with-z-axis") { 3 } else { 2 };
-    // The limits of the board: the ones of the configuration until it reports its own (M503)
-    let board = RwSignal::new(DYN_AXES.map(|axis| config_dynamics(studio, axis)));
+    // The limits of the configuration, and those of the board: the configuration's until it
+    // reports its own (M503)
+    let config = Memo::new(move |_| DYN_AXES.map(|axis| config_dynamics(studio, axis)));
+    let board = RwSignal::new(config.get_untracked());
+    let board_read = RwSignal::new(false);
+    // The axes compared: the ones tried, and E
+    let compared = move || (0..rows).chain(has_e.then_some(3)).collect::<Vec<usize>>();
     let filament = scalar(studio, "DEFAULT_FILAMENT_DIAMETER_MM").filter(|d| *d > 0.0);
-    let extrusion = RwSignal::new(Extrusion { filament: filament.unwrap_or(Extrusion::default().filament), ..Extrusion::default() });
+    // The pressure advance and the steps of E of the build until the board reports its own (`M900`,
+    // `M92`): the motor of E leads the filament (see `extruder_dynamics`)
+    let pressure_advance = match has(studio, "with-pressure-advance") {
+        true => scalar(studio, "DEFAULT_PRESSURE_ADVANCE_K").filter(|k| k.is_finite() && *k >= 0.0).unwrap_or(0.5),
+        false => 0.0,
+    };
+    let steps_per_mm = axis_value(studio, "DEFAULT_UNITS_PER_WU", "e").zip(axis_value(studio, "DEFAULT_MICRO_STEPS_PER_AXIS", "e")).map_or(0.0, |(u, m)| u * m);
+    let extrusion = RwSignal::new(Extrusion {
+        filament: filament.unwrap_or(Extrusion::default().filament),
+        pressure_advance,
+        steps_per_mm,
+        ..Extrusion::default()
+    });
+    let rate = step_rate(studio);
     let nozzle = RwSignal::new(Extrusion::default().nozzle);
-    let profile = RwSignal::new(SpeedProfile::Board);
-    // What the test tries: the limits of the board at first
+    let profile = RwSignal::new(SpeedProfile::Config);
+    // What the test tries: the limits of the configuration at first
     let fallback = |i: usize| match i {
         2 => Dynamics::new(10.0, 200.0, 2500.0),
         _ => Dynamics::new(100.0, 1000.0, 10_000.0),
     };
-    let table: [RwSignal<Dynamics>; 3] = std::array::from_fn(|i| RwSignal::new(board.get_untracked()[i].unwrap_or(fallback(i))));
+    let table: [RwSignal<Dynamics>; 3] = std::array::from_fn(|i| RwSignal::new(config.get_untracked()[i].unwrap_or(fallback(i))));
     // X and Y edited together (the usual), unless the board has different limits for them
     let linked = RwSignal::new(table[0].get_untracked() == table[1].get_untracked());
     let keep_speeds = RwSignal::new(false);
     // The extruder: computed from X and Y, never edited
-    let e_limits = Memo::new(move |_| extruder_dynamics(table[0].get().max(table[1].get()), &Extrusion { nozzle: nozzle.get(), ..extrusion.get() }));
+    let e_limits = Memo::new(move |_| extruder_dynamics(table[0].get().max(table[1].get()), &Extrusion { nozzle: nozzle.get(), ..extrusion.get() }, rate));
     let cap = move |i: usize| board.with(|b| b[i].map(|d| d.speed));
     let cap_untracked = move |i: usize| board.with_untracked(|b| b[i].map(|d| d.speed));
     // The target speed of the profile is above the maximum of the board: the speed is capped
@@ -2912,6 +3639,7 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
         let limits = board.get_untracked();
         for i in 0..rows {
             let values = match p {
+                SpeedProfile::Config => config.get_untracked()[i],
                 SpeedProfile::Board => limits[i],
                 SpeedProfile::Custom => Some(table[i].get_untracked()),
                 _ => p.preset(DYN_AXES[i]),
@@ -2923,7 +3651,7 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
         // A target speed is the same for X and Y (each one capped by its own maximum); the board
         // may have different limits for them
         match p {
-            SpeedProfile::Board => linked.set(table[0].get_untracked() == table[1].get_untracked()),
+            SpeedProfile::Config | SpeedProfile::Board => linked.set(table[0].get_untracked() == table[1].get_untracked()),
             SpeedProfile::Custom => {}
             _ => linked.set(true),
         }
@@ -2937,6 +3665,7 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
             read.set_value(true);
             spawn_local(async move {
                 if read_limits(studio, board, extrusion).await.is_ok() && ctx.alive() {
+                    board_read.set(true);
                     show_profile(profile.get_untracked());
                 }
             });
@@ -2985,13 +3714,15 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
             Ok(t!("Homed and over the center."))
         })
     };
-    let run = move |factor: f64| {
+    let run = move |run: SpeedRun| {
         answer.set(None);
+        last_run.set(Some(run));
         act(ctx, t!("Speed test"), note, move || async move {
             let layout = layout(studio).ok_or_else(|| t!("No geometry"))?;
             // The limits of the board now: the maxima of the speeds, and what it gets back after
             // the test
             read_limits(studio, board, extrusion).await?;
+            board_read.set(true);
             show_profile(profile.get_untracked());
             let tried: Vec<(char, Dynamics)> = (0..rows).map(|i| (DYN_AXES[i], table[i].get_untracked())).collect();
             if tried.iter().any(|(_, d)| !d.is_valid()) {
@@ -3003,8 +3734,17 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
             // The acceleration and the jerk tried (the speeds are the feed rates of the moves)
             send_all(studio, &[dynamics_command(1, &tried), dynamics_command(2, &tried)], SHORT_MS).await?;
             let half = (layout.world_size[0].min(layout.world_size[1]) / 4.0).max(10.0);
-            let z = tried.get(2).zip(speed_test_z_stroke(&layout)).map(|((_, z), stroke)| (z.speed * factor, stroke));
-            let moves = speed_test_moves(&layout, half, [tried[0].1.speed * factor, tried[1].1.speed * factor], z);
+            let moves = match run {
+                SpeedRun::Table(factor) => {
+                    let z = tried.get(2).zip(speed_test_z_stroke(&layout)).map(|((_, z), stroke)| (z.speed * factor, stroke));
+                    speed_test_moves(&layout, half, [tried[0].1.speed * factor, tried[1].1.speed * factor], z)
+                }
+                // As the park: X and Y alone, at the travel speed (never above their maxima)
+                SpeedRun::Travel(v) => {
+                    let xy = [0, 1].map(|i| Dynamics::new(v, 1.0, 1.0).capped(cap_untracked(i)).speed);
+                    speed_test_moves(&layout, half, xy, None)
+                }
+            };
             let result = send_all(studio, &powered(studio, moves), LONG_MS).await;
             // The limits of the board back, whatever happened (not after a STOP: nothing runs then)
             if !restore.is_empty() && !ctx.stopped.get_untracked() {
@@ -3073,6 +3813,61 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
         note.set(Some((true, t!("Travel speed {v} mm/s set in the configuration: build and flash to use it.", v = gcode_number(v)))));
     };
     let has_travel = studio.with_resolved(|r| r.params().iter().any(|p| p.name == "DEFAULT_TRAVEL_SPEED_PS")).unwrap_or(false);
+    let travel = move || has_travel.then(|| scalar(studio, "DEFAULT_TRAVEL_SPEED_PS")).flatten().filter(|v| *v > 0.0);
+    // The travel speed lowered after it lost steps: a build setting
+    let lower_travel = move |_| {
+        if let Some(v) = travel() {
+            let lower = (v * 0.75).round().max(1.0);
+            set_number(ctx, "DEFAULT_TRAVEL_SPEED_PS", lower);
+            answer.set(None);
+            note.set(Some((true, t!("Travel speed {v} mm/s set in the configuration: build and flash to use it.", v = gcode_number(lower)))));
+        }
+    };
+    // The limits of the configuration on the board, where they differ (an older build, or an
+    // EEPROM that keeps older ones)
+    let mismatch = Memo::new(move |_| {
+        if !board_read.get() {
+            return Vec::new();
+        }
+        let (b, c) = (board.get(), config.get());
+        let idx = compared();
+        let axes: Vec<char> = idx.iter().map(|i| DYN_AXES[*i]).collect();
+        let pick = |all: &[Option<Dynamics>; 4]| idx.iter().map(|i| all[*i]).collect::<Vec<_>>();
+        limits_mismatch(&axes, &pick(&b), &pick(&c))
+    });
+    let apply_config = move |_| {
+        act(ctx, t!("Applying the limits of the configuration"), note, move || async move {
+            let limits = config.get_untracked();
+            let axes: Vec<(char, Dynamics)> = compared().into_iter().filter_map(|i| limits[i].map(|d| (DYN_AXES[i], d))).collect();
+            if axes.is_empty() || axes.iter().any(|(_, d)| !d.is_valid()) {
+                return Err(t!("The value must be above 0."));
+            }
+            let commands: Vec<String> = (0..3).map(|i| dynamics_command(i, &axes)).collect();
+            send_all(studio, &[commands.clone(), vec!["M500".to_string()]].concat(), SHORT_MS).await?;
+            read_limits(studio, board, extrusion).await?;
+            show_profile(profile.get_untracked());
+            Ok(t!("{commands}: applied and saved (M500).", commands = commands.join(", ")))
+        })
+    };
+    let mismatch_view = move || {
+        let m = mismatch.get();
+        (!m.is_empty()).then(|| {
+            let list = m
+                .iter()
+                .map(|x| {
+                    let (label, unit) = dynamics_label(x.i);
+                    format!("{} {}: {} \u{2192} {} {}", x.axis, label, fmt(x.board), fmt(x.config), unit)
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            view! {
+                <p class="small warn-text">{t!("The board does not run the limits of the configuration (board \u{2192} configuration): {list}. It was built with others, or its EEPROM keeps older ones (saved with M500, restored at every boot).", list = list)}</p>
+                <div class="row-actions">
+                    <button class="btn btn-small btn-primary" id="verify-dyn-apply-config" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=apply_config>{t!("Put the limits of the configuration on the board (M203, M201, M800, M500)")}</button>
+                </div>
+            }
+        })
+    };
     let cell = move |row: usize, col: usize| {
         let axis = DYN_AXES[row];
         let (label, unit) = dynamics_label(col);
@@ -3116,6 +3911,7 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
             </select>
             <span class="small muted">{move || profile_hint(profile.get())}</span>
         </div>
+        {mismatch_view}
         <div class="verify-dyn-wrap">
             <table class="verify-table verify-dyn-table">
                 <thead>
@@ -3179,13 +3975,35 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
                 <span class="muted">
                     {move || {
                         let e = Extrusion { nozzle: nozzle.get(), ..extrusion.get() };
-                        t!(
+                        let base = t!(
                             "E follows X and Y: never slower than the largest line of the nozzle ({ratio} mm of {filament} mm filament per mm), nor than the retraction ({length} mm at {speed} mm/s).",
                             ratio = format!("{:.2}", e.max_ratio()),
                             filament = fmt(e.filament),
                             length = fmt(e.retract_length),
                             speed = fmt(e.retract_speed)
-                        )
+                        );
+                        // The pressure advance: what its motor needs, and what its steps keep up with
+                        let lead = e.lead_speed(table[0].get().max(table[1].get()));
+                        if lead <= 0.0 {
+                            return base;
+                        }
+                        let advance = t!(
+                            "With the pressure advance (K{k}) the motor of E leads the filament by K times its speed: it runs at the speed plus K times the acceleration (up to {lead} mm/s here), and accelerates K times the jerk faster.",
+                            k = fmt(e.pressure_advance),
+                            lead = format!("{lead:.0}")
+                        );
+                        match e.top_speed(rate).filter(|top| lead > *top) {
+                            Some(top) => format!(
+                                "{base} {advance} {}",
+                                t!(
+                                    "Its steps keep up with {top} mm/s ({steps} steps/mm, {rate} steps/s): the speed stays there, and the firmware lowers the acceleration of the moves that need more.",
+                                    top = format!("{top:.0}"),
+                                    steps = fmt(e.steps_per_mm),
+                                    rate = format!("{:.0}", rate.unwrap_or_default())
+                                )
+                            ),
+                            None => format!("{base} {advance}"),
+                        }
                     }}
                 </span>
             </div>
@@ -3193,7 +4011,7 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
         <p class="small muted">{t!("The speeds never go above the maximum of the board; the acceleration and the jerk can take any value. Only for the test: the board gets its limits back after it, unless you keep them.")}</p>
     };
     let body = view! {
-        {step("1", t!("Home (the nozzle then goes over the center), then put a small mark (a piece of tape) on the bed right under it."), view! {
+        {step("1", t!("Home (the nozzle then goes over the center), then put a small mark (a piece of tape) on the bed right under it. It may be the first homing: each axis must head towards its end-stop. One that heads away has its motor inverted (Directions): press STOP."), view! {
             <div class="row-actions">
                 <button class="btn btn-primary" id="verify-speed-home" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=home>{t!("Home (G28)")}</button>
                 {move || ctx.homed.get().then(|| view! { <span class="ok small">{t!("Homed \u{2713}")}</span> })}
@@ -3205,9 +4023,15 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
         }, view! {
             {table_view}
             <div class="row-actions">
-                <button class="btn" id="verify-speed-50" prop:disabled=move || !ctx.can_move() || !ctx.homed.get() title=move || ctx.home_blocked() on:click=move |_| run(0.5)>{t!("Run at 50%")}</button>
-                <button class="btn btn-primary" id="verify-speed-100" prop:disabled=move || !ctx.can_move() || !ctx.homed.get() title=move || ctx.home_blocked() on:click=move |_| run(1.0)>{t!("Run at 100%")}</button>
+                <button class="btn" id="verify-speed-50" prop:disabled=move || !ctx.can_move() || !ctx.homed.get() title=move || ctx.home_blocked() on:click=move |_| run(SpeedRun::Table(0.5))>{t!("Run at 50%")}</button>
+                <button class="btn btn-primary" id="verify-speed-100" prop:disabled=move || !ctx.can_move() || !ctx.homed.get() title=move || ctx.home_blocked() on:click=move |_| run(SpeedRun::Table(1.0))>{t!("Run at 100%")}</button>
             </div>
+            {move || travel().map(|v| view! {
+                <p class="small">{t!("The travel speed, {v} mm/s, is the speed of every move without F: the park after G28 and G29 among them, with the maximum acceleration and jerk. The slicers give an F to their travels: this may be the fastest move of the machine. Test it too.", v = fmt(v))}</p>
+                <div class="row-actions">
+                    <button class="btn" id="verify-speed-travel" prop:disabled=move || !ctx.can_move() || !ctx.homed.get() title=move || ctx.home_blocked() on:click=move |_| run(SpeedRun::Travel(v))>{t!("Run at the travel speed ({v} mm/s)", v = fmt(v))}</button>
+                </div>
+            })}
         })}
         {step("3", t!("How did it go?"), view! {
             <div class="row-actions">
@@ -3231,8 +4055,18 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
                     <p class="small muted">{t!("Keeps the acceleration and the jerk tried, and the limits of E, on the board (M201, M800, M203 E, then M500) and in the configuration.")}</p>
                 }.into_any(),
                 Some(1) => view! {
-                    <p class="small">{t!("Lost steps: the acceleration is too high for the motors (or their current too low).")}</p>
-                    <button class="btn btn-small btn-primary" on:click=move |_| reduce(1, 0.75)>{t!("Acceleration \u{2212}25%")}</button>
+                    <p class="small">{t!("Lost steps: the acceleration is too high for the motors (or their current too low), or the speed: the faster a motor turns, the less torque it has.")}</p>
+                    <div class="row-actions">
+                        <button class="btn btn-small btn-primary" on:click=move |_| reduce(1, 0.75)>{t!("Acceleration \u{2212}25%")}</button>
+                        {move || match last_run.get() {
+                            Some(SpeedRun::Travel(_)) => view! {
+                                <button class="btn btn-small" on:click=lower_travel>{t!("Travel speed \u{2212}25% (configuration)")}</button>
+                            }.into_any(),
+                            _ => view! {
+                                <button class="btn btn-small" on:click=move |_| reduce(0, 0.75)>{t!("Speed \u{2212}25%")}</button>
+                            }.into_any(),
+                        }}
+                    </div>
                 }.into_any(),
                 Some(2) => view! {
                     <p class="small">{t!("Vibrations: the jerk of the S-curve is too high for the frame.")}</p>
@@ -3243,7 +4077,7 @@ fn SpeedSection(ctx: Ctx) -> impl IntoView {
         })}
         {note_view(note)}
     };
-    section(ctx, "speed", 8, t!("Speed and acceleration"), t!("The machine moves smoothly at its top speed and acceleration, without losing steps."), body, || {})
+    section(ctx, "speed", t!("Speed and acceleration"), t!("The machine moves smoothly at its top speed and acceleration, without losing steps."), body, || {})
 }
 
 /// Copies a text to the clipboard, saying how it went
@@ -3336,10 +4170,14 @@ fn McuSection(ctx: Ctx) -> impl IntoView {
                 true => mcu::parse_m800(&send(studio, "M800", SHORT_MS).await?),
                 false => None,
             };
-            // With the machine still: they hold the board while they run
-            let benches = match with_bench {
-                true => mcu::parse_m801(&send(studio, "M801", LONG_MS).await?),
-                false => Vec::new(),
+            // With the machine still: they hold the board while they run. A board whose build left
+            // too little stack for them skips them (they would overflow it): the rest is kept
+            let (benches, skipped) = match with_bench {
+                true => {
+                    let lines = send(studio, "M801", LONG_MS).await?;
+                    (mcu::parse_m801(&lines), mcu::m801_skipped(&lines))
+                }
+                false => (Vec::new(), None),
             };
             let timing = metrics
                 .as_ref()
@@ -3349,7 +4187,7 @@ fn McuSection(ctx: Ctx) -> impl IntoView {
                 .ok_or_else(|| t!("The timing of the build is unknown."))?;
             let report = mcu::analyze(&timing, &axes, has(studio, "with-motion-core-xy-kinematics"), metrics.as_ref(), &benches);
             result.set(Some(McuResult { timing, axes, report, metrics, benches }));
-            Ok(String::new())
+            Ok(skipped.map(|why| t!("The board skipped its micro-benchmarks (M801): {why}. Its build leaves too little stack for them.", why = why)).unwrap_or_default())
         })
     };
     let report = move || {
@@ -3446,7 +4284,7 @@ fn McuSection(ctx: Ctx) -> impl IntoView {
         })}
         {note_view(note)}
     };
-    section(ctx, "mcu", 9, t!("MCU performance"), t!("What the microcontroller can do at the speed, acceleration and jerk selected, and the timing of the build: the step rate, the step interrupt, the windows and the planner, measured on the board."), body, || {})
+    section(ctx, "mcu", t!("MCU performance"), t!("What the microcontroller can do at the speed, acceleration and jerk selected, and the timing of the build: the step rate, the step interrupt, the windows and the planner, measured on the board."), body, || {})
 }
 
 #[component]
@@ -3514,5 +4352,5 @@ fn FinishSection(ctx: Ctx) -> impl IntoView {
         })}
         {note_view(note)}
     };
-    section(ctx, "finish", 10, t!("Save"), t!("The settings found at runtime are saved on the board (M500); the build settings are in the configuration."), body, || {})
+    section(ctx, "finish", t!("Save"), t!("The settings found at runtime are saved on the board (M500); the build settings are in the configuration."), body, || {})
 }

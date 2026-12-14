@@ -777,10 +777,15 @@ impl ResolvedSpec<'_> {
         Precision::of(&self.features)
     }
 
+    /// The purpose: the chosen one, else the one the features look like
+    pub fn purpose(&self) -> Option<Purpose> {
+        self.spec.purpose.or_else(|| Purpose::infer(&self.features))
+    }
+
     /// Whether a feature comes with the purpose or the kinematics (shown locked: change the purpose
     /// or the kinematics instead)
     pub fn is_purpose_feature(&self, feature: &str) -> bool {
-        let purpose = self.spec.purpose.or_else(|| Purpose::infer(&self.features));
+        let purpose = self.purpose();
         if self.fine_grained() {
             purpose.is_some_and(|p| p.required().contains(&feature)) || self.kinematics().feature() == Some(feature)
         } else {
@@ -1257,6 +1262,29 @@ mod visibility_tests {
                         "{feature} on {} for {purpose:?}",
                         board.id
                     );
+                }
+            }
+        }
+    }
+
+    /// The bed mesh goes with the probe: on every board, purpose and kinematics where the probe is
+    /// on by default and the mesh builds (a Cartesian or Core-XY machine with a Z), it is on too
+    #[test]
+    fn the_bed_mesh_is_on_wherever_the_probe_is() {
+        let catalog = catalog();
+        for board in catalog.boards.iter().filter(|b| !b.board_features.is_empty()) {
+            for purpose in Purpose::ALL.into_iter().filter(|p| purpose_support(&catalog, board, *p).is_supported()) {
+                for kinematics in [Kinematics::Cartesian, Kinematics::CoreXy].into_iter().filter(|k| purpose.kinematics().contains(k)) {
+                    let mut spec = BuildSpec::new(&board.id, &board.profiles[0].id);
+                    spec.set_purpose(&catalog, purpose);
+                    if !kinematics_support(&catalog, &spec, kinematics).is_supported() {
+                        continue;
+                    }
+                    spec.set_kinematics(&catalog, kinematics);
+                    let r = spec.resolve(&catalog).unwrap();
+                    if r.has_feature("with-probe") && r.has_feature("with-z-axis") {
+                        assert!(r.has_feature("with-mesh-leveling"), "{} {purpose:?} {kinematics:?}", board.id);
+                    }
                 }
             }
         }

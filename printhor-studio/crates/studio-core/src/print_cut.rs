@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::laser_tests::{APPROACH, LIFT, LaserMachine, LaserOffsets, NOZZLE_CLEARANCE, Z_SPEED, nozzle_too_low, s_word};
 use crate::print_tests::{
-    BED_RATE, CHAMBER_RATE, Common, Feature, HOT_END_RATE, Machine, Outcome, Part, Plan, Restore, Series, Writer, end, grid, off_commands,
-    park_commands, results, start, tab,
+    Common, Feature, Machine, Outcome, Part, Plan, Restore, Series, Writer, end, grid, off_commands, park_commands, results, start,
+    start_heat_s, tab,
 };
 use crate::settings::gcode_number;
 
@@ -282,9 +282,7 @@ fn build(
     let mut park = park_commands(m, c, height.max(top));
     park.insert(park.len() - 1, format!("T{}", c.extruder));
     end(&mut w, None, restore, &off);
-    let bed = if m.hot_bed { (c.bed - 25.0).max(0.0) / BED_RATE } else { 0.0 };
-    let chamber = if m.chamber { (c.chamber - 25.0).max(0.0) / CHAMBER_RATE } else { 0.0 };
-    let heat_s = w.heat_s + bed.max(chamber) + (c.hot_end - 150.0).max(0.0) / HOT_END_RATE;
+    let heat_s = w.heat_s + start_heat_s(m, c, c.hot_end);
     // What it makes: the purge, the tab and the rectangles, then the cuts on them
     let mut drawn = std::mem::take(&mut w.parts);
     drawn.extend(corners.iter().enumerate().map(|(i, lo)| Part::Block { min: [lo[0], lo[1], 0.0], max: [lo[0] + RECT[0], lo[1] + RECT[1], top], result: Some(i) }));

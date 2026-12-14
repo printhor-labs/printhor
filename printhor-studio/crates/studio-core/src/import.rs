@@ -1244,7 +1244,7 @@ mod klipper {
                 None => m.set_num("MESH_LEVELING_FADE_HEIGHT_MM", None, 0.0, crate::t!("[bed_mesh] without fade_end: no fade (Klipper's default)")),
             }
             if ini.get("bed_mesh", "mesh_min").is_some() || ini.get("bed_mesh", "mesh_max").is_some() {
-                m.note(crate::t!("[bed_mesh] mesh_min/mesh_max: not imported, printhor probes the bed within MESH_LEVELING_INSET_MM where the probe can go, centered on the world center."));
+                m.note(crate::t!("[bed_mesh] mesh_min/mesh_max: not imported, printhor probes the bed within MESH_LEVELING_INSET_MM where the probe can go, through the point where the probe homes Z (its zero_reference_position)."));
             }
         }
         // The firmware retraction (with-firmware-retraction): Klipper's defaults where not given

@@ -138,6 +138,12 @@ fn arc_length(p0: (f64, f64), p1: (f64, f64), c: (f64, f64), clockwise: bool) ->
 /// The moves of a sequence, per line (the line index is the order number of its G-code)
 fn assumed_moves(gcode: &str) -> Vec<Option<Assumed>> {
     let (mut pos, mut feed, mut area, mut relative) = ([0.0f64; 4], 0.0f64, None::<f64>, false);
+    // The firmware retraction (M207 S F Z, M208 S F), its length in mm of filament whatever M200
+    // and M221 (as Marlin), and what the last G10 took (length, Z lift)
+    let (mut retract, mut retract_feed, mut z_hop, mut recover_extra, mut recover_feed) = (3.0f64, 45.0f64, 0.0f64, 0.0f64, 25.0f64);
+    let mut retracted: Option<(f64, f64)> = None;
+    // The flow rate (M221 S, percent): of the E words, not of the firmware retraction
+    let mut flow = 1.0f64;
     let word = |line: &str, w: char| -> Option<f64> {
         line.split_whitespace()
             .find(|t| t.starts_with(w))
@@ -152,6 +158,31 @@ fn assumed_moves(gcode: &str) -> Vec<Option<Assumed>> {
                 "M83" => relative = true,
                 "M82" => relative = false,
                 "M200" => area = word(line, 'D').filter(|d| *d > 0.0).map(|d| core::f64::consts::PI / 4.0 * d * d),
+                "M221" => flow = word(line, 'S').map_or(1.0, |s| s / 100.0),
+                "M207" => {
+                    retract = word(line, 'S').map_or(retract, f64::abs);
+                    retract_feed = word(line, 'F').map_or(retract_feed, |f| f / 60.0);
+                    z_hop = word(line, 'Z').map_or(z_hop, f64::abs);
+                }
+                "M208" => {
+                    recover_extra = word(line, 'S').unwrap_or(recover_extra);
+                    recover_feed = word(line, 'F').map_or(recover_feed, |f| f / 60.0);
+                }
+                "G10" | "G11" => {
+                    let (filament_mm, z, feed_mm_s) = match (code, retracted) {
+                        ("G10", None) => {
+                            retracted = Some((retract, z_hop));
+                            (-retract, z_hop, retract_feed)
+                        }
+                        ("G11", Some((length, z))) => {
+                            retracted = None;
+                            (length + recover_extra, -z, recover_feed)
+                        }
+                        _ => return None,
+                    };
+                    pos[2] += z;
+                    return Some(Assumed { filament_mm, length_mm: z.abs(), feed_mm_s: Some(feed_mm_s), arc: None });
+                }
                 "G0" | "G1" | "G2" | "G3" => {
                     if let Some(f) = word(line, 'F') {
                         feed = f / 60.0;
@@ -177,7 +208,7 @@ fn assumed_moves(gcode: &str) -> Vec<Option<Assumed>> {
                     };
                     pos = target;
                     return Some(Assumed {
-                        filament_mm: e / area.unwrap_or(1.0),
+                        filament_mm: e / area.unwrap_or(1.0) * flow,
                         length_mm,
                         feed_mm_s: (code != "G0").then_some(feed),
                         arc,
@@ -342,6 +373,11 @@ impl Stepper {
             relevant_coords.set(coord, !val.is_negligible());
         });
         #[cfg(feature = "with-pressure-advance")]
+        let (e_speed, e_accel) = match self.pressure_advance.is_leading() {
+            true => cfg.get_extruder_limits(),
+            false => (None, None),
+        };
+        #[cfg(feature = "with-pressure-advance")]
         let mut extruder_advance = self.pressure_advance.begin(
             segment.pressure_advance_k,
             &segment.unit_vector_dir,
@@ -349,8 +385,13 @@ impl Stepper {
             steps_per_su.get_coord(CoordSel::E).unwrap_or(math::ZERO),
             trajectory.eval_velocity(math::ZERO),
             trajectory.eval_acceleration(math::ZERO),
+            trajectory.end_time(),
             STEPPER_PLANNER_CLOCK_PERIOD_US,
-            Real::from_lit(crate::tasks::task_stepper::PRESSURE_ADVANCE_BUILD_US as i64, 6),
+            &crate::motion::LeadTiming {
+                build_s: Real::from_lit(crate::tasks::task_stepper::PRESSURE_ADVANCE_BUILD_US as i64, 6),
+                e_speed,
+                e_accel,
+            },
         );
         #[cfg(feature = "with-pressure-advance")]
         let interpolated_coords = match extruder_advance.is_some() {
@@ -536,9 +577,9 @@ impl Stepper {
     }
 }
 
-/// Plans `gcode` (its moves, and the codes that change the extrusion: `M82`/`M83`, `M200`, `M900`,
-/// `M106`/`M107`, as the G-code processor does) while executing it, the planner running ahead of
-/// the motion
+/// Plans `gcode` (its moves, the firmware retraction `G10`/`G11`, and the codes that change the
+/// extrusion: `M82`/`M83`, `M200`, `M221`, `M900`, `M207`/`M208`, `M106`/`M107`, as the G-code
+/// processor does) while executing it, the planner running ahead of the motion
 async fn run(gcode: &str) -> Execution {
     let (queue, event_bus) = machine().await;
     let done = Cell::new(false);
@@ -567,6 +608,41 @@ async fn run(gcode: &str) -> Execution {
                 }
                 #[cfg(feature = "with-pressure-advance")]
                 processing::GCodeValue::M900(p) => cfg.set_pressure_advance(p.k.unwrap_or(math::ZERO)),
+                processing::GCodeValue::M221(p) => {
+                    cfg.set_flow_rate(p.s.and_then(|v| v.to_i32()).unwrap_or(100) as u16);
+                }
+                #[cfg(feature = "with-firmware-retraction")]
+                processing::GCodeValue::M207(p) => {
+                    let mut r = cfg.get_retraction();
+                    if let Some(s) = p.s {
+                        r.length = s.abs();
+                    }
+                    if let Some(f) = p.f.filter(|f| f.is_defined_positive()) {
+                        r.feed_rate = f / Real::from_lit(60, 0);
+                    }
+                    if let Some(z) = p.z {
+                        r.z_hop = z.abs();
+                    }
+                    cfg.set_retraction(r);
+                }
+                #[cfg(feature = "with-firmware-retraction")]
+                processing::GCodeValue::M208(p) => {
+                    let mut r = cfg.get_retraction();
+                    if let Some(s) = p.s {
+                        r.recover_extra = s;
+                    }
+                    if let Some(f) = p.f.filter(|f| f.is_defined_positive()) {
+                        r.recover_feed_rate = f / Real::from_lit(60, 0);
+                    }
+                    cfg.set_retraction(r);
+                }
+                #[cfg(feature = "with-firmware-retraction")]
+                value @ (processing::GCodeValue::G10 | processing::GCodeValue::G11) => {
+                    let gc = processing::GCodeCmd::new(order_num, None, value);
+                    if queue.plan(CommChannel::Internal, &gc, true, &event_bus).await.is_err() {
+                        panic!("line {n}: not planned: {text}");
+                    }
+                }
                 processing::GCodeValue::M106(p) => {
                     let actions = processing::GCodeProcessor::fan_actions(&p)
                         .unwrap_or_else(|| panic!("line {n}: unknown fan"));
@@ -992,14 +1068,335 @@ async fn arc_fitted_extrusion_extrudes_the_assumed_plastic() {
 }
 
 /// Arc-fitted extrusion with pressure advance: the plastic of the sequence, in total and per unit of
-/// time. Only the extruding arcs: the nozzle model of [check_per_time] (the output lagging the motor)
-/// does not hold for the retractions and recoveries, which pressure advance leaves alone
+/// time. Only the extruding arcs: the nozzle model of [check_per_time] (the output lagging the motor
+/// by the whole lead) does not hold for the retractions and recoveries, which are not advanced (see
+/// `motion::PressureAdvance::is_advanced`)
 #[cfg(all(feature = "with-arcs", feature = "with-volumetric-extrusion", feature = "with-pressure-advance"))]
 #[futures_test::test]
 async fn arc_fitted_extrusion_with_pressure_advance_extrudes_the_assumed_plastic() {
     let x = run(&arc_fitted_infill(false, Some(0.04))).await;
     check_total(&x);
     check_per_time(&x, 0.04, PA_BOUND + 0.05);
+}
+
+//#endregion
+
+//#region Retractions, wipes and extruder-only moves
+
+/// Whether each line of a sequence extrudes: `G1` (or an arc) along the bed (`X` or `Y`) with a
+/// positive `E` (relative, `M83`), the moves that are advanced. Not the other moves of the
+/// extruder (retractions, recovers, wipes, extruder-only moves, `G10`/`G11`)
+#[cfg(feature = "with-pressure-advance")]
+fn extruding_lines(gcode: &str) -> Vec<bool> {
+    gcode
+        .lines()
+        .map(|line| {
+            let words: Vec<&str> = line.split(';').next().unwrap_or("").split_whitespace().collect();
+            let e = words.iter().find(|w| w.starts_with('E')).and_then(|w| w[1..].parse::<f64>().ok());
+            matches!(words.first(), Some(&("G1" | "G2" | "G3")))
+                && words.iter().any(|w| w.starts_with('X') || w.starts_with('Y'))
+                && e.is_some_and(|e| e > 0.0)
+        })
+        .collect()
+}
+
+/// The extruder motor over the windows of the moves that do not extrude (see [extruding_lines]),
+/// the junction into them included: its peak speed (mm/s) and its peak acceleration from one window
+/// to the next (mm/s²). A step of quantization is 1 mm/s and 400 mm/s² here (400 steps/mm, 2.5 ms
+/// windows)
+#[cfg(feature = "with-pressure-advance")]
+fn motor_peaks_not_extruding(x: &Execution, extruding: &[bool]) -> (f64, f64) {
+    let (mut v_peak, mut a_peak) = (0.0f64, 0.0f64);
+    let (mut motor_prev, mut prev) = (0.0f64, None::<(f64, f64)>);
+    for w in &x.windows {
+        let v = (w.e_motor - motor_prev) / w.dt_s / E_STEPS_PER_MM;
+        if !extruding[w.line] {
+            v_peak = v_peak.max(v.abs());
+            if let Some((v0, dt0)) = prev {
+                a_peak = a_peak.max((v - v0).abs() / ((w.dt_s + dt0) / 2.0));
+            }
+        }
+        prev = Some((v, w.dt_s));
+        motor_prev = w.e_motor;
+    }
+    (v_peak, a_peak)
+}
+
+/// The retractions, wipes and extruder-only moves with pressure advance (`K` 0.5): not advanced,
+/// the extruder motor stays within its speed and acceleration (100 mm/s, 3000 mm/s², see
+/// `machine`), to a step of quantization, also where the lead of the extrusion before them is
+/// released, and ends at the filament of the sequence. With a wipe of one segment and of several,
+/// and with a retraction not chained to the extrusion before it (followed by a Z hop)
+#[cfg(feature = "with-pressure-advance")]
+#[futures_test::test]
+async fn the_retractions_and_wipes_with_pressure_advance_keep_within_the_extruder_motor() {
+    let start = "M900 K0.5\nM83\nG0 X10 Y10 Z0.2 F9000\nG1 X30 E1.0 F1800\n";
+    let end = "G0 X60 F9000\nG1 E3 F1500\nG1 X80 E1.0 F1800\n";
+    for (name, middle) in [
+        ("a wipe and a retraction", "G1 X25 E-1.5 F2700\nG1 E-1.5 F2700\n"),
+        ("a wipe of three segments and a retraction", "G1 X25 E-0.5 F2700\nG1 X25 Y12 E-0.2\nG1 X27 Y12 E-0.2\nG1 E-2.1\n"),
+        ("a retraction and a Z hop", "G1 E-3 F2700\nG1 Z0.6 F600\n"),
+    ] {
+        let gcode = format!("{start}{middle}{end}");
+        let x = run(&gcode).await;
+        let (v, a) = motor_peaks_not_extruding(&x, &extruding_lines(&gcode));
+        std::println!("  {name}: the extruder at {v:.0} mm/s and {a:.0} mm/s² at most");
+        check_total(&x);
+        assert!(v <= 100.0 + 1.0, "{name}: the extruder at {v} mm/s");
+        assert!(a <= 3000.0 + 400.0, "{name}: the extruder at {a} mm/s²");
+    }
+}
+
+/// The firmware retraction (`G10`/`G11`) with pressure advance, volumetric extrusion (`M200 D1.75`)
+/// and a flow rate (`M221 S90`): it retracts and recovers its length of filament (`M207 S`), as
+/// Marlin, neither a volume nor scaled by the flow, while the extrusions are both. At rest after it
+/// the motor is at its nominal position: the filament of the extrusion before it, minus 3 mm
+#[cfg(all(
+    feature = "with-pressure-advance",
+    feature = "with-volumetric-extrusion",
+    feature = "with-firmware-retraction"
+))]
+#[futures_test::test]
+async fn the_firmware_retraction_retracts_its_length_whatever_the_volumetric_extrusion_and_the_flow() {
+    let volume = format!("{:.5}", filament_area());
+    let gcode = format!(
+        "M900 K0.5\nM200 D{FILAMENT_DIAMETER}\nM221 S90\nM207 S3 F2700 Z0\nM208 S0 F1500\nM83\n\
+         G0 X10 Y10 Z0.2 F9000\nG1 X30 E{volume} F1800\nG10\nG0 X60 F9000\nG11\nG1 X80 E{volume} F1800\n"
+    );
+    let x = run(&gcode).await;
+    check_total(&x);
+    let motor_after = |code: &str| {
+        let line = gcode.lines().position(|l| l == code).unwrap();
+        x.windows.iter().filter(|w| w.line == line).last().unwrap().e_motor
+    };
+    // 1 mm of filament at 90 %, then back 3 mm, then forward 3 mm
+    assert!((motor_after("G10") - (0.9 - 3.0) * E_STEPS_PER_MM).abs() <= 0.5, "after G10: {}", motor_after("G10"));
+    assert!((motor_after("G11") - 0.9 * E_STEPS_PER_MM).abs() <= 0.5, "after G11: {}", motor_after("G11"));
+}
+
+/// The firmware retraction with a Z lift (`M207 Z`): a single move of E and Z, whose speed is that of
+/// the filament (`M207 F`, `M208 F`), as Marlin, the lift along (Marlin lifts after it). It was
+/// applied to the path of the motion axes, as for any move along the bed: to the 0.4 mm of Z
+/// instead of the 3 mm of filament, so the extruder ran up to `F·3/0.4` (its own limits, 41 mm/s
+/// instead of 25 here). Without pressure advance (`K` 0)
+#[cfg(feature = "with-firmware-retraction")]
+#[futures_test::test]
+async fn the_firmware_retraction_with_a_z_lift_keeps_its_speeds() {
+    let gcode = "M207 S3 F1500 Z0.4\nM208 S0 F600\nM83\nG0 X10 Y10 Z0.2 F9000\nG10\nG0 X60 F9000\nG11\n";
+    let x = run(gcode).await;
+    check_total(&x);
+    for (code, feed) in [("G10", 25.0), ("G11", 10.0)] {
+        let line = gcode.lines().position(|l| l == code).unwrap();
+        let mut motor_prev = 0.0;
+        let mut peak = 0.0f64;
+        for w in &x.windows {
+            if w.line == line {
+                peak = peak.max(((w.e_motor - motor_prev) / w.dt_s / E_STEPS_PER_MM).abs());
+            }
+            motor_prev = w.e_motor;
+        }
+        std::println!("  {code}: the extruder at {peak:.0} mm/s at most, its speed {feed} mm/s");
+        // Its speed reached (3 mm), within a step of quantization (1 mm/s)
+        assert!((peak - feed).abs() <= 1.0, "{code}: the extruder at {peak} mm/s, its speed {feed} mm/s");
+    }
+}
+
+/// How far the extruder motor goes beyond where the move of `code` ends (mm): forward (`true`, a
+/// recover: the filament pushed past the refilled nozzle) or backward (a retraction)
+#[cfg(feature = "with-pressure-advance")]
+fn overshoot_mm(x: &Execution, gcode: &str, code: &str, forward: bool) -> f64 {
+    let line = gcode.lines().position(|l| l == code).unwrap();
+    let motor: Vec<f64> = x.windows.iter().filter(|w| w.line == line).map(|w| w.e_motor).collect();
+    let end = *motor.last().unwrap();
+    let beyond = match forward {
+        true => motor.iter().fold(f64::MIN, |m, e| m.max(*e)) - end,
+        false => end - motor.iter().fold(f64::MAX, |m, e| m.min(*e)),
+    };
+    beyond / E_STEPS_PER_MM
+}
+
+/// A retraction and its recover with a small `K` (0.02 s, a direct drive; and 0.05 s), by the
+/// slicer (`G1 E`) or by the firmware (`G10`/`G11`), with and without volumetric extrusion (the
+/// `E` of the slicer in mm³): the extruder motor does not go beyond where they end. A recover that
+/// overshoots pushes plastic out of the nozzle it refills (a blob where the next line starts) and
+/// pulls back after it: advanced (their lead `K` times the whole speed of the filament), the
+/// recover went 0.065 mm past its end at K 0.02 and 0.415 mm at K 0.05 (~1 mm³, a blob at every
+/// seam), the retraction alike backwards. With `K` 0 the motion is the one without pressure
+/// advance: the filament at every window is the nominal one (to the closest step)
+#[cfg(all(feature = "with-pressure-advance", feature = "with-firmware-retraction", feature = "with-volumetric-extrusion"))]
+#[futures_test::test]
+async fn a_small_k_does_not_overshoot_the_retractions_and_recovers() {
+    let mut failures = Vec::new();
+    for k in [0.0, 0.02, 0.05] {
+        for volumetric in [false, true] {
+            let (setup, scale) = match volumetric {
+                true => ("M200 D1.75\n", filament_area()),
+                false => ("", 1.0),
+            };
+            let (e_line, e_retract) = (format!("{:.4}", 1.0 * scale), format!("{:.4}", 0.8 * scale));
+            for (name, retract, recover) in [
+                ("slicer", format!("G1 E-{e_retract} F2100"), format!("G1 E{e_retract} F2100")),
+                ("firmware", "G10".into(), "G11".into()),
+            ] {
+                let gcode = format!(
+                    "M900 K{k}\n{setup}M207 S0.8 F2100 Z0\nM208 S0 F2100\nM83\nG0 X10 Y10 Z0.2 F9000\n\
+                     G1 X30 E{e_line} F1800\n{retract}\nG0 X60 F9000\n{recover}\nG1 X80 E{e_line} F1800\n"
+                );
+                let x = run(&gcode).await;
+                check_total(&x);
+                if k == 0.0 {
+                    check_per_time(&x, 0.0, 0.5 + 1.0e-3);
+                }
+                let back = overshoot_mm(&x, &gcode, &retract, false);
+                let forward = overshoot_mm(&x, &gcode, &recover, true);
+                std::println!(
+                    "  K {k}, {name} retraction, volumetric {volumetric}: the motor {back:.3} mm beyond the retraction, {forward:.3} mm beyond the recover"
+                );
+                // A step of quantization at most
+                if back > 1.0 / E_STEPS_PER_MM || forward > 1.0 / E_STEPS_PER_MM {
+                    failures.push(format!("K {k} {name} volumetric {volumetric}: {back:.3} mm back, {forward:.3} mm forward"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the motor beyond the retractions and recovers: {failures:#?}");
+}
+
+//#endregion
+
+//#region Junctions of a straight line
+
+/// A straight line along X at 150 mm/s whose moves extrude differently (`M83`, mm of filament per
+/// mm of path): 0.075, none (a travel), 0.025, 0.1 and 0.075 again
+const STRAIGHT_LINE_OF_DISCONTINUOUS_EXTRUSIONS: &str =
+    "M83\nG0 X10 Y10 Z0.2 F9000\nG1 X50 E3.0 F9000\nG1 X70\nG1 X90 E0.5\nG1 X110 E2.0\nG1 X150 E3.0\n";
+
+/// The extruder is not a direction of the path (see `motion::junction_projection`): a straight
+/// line whose moves extrude differently (a travel among the extrusions, a change of line width) is
+/// crossed at its speed, not slowed down where the extrusion changes. With the extruder in the
+/// projection of the junctions, those into the travel and into the wider line were crossed at
+/// 93 mm/s instead of 150 (their velocity jump, `M205 X7`, see `machine`)
+#[futures_test::test]
+async fn a_straight_line_of_discontinuous_extrusions_keeps_its_speed_at_the_junctions() {
+    let x = run(STRAIGHT_LINE_OF_DISCONTINUOUS_EXTRUSIONS).await;
+    check_total(&x);
+    // The windows of the inner moves (lines 3 to 5): every junction of the line but its ends
+    let slowest = x
+        .windows
+        .iter()
+        .filter(|w| (3..=5).contains(&w.line))
+        .map(|w| w.v_mean)
+        .fold(f64::MAX, f64::min);
+    std::println!("  the slowest window of the inner moves: {slowest:.2} mm/s");
+    assert!(slowest > 150.0 * 0.98, "slowed down along a straight line: {slowest:.2} mm/s");
+}
+
+//#endregion
+
+//#region The lead released along a travel
+
+/// The extruder motor at the end of the last window of `line` minus its nominal position (steps)
+#[cfg(feature = "with-pressure-advance")]
+fn lead_at_the_end_of(x: &Execution, line: usize) -> f64 {
+    x.windows.iter().filter(|w| w.line == line).last().map_or(0.0, |w| w.e_motor - w.e_nominal)
+}
+
+/// The lead of an extrusion at 100 mm/s, released along the travel after it (collinear: the
+/// junction at speed), with pressure advance `K` 0.5 and 0.05 (a direct drive): the extruder motor
+/// stays within its speed and acceleration (100 mm/s, 3000 mm/s², see `machine`), to a step of
+/// quantization. Along a 30 mm travel the motor is back at its nominal position before its end.
+/// Along a 1 mm one between two extrusions at speed (10 ms: too short to release it within the
+/// motor) it releases what the motor can, and most of the lead is carried to the next extrusion,
+/// which needs it. Released in two sampling windows (as before) the motor reached ~500 mm/s and
+/// ~210000 mm/s² at K 0.5, and ~23000 mm/s² at K 0.05
+#[cfg(feature = "with-pressure-advance")]
+#[futures_test::test]
+async fn the_lead_is_released_along_a_travel_within_the_extruder_motor() {
+    let mut failures = Vec::new();
+    for k in [0.05, 0.5] {
+        for (name, travel, next, released) in [
+            ("a 30 mm travel", "G1 X60 F6000", "G1 X90 E1.0 F1800", true),
+            ("a 1 mm travel", "G1 X31 F6000", "G1 X90 E3.0 F6000", false),
+        ] {
+            let gcode = format!("M900 K{k}\nM83\nG0 X10 Y10 Z0.2 F9000\nG1 X30 E1.0 F6000\n{travel}\n{next}\n");
+            let x = run(&gcode).await;
+            let (v, a) = motor_peaks_not_extruding(&x, &extruding_lines(&gcode));
+            let (lead, left) = (lead_at_the_end_of(&x, 3), lead_at_the_end_of(&x, 4));
+            std::println!(
+                "  K {k}, {name}: the extruder at {v:.0} mm/s and {a:.0} mm/s² at most, {lead:.0} steps of lead at its start, {left:.0} at its end"
+            );
+            check_total(&x);
+            if v > 100.0 + 1.0 || a > 3000.0 + 400.0 {
+                failures.push(format!("K {k}, {name}: {v:.0} mm/s, {a:.0} mm/s²"));
+            }
+            match released {
+                true if left.abs() > 0.5 + 1.0e-3 => failures.push(format!("K {k}, {name}: {left:.1} steps of lead left")),
+                false if left < 0.5 * lead => failures.push(format!("K {k}, {name}: {left:.1} of {lead:.1} steps carried")),
+                _ => {}
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the lead released along the travels: {failures:#?}");
+}
+
+//#endregion
+
+//#region The units of K
+
+/// The lead of the extruder motor (steps) along the cruise of `line` (the windows at `speed` mm/s,
+/// within 1%): its median, the motor minus the nominal extrusion
+#[cfg(feature = "with-pressure-advance")]
+fn lead_at_cruise(x: &Execution, line: usize, speed: f64) -> Option<f64> {
+    let mut leads: Vec<f64> = x
+        .windows
+        .iter()
+        .filter(|w| w.line == line && (w.v_mean - speed).abs() <= speed * 0.01)
+        .map(|w| w.e_motor - w.e_nominal)
+        .collect();
+    leads.sort_by(|a, b| a.total_cmp(b));
+    leads.get(leads.len() / 2).copied()
+}
+
+/// `K` is in seconds (`M900 K`, `M572 S`, as Klipper's `pressure_advance` and RepRapFirmware): at a
+/// steady speed the extruder motor leads its nominal position by `K` seconds of the filament feed,
+/// `K · ė` mm of filament (`ė`: mm/s of filament). The feed is the one of the filament after the
+/// flow (`M221`) and, with volumetric `E` words (`M200 D`, mm³), after their conversion to
+/// filament: the same line extrudes the same filament (and leads alike) whether its `E` is in mm or
+/// in mm³. A line of 100 mm at 50 mm/s extruding 3.3 mm of filament (ė = 1.65 mm/s): 33 steps
+/// (0.0825 mm, at 400 steps/mm) with `K` 0.05 s, 330 steps (0.825 mm) with 0.5 s
+#[cfg(feature = "with-pressure-advance")]
+#[futures_test::test]
+async fn the_lead_is_k_seconds_of_the_filament_feed() {
+    let (length, speed, filament) = (100.0, 50.0, 3.3);
+    #[allow(unused_mut)]
+    let mut cases = vec![
+        // (what, the G-code before the line, its E word, the filament it feeds)
+        ("filament mm", String::new(), filament, filament),
+        ("filament mm, M221 S110", "M221 S110\n".to_string(), filament, filament * 1.1),
+    ];
+    #[cfg(feature = "with-volumetric-extrusion")]
+    cases.push(("volumetric mm³", format!("M200 D{FILAMENT_DIAMETER}\n"), filament * filament_area(), filament));
+    let mut failures = Vec::new();
+    for k in [0.05, 0.5] {
+        for (what, setup, e, fed) in cases.iter() {
+            let gcode = format!("M900 K{k}\nM83\n{setup}G0 X10 Y10 Z0.2 F9000\nG1 X{} E{e:.5} F{}\n", 10.0 + length, speed * 60.0);
+            let x = run(&gcode).await;
+            check_total(&x);
+            let line = gcode.lines().count() - 1;
+            let feed = fed / length * speed;
+            let expected = k * feed * E_STEPS_PER_MM;
+            let lead = lead_at_cruise(&x, line, speed);
+            std::println!(
+                "  K {k} s, {what}: ė {feed:.3} mm/s of filament, lead {:?} steps (K·ė: {expected:.1} steps, {:.4} mm)",
+                lead.map(|l| (l * 10.0).round() / 10.0),
+                k * feed
+            );
+            if !lead.is_some_and(|l| (l - expected).abs() <= 1.0) {
+                failures.push(format!("K {k}, {what}: {lead:?} steps instead of {expected:.1}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the lead at cruise is K·ė: {failures:#?}");
 }
 
 //#endregion

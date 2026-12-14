@@ -7,7 +7,9 @@ use leptos::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use studio_core::catalog::{ParamKind, ParamValue};
 use studio_core::footprint::Slope;
+use studio_core::BuildSpec;
 use studio_core::layout::{self, Columns, Derived, PANELS, Panel, Row};
+use studio_core::machine::{Kinematics, Purpose};
 use studio_core::settings::runtime_code;
 use studio_core::spec::{check_value, parse_number};
 use studio_core::validate;
@@ -63,6 +65,10 @@ enum RowView {
         notes: Vec<(String, String)>,
     },
     Derived(Derived),
+    /// The extrusion calculator (FDM)
+    Extrusion,
+    /// The run current calculator (Trinamic drivers)
+    RunCurrent,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,11 +196,30 @@ fn build_panels(studio: Studio) -> Vec<PanelView> {
                                         rows.push(RowView::Derived(*d));
                                     }
                                 }
+                                // Only on an FDM printer: the steps of a motion axis and of E
+                                Row::Extrusion => {
+                                    let steps = ["DEFAULT_UNITS_PER_WU", "DEFAULT_MICRO_STEPS_PER_AXIS"]
+                                        .iter()
+                                        .all(|n| r.catalog.param(n).is_some_and(|p| r.default_value(p).is_some()));
+                                    if r.purpose() == Some(Purpose::Fdm) && r.has_feature("with-e-axis") && steps {
+                                        rows.push(RowView::Extrusion);
+                                    }
+                                }
+                                // With the run current of the Trinamic drivers, on linear axes
+                                Row::RunCurrent => {
+                                    let present = ["TRINAMIC_RUN_CURRENT_MA", "DEFAULT_UNITS_PER_WU", "DEFAULT_MICRO_STEPS_PER_AXIS"]
+                                        .iter()
+                                        .all(|n| r.catalog.param(n).is_some_and(|p| r.default_value(p).is_some()));
+                                    let linear = matches!(r.kinematics(), Kinematics::Cartesian | Kinematics::CoreXy);
+                                    if present && linear && infos.contains_key("TRINAMIC_RUN_CURRENT_MA") {
+                                        rows.push(RowView::RunCurrent);
+                                    }
+                                }
                             }
                         }
                         scalars = panel.scalars.iter().filter_map(|n| infos.get(*n).cloned()).collect();
                     }
-                    if rows.iter().all(|r| matches!(r, RowView::Derived(_))) && scalars.is_empty() {
+                    if rows.iter().all(|r| matches!(r, RowView::Derived(_) | RowView::Extrusion | RowView::RunCurrent)) && scalars.is_empty() {
                         return None;
                     }
                     let columns: Vec<(String, String)> = match panel.columns {
@@ -211,7 +236,7 @@ fn build_panels(studio: Studio) -> Vec<PanelView> {
                                         keys.extend(cells.iter().map(|(c, _)| c.clone()));
                                         keys.extend(notes.iter().map(|(c, _)| c.clone()));
                                     }
-                                    RowView::Derived(_) => {}
+                                    RowView::Derived(_) | RowView::Extrusion | RowView::RunCurrent => {}
                                 }
                             }
                             let mut keys: Vec<String> = keys.into_iter().collect();
@@ -231,7 +256,7 @@ fn build_panels(studio: Studio) -> Vec<PanelView> {
                         match row {
                             RowView::Vector(info) => names.push(info.name.clone()),
                             RowView::Cells { cells, .. } => names.extend(cells.iter().map(|(_, i)| i.name.clone())),
-                            RowView::Derived(_) => {}
+                            RowView::Derived(_) | RowView::Extrusion | RowView::RunCurrent => {}
                         }
                     }
                     names.extend(scalars.iter().map(|i| i.name.clone()));
@@ -255,7 +280,8 @@ pub fn ParamsPage() -> impl IntoView {
             s.as_ref().map(|s| {
                 // The travel too: the default of the Z probe point is its center
                 let travel = [studio_core::geometry::WORLD_SIZE, studio_core::geometry::HOMING_POINT].map(|n| format!("{:?}", s.overrides.get(n)));
-                (s.board.clone(), s.profile.clone(), s.extra_features.clone(), s.removed_features.clone(), travel)
+                // The purpose too: the extrusion calculator is an FDM printer's
+                (s.board.clone(), s.profile.clone(), s.extra_features.clone(), s.removed_features.clone(), travel, s.purpose)
             })
         })
     });
@@ -411,6 +437,8 @@ fn matrix(view: &PanelView) -> impl IntoView + use<> {
                     view! { <CellsRow label=label cells=cells choices=choices notes=notes columns=columns /> }.into_any()
                 }
                 RowView::Derived(d) => view! { <DerivedRow derived=d columns=columns /> }.into_any(),
+                RowView::Extrusion => view! { <crate::pages::extrusion::ExtrusionCalc /> }.into_any(),
+                RowView::RunCurrent => view! { <crate::pages::run_current::RunCurrentCalc /> }.into_any(),
             }
         })
         .collect_view();
@@ -571,23 +599,7 @@ fn axis_input(studio: Studio, info: &Info, axis: &str, default: String) -> impl 
     };
     let set = {
         let (name, axis, default) = (name.clone(), axis.clone(), default.clone());
-        move |value: String| {
-            let value = value.trim().to_string();
-            studio.update_spec(|s| {
-                let mut values = match s.overrides.remove(&name) {
-                    Some(ParamValue::Vector(values)) => values,
-                    _ => BTreeMap::new(),
-                };
-                if value.is_empty() || same_value(&value, &default) {
-                    values.remove(&axis);
-                } else {
-                    values.insert(axis.clone(), value);
-                }
-                if !values.is_empty() {
-                    s.overrides.insert(name.clone(), ParamValue::Vector(values));
-                }
-            });
-        }
+        move |value: String| studio.update_spec(|s| set_axis_value(s, &name, &axis, &value, &default))
     };
     let shown = default.clone();
     let changed = {
@@ -608,6 +620,24 @@ fn axis_input(studio: Studio, info: &Info, axis: &str, default: String) -> impl 
                 on:change=move |ev| set(event_target_value(&ev))
             />
         </div>
+    }
+}
+
+/// Sets the value of an axis of a vector parameter: an empty one, or the default, drops its
+/// override (and the override of the parameter with the last one)
+pub(crate) fn set_axis_value(spec: &mut BuildSpec, name: &str, axis: &str, value: &str, default: &str) {
+    let value = value.trim();
+    let mut values = match spec.overrides.remove(name) {
+        Some(ParamValue::Vector(values)) => values,
+        _ => BTreeMap::new(),
+    };
+    if value.is_empty() || same_value(value, default) {
+        values.remove(axis);
+    } else {
+        values.insert(axis.to_string(), value.to_string());
+    }
+    if !values.is_empty() {
+        spec.overrides.insert(name.to_string(), ParamValue::Vector(values));
     }
 }
 

@@ -460,6 +460,13 @@ where
         &mut self.config
     }
 
+    /// Test hook: the heating watch armed, if any: its deadline and the lowest temperature read
+    /// since it was armed (when armed again after a deadline, the reading checked there)
+    #[cfg(test)]
+    pub fn heating_watch(&self) -> Option<(embassy_time::Instant, f32)> {
+        self.watch.as_ref().map(|w| (w.deadline, w.lowest))
+    }
+
     /// The latched fault, if any
     pub fn fault(&self) -> Option<HeaterFault> {
         self.fault
@@ -780,6 +787,14 @@ where
             .send(Completed(action, self.current_channel, order_num))
             .await;
         self.current_channel = CommChannel::Internal;
+    }
+
+    /// Ends the wait for the target (`M108`): the command that waits (`M109`, `M190`, `M191`) is
+    /// answered now, the target kept
+    pub async fn break_wait(&mut self) {
+        if self.is_awaited() {
+            self.flush_notification(self.defer_action, self.pending_order_num).await;
+        }
     }
 
     pub fn is_awaited(&self) -> bool {

@@ -124,6 +124,12 @@ pub fn parse_m801<S: AsRef<str>>(lines: &[S]) -> Vec<Bench> {
         .collect()
 }
 
+/// Why the board skipped the micro-benchmarks of `M801` (`echo:M801 skipped: the benchmarks need
+/// 4096 bytes of stack`): too little stack left for them in its build, which they would overflow
+pub fn m801_skipped<S: AsRef<str>>(lines: &[S]) -> Option<String> {
+    lines.iter().find_map(|line| line.as_ref().trim().strip_prefix("echo:M801 skipped: ").map(|why| why.trim().to_string()))
+}
+
 fn bench(benches: &[Bench], name: &str) -> Option<f64> {
     benches.iter().find(|b| b.name == name).map(|b| b.value).filter(|v| *v > 0.0)
 }
@@ -557,6 +563,11 @@ ok";
         assert_eq!(b[4].unit, "");
         assert_eq!(bench_timing(&b), Some(Timing { clock: 40000.0, sampling: 125.0, queue: None, windows: None }));
         assert!(parse_m801(&["echo:M801: build with the mcu-bench feature"]).is_empty());
+        // Skipped for lack of stack: the reason, and no figure from it
+        let skipped = ["echo:M801 step clock: 40000 Hz", "echo:M801 stack left: 2100 bytes", "echo:M801 skipped: the benchmarks need 4096 bytes of stack"];
+        assert_eq!(m801_skipped(&skipped).as_deref(), Some("the benchmarks need 4096 bytes of stack"));
+        assert!(!parse_m801(&skipped).iter().any(|b| b.name == "skipped"));
+        assert_eq!(m801_skipped(&["echo:M801 stack left: 9292 bytes"]), None);
     }
 
     fn skr() -> Vec<Axis> {

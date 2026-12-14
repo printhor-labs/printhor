@@ -124,7 +124,7 @@ embedded-alloc = { version = "0.7.0", default-features = false, features = ["llf
 
 embedded-io-async = { version = "0.7.0", default-features = false, optional = true, features = [] }
 
-async-gcode = { package = "printhor-async-gcode", version = "0.5.0", path = "../../libs/async-gcode", default-features = false, features = ["parse-trailing-comment", "parse-checksum", "optional-value", "string-value"] }
+async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../../libs/async-gcode", default-features = false, features = ["parse-trailing-comment", "parse-checksum", "optional-value", "string-value"] }
 
 cfg-if = { version = "1.0.0" }
 const_env = { version = "0.1.5" }

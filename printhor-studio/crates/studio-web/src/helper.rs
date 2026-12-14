@@ -121,6 +121,22 @@ impl Helper {
         self.link.with(|l| matches!(l, Link::Connected(_)))
     }
 
+    /// The WebSocket where the browser simulator attaches its USB port (the token in its query: a
+    /// browser WebSocket sends no custom header). `None` without a helper connected
+    pub fn sim_device_url(&self) -> Option<String> {
+        if !self.link.with_untracked(|l| matches!(l, Link::Connected(_))) {
+            return None;
+        }
+        let address = self.address.get_untracked();
+        let base = address.trim().trim_end_matches('/');
+        let ws = match (base.strip_prefix("https://"), base.strip_prefix("http://")) {
+            (Some(rest), _) => format!("wss://{rest}"),
+            (None, Some(rest)) => format!("ws://{rest}"),
+            (None, None) => return None,
+        };
+        Some(format!("{ws}{}?token={}", studio_core::helper::SIM_DEVICE_PATH, self.token_now()))
+    }
+
     pub fn is_building(&self) -> bool {
         self.build.with(|b| b.as_ref().is_some_and(|b| b.state == BuildState::Running))
     }

@@ -110,6 +110,36 @@ const JOINT_SPACE_CORNERS: bool = cfg!(any(
     feature = "with-joint-space-corners"
 ));
 
+/// The projection `cos θ` of the directions of two consecutive moves at their junction (`prev` and
+/// `next`: their unit vectors), the angle the path turns there (see [corner_speed_factor]): of the
+/// motion axes only. The extruder is not a direction of the path: how much a move extrudes (nothing
+/// on a travel, another ratio on another line width) does not turn it, so a straight line whose
+/// moves extrude differently is straight (`1`). With the extruder in it, such a junction turned by
+/// the change of the ratio, and its velocity jump (`M205 X`) slowed it down: 93 instead of 150 mm/s
+/// along a line of extrusions and a travel (`motion/extrusion_tests.rs`).
+///
+/// A move of the extruder alone (a retraction, a recover) has no direction in the motion axes: at
+/// its junction with a move of theirs they start or stop (`0`), and between two of them the
+/// directions of the extruder are projected (the same one, or a reversal)
+pub fn junction_projection(prev: &math::TVector<Real>, next: &math::TVector<Real>) -> Real {
+    #[cfg(feature = "with-e-axis")]
+    if prev.get_coord(hwa::CoordSel::E).is_some() || next.get_coord(hwa::CoordSel::E).is_some() {
+        let axes = hwa::CoordSel::motion_relevant_axis();
+        let (p, n) = (prev.selecting(axes), next.selecting(axes));
+        let (pp, nn) = (p.scalar_product(p), n.scalar_product(n));
+        return match (pp.is_defined_positive(), nn.is_defined_positive()) {
+            // The motion axes of both, normalized (the extruder took a part of their unit vectors)
+            (true, true) => match (pp * nn).sqrt() {
+                Some(norm) if norm.is_defined_positive() => p.scalar_product(n) / norm,
+                _ => math::ZERO,
+            },
+            (false, false) => prev.scalar_product(*next),
+            _ => math::ZERO,
+        };
+    }
+    prev.scalar_projection(*next)
+}
+
 /// Throughput slowdown (in the spirit of Marlin's `SLOWDOWN`): the target speed of a new move so
 /// that the planner, which needs `producer_period_s` per move, keeps the queue half full.
 ///
@@ -882,8 +912,9 @@ fn ramp_position(v0: Real, v1: Real, v: Real, a: Real, j: Real) -> Real {
 }
 
 /// Speed limit (cap) of the junction between `older` and `seg`: the lowest of their target speeds
-/// scaled by the corner projection (≈1 collinear, 0 at a 90° corner), and never below the rest
-/// speed of the junction (both segments start, stop and therefore turn at it instantly)
+/// scaled by the corner projection (of the motion axes, see [junction_projection]: ≈1 collinear, 0
+/// at a 90° corner), and never below the rest speed of the junction (both segments start, stop
+/// and therefore turn at it instantly)
 #[inline]
 fn junction_cap(older: &hwa::controllers::Segment, seg: &hwa::controllers::Segment) -> Real {
     (older.speed_target_su_s.min(seg.speed_target_su_s) * seg.proj_prev.max(math::ZERO))
@@ -968,8 +999,9 @@ fn chain_window(rb: &RingBuffer, used: u8) -> Result<u8, ()> {
 /// over the window of segments the new one can influence (see `chain_window`):
 ///
 /// 1. **Caps**: each junction is limited by the target speed of both sides, scaled by the corner
-///    projection (≈1 collinear, 0 at a 90° corner), and never below the rest speed of the
-///    junction (the segments start, stop and therefore turn at it instantly).
+///    projection (of the motion axes, see [junction_projection]: ≈1 collinear, 0 at a 90° corner),
+///    and never below the rest speed of the junction (the segments start, stop and therefore turn
+///    at it instantly).
 /// 2. **Backward pass** (newest → oldest) from the exit of the newest segment (the stop at the end
 ///    of the plan): each junction is limited to the speed from which the plan can brake to the
 ///    last cap-limited junction (the *anchor*) over the displacement in between, as a single ramp.
@@ -1810,6 +1842,52 @@ mod tests {
         } else {
             assert_eq!(v135, math::ZERO);
         }
+    }
+
+    /// A unit vector in the X/Y plane and the extruder (`e`: mm of filament per mm of path)
+    fn direction(x: f32, y: f32, _e: f32) -> math::TVector<Real> {
+        let set = |v: f32| if v == 0.0 { None } else { Some(Real::from_f32(v)) };
+        let v = math::TVector::new()
+            .with_coord(hwa::CoordSel::X, set(x))
+            .with_coord(hwa::CoordSel::Y, set(y));
+        #[cfg(feature = "with-e-axis")]
+        let v = v.with_coord(hwa::CoordSel::E, set(_e));
+        v.unit()
+    }
+
+    fn assert_projection(prev: math::TVector<Real>, next: math::TVector<Real>, expected: f32, what: &str) {
+        let p = junction_projection(&prev, &next);
+        assert!((p - Real::from_f32(expected)).abs() < Real::from_f32(1.0e-4), "{}: {:?}", what, p);
+    }
+
+    /// Without the extruder, the projection of the unit vectors (as before)
+    #[test]
+    fn test_junction_projection_of_the_motion_axes() {
+        let (x, diagonal) = (direction(1.0, 0.0, 0.0), direction(1.0, 1.0, 0.0));
+        assert_eq!(junction_projection(&x, &diagonal), x.scalar_projection(diagonal));
+        assert_projection(x, x, 1.0, "collinear");
+        assert_projection(x, direction(0.0, 1.0, 0.0), 0.0, "90°");
+        assert_projection(x, direction(-1.0, 0.0, 0.0), -1.0, "a reversal");
+    }
+
+    /// The extruder does not turn the path: a straight line is straight whatever its moves extrude,
+    /// a corner keeps its angle, and a move of the extruder alone stops the motion axes at its
+    /// junction with a move of theirs (two of them are chained along the extruder)
+    #[cfg(feature = "with-e-axis")]
+    #[test]
+    fn test_junction_projection_excludes_the_extruder() {
+        let x = |e| direction(1.0, 0.0, e);
+        assert_projection(x(0.075), x(0.0), 1.0, "an extrusion and a travel");
+        assert_projection(x(0.0), x(0.025), 1.0, "a travel and an extrusion");
+        assert_projection(x(0.025), x(0.1), 1.0, "two line widths");
+        assert_projection(x(0.035), x(-0.4), 1.0, "an extrusion and a wipe");
+        assert_projection(x(0.075), direction(0.0, 1.0, 0.075), 0.0, "90°");
+        assert_projection(x(0.1), direction(1.0, 3.0f32.sqrt(), 0.02), 0.5, "60°");
+        let (retract, recover) = (direction(0.0, 0.0, -1.0), direction(0.0, 0.0, 1.0));
+        assert_projection(x(0.075), retract, 0.0, "an extrusion and a retraction");
+        assert_projection(recover, x(0.075), 0.0, "a recover and an extrusion");
+        assert_projection(retract, retract, 1.0, "two retractions");
+        assert_projection(retract, recover, -1.0, "a retraction and a recover");
     }
 
     fn create_test_segment(

@@ -43,10 +43,10 @@ default of the base: the code it moves to RAM is in the image too, copied at sta
 |-----------------------------------------------------------|---------------|-------------|
 | `skr_mini_e3_v3_base` (the board alone, no motion)        | 60.0 KB       | 65.4 KB     |
 | The FDM printer above                                     | 181.8 KB      | 191.3 KB    |
-| [P3Steel](../../firmwares/P3Steel-skr_mini_e3_v3.conf) (published, Qfplib-M0) | 260.1 KB      | -           |
+| [P3Steel](../../firmwares/P3Steel-skr_mini_e3_v3.conf) (published, Qfplib-M0) | 272.1 KB      | -           |
 
-The P3Steel build is the complete configuration of a real machine (BLTouch probe, SD card print
-jobs, Marlin protocol for a BTT TFT35, pressure advance, input shaping, PS-ON...), with its
+The P3Steel build is the complete configuration of a real machine (BLTouch probe and bed mesh, SD
+card print jobs, Marlin protocol for a BTT TFT35, pressure advance, input shaping, PS-ON...), with its
 build-time parameters. It is built (into `dist/`) with:
 
 ```shell
@@ -136,8 +136,8 @@ compare, and that match loads the next time of its ring:
   coolant (both on TIM15). The laser on PA8 is: it runs on LPTIM2, not on PA8's TIM1_CH1.
 - Build parameters: `STEP_PULSE_MODE` (`edge` with `with-trinamic`, else `pulsed`),
   `STEP_PULSE_WIDTH_NS` (2000), `STEP_ENGINE_RING_ENTRIES` (64 per motor: 768 bytes),
-  `MAX_STEP_RATE` (28000 edge, 24000 pulsed: the cap measured before the streams, kept until they
-  are measured).
+  `MAX_STEP_RATE` (36000 edge, the worst ceiling measured before the streams, without margin;
+  24000 pulsed, the cap measured then; both kept until the streams are measured).
 - `M800` prints its counters (windows stretched, underruns, parks, motor-ticks and the busy time of
   its interrupt).
 

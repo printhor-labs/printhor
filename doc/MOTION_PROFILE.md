@@ -30,7 +30,12 @@ move).
 * **Junction speeds**: a junction between two moves is limited by the projection of their
   directions, $\cos\theta$ (none above 90°), and by the largest velocity jump of the corner
   (`M205 X`): the velocity vector changes direction at once there, $|\Delta \vec v| =
-  2v\sin(\theta/2) \le \Delta v_{max}$. Then the speeds are propagated backwards and forwards so
+  2v\sin(\theta/2) \le \Delta v_{max}$. The directions are those of the motion axes, the extruder
+  excluded: how much a move extrudes does not turn the path, so a straight line whose moves
+  extrude differently (a travel among extrusions, a change of line width) is crossed at its speed.
+  A move of the extruder alone (a retraction, a recover) has no direction there: the motion axes
+  stop at its junction with a move of theirs, and two such moves are chained along the extruder.
+  Then the speeds are propagated backwards and forwards so
   that every segment can brake (and accelerate) within its length.
 * **Junction accelerations**: once the junction speeds are final, each junction gets the
   acceleration implied by the velocity along the path, $a = v\,\frac{dv}{ds}$, with $\frac{dv}{ds}$

@@ -549,3 +549,36 @@ async fn host_requests_are_deferred_until_the_target_is_reached() {
     ));
 }
 
+
+#[futures_test::test]
+async fn a_wait_is_broken_with_the_target_kept() {
+    let (mut h, defer_channel, _) = heater(0);
+    let host = CommChannel::SerialPort2;
+    // Nothing waits: nothing answered
+    h.break_wait().await;
+    assert!(defer_channel.try_receive().is_err());
+
+    // M109 S200 from the host, far from the target, then M108: answered now, still heating
+    h.set_current_temp(25.0);
+    assert_eq!(
+        h.set_target_temp(host, DeferAction::HotEndTemperature, 200.0, 13, false).await,
+        Ok(true)
+    );
+    assert!(matches!(
+        defer_channel.try_receive(),
+        Ok(hwa::DeferEvent::AwaitRequested(_, _, 13))
+    ));
+    h.break_wait().await;
+    assert!(!h.is_awaited());
+    match defer_channel.try_receive() {
+        Ok(hwa::DeferEvent::Completed(DeferAction::HotEndTemperature, channel, 13)) => {
+            assert_eq!(channel, host)
+        }
+        _ => panic!("the wait was not answered"),
+    }
+    assert!(h.is_on());
+    assert_eq!(h.get_target_temp(), 200.0);
+    // Once: a second M108 answers nothing more
+    h.break_wait().await;
+    assert!(defer_channel.try_receive().is_err());
+}

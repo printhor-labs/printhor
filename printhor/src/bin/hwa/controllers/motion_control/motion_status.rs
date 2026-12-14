@@ -5,6 +5,36 @@ use hwa::math::{CoordSel, Real, TVector};
 #[allow(unused)]
 use hwa::{Contract, HwiContract};
 
+/// The projection of a world position (logical: the G-code coordinates, `M114`) to the space of
+/// the motors. Two stages:
+///
+/// 1. The bed leveling (`with-mesh-leveling`, see `bed_mesh::level`): the logical position to
+///    the physical one (where the tool is in the frame), the height of the bed under the tool,
+///    relative to the probe point, added to its Z (faded with the height).
+/// 2. The kinematics of the machine ([HwiContract::project_to_space]: identity on a Cartesian, `A =
+///    X + Y`, `B = X − Y` on a Core-XY).
+///
+/// Without the bed leveling, the kinematics alone (the same code). Every position of the planner
+/// and of the reports goes through it (see [Position]); [space_to_world] is its inverse. A
+/// direction or a displacement is projected by the kinematics alone (the leveling is not linear)
+#[inline(always)]
+pub fn world_to_space(world: &TVector<Real>) -> Result<TVector<Real>, ()> {
+    #[cfg(feature = "with-mesh-leveling")]
+    let world = &super::bed_mesh::level(world);
+    Contract.project_to_space(world)
+}
+
+/// The projection of a position of the motors (space) to the world (logical), the inverse of
+/// [world_to_space]: the inverse kinematics ([HwiContract::project_to_world]), then the bed leveling
+/// taken out (`with-mesh-leveling`, see `bed_mesh::unlevel`)
+#[inline(always)]
+pub fn space_to_world(space: &TVector<Real>) -> Result<TVector<Real>, ()> {
+    let world = Contract.project_to_world(space);
+    #[cfg(feature = "with-mesh-leveling")]
+    let world = world.map(|w| super::bed_mesh::unlevel(&w));
+    world
+}
+
 #[derive(Clone, Copy)]
 /// A position in world and workspace coordinates
 ///
@@ -91,21 +121,10 @@ impl Position {
             );
             self.world_pos = reachable;
         }
-        match Contract.project_to_space(&self.world_pos) {
+        match world_to_space(&self.world_pos) {
             Ok(space_pos) => {
                 self.is_set = true;
                 self.space_pos = space_pos;
-                // The motors follow the bed: its height under the tool is added to their Z
-                #[cfg(feature = "with-mesh-leveling")]
-                if let (Some(x), Some(y), Some(z), Some(sz)) = (
-                    self.world_pos.get_coord(CoordSel::X),
-                    self.world_pos.get_coord(CoordSel::Y),
-                    self.world_pos.get_coord(CoordSel::Z),
-                    self.space_pos.get_coord(CoordSel::Z),
-                ) {
-                    self.space_pos
-                        .set_coord(CoordSel::Z, Some(sz + super::bed_mesh::correction(x, y, z)));
-                }
             }
             Err(_) => {
                 hwa::error!("Unable to project world coordinate");
@@ -123,13 +142,10 @@ impl Position {
         );
         self.space_pos
             .assign_if_set(CoordSel::motion_relevant_axis(), updated_space_coordinates);
-        match Contract.project_to_world(&self.space_pos) {
+        match space_to_world(&self.space_pos) {
             Ok(world_pos) => {
                 self.is_set = true;
                 self.world_pos = world_pos;
-                // The logical Z: the height of the bed under the tool taken out
-                #[cfg(feature = "with-mesh-leveling")]
-                self.unlevel();
             }
             Err(_) => {
                 hwa::error!("Unable to project world coordinate");
@@ -145,34 +161,12 @@ impl Position {
         pos
     }
 
-    /// The Z of the world position as the motors see it (without the leveling) turned into the
-    /// logical one (see [super::bed_mesh::BedMesh::unlevel])
-    #[cfg(feature = "with-mesh-leveling")]
-    fn unlevel(&mut self) {
-        if let (Some(x), Some(y), Some(z)) = (
-            self.world_pos.get_coord(CoordSel::X),
-            self.world_pos.get_coord(CoordSel::Y),
-            self.world_pos.get_coord(CoordSel::Z),
-        ) {
-            self.world_pos
-                .set_coord(CoordSel::Z, Some(super::bed_mesh::unlevel(x, y, z)));
-        }
-    }
-
-    /// The world position of the motors, without the leveling (the height of the bed under the tool
-    /// added to the logical Z): where the tool physically is in the frame. The logical position
-    /// without the mesh (or with it not applied)
+    /// The world position of the motors, physical (the leveling stage of [world_to_space] applied:
+    /// the height of the bed under the tool added to the logical Z): where the tool physically is in
+    /// the frame. The logical position without the mesh (or with it not applied)
     #[cfg(feature = "with-mesh-leveling")]
     pub fn physical_world(&self) -> TVector<Real> {
-        let mut world = self.world_pos;
-        if let (Some(x), Some(y), Some(z)) = (
-            world.get_coord(CoordSel::X),
-            world.get_coord(CoordSel::Y),
-            world.get_coord(CoordSel::Z),
-        ) {
-            world.set_coord(CoordSel::Z, Some(z + super::bed_mesh::correction(x, y, z)));
-        }
-        world
+        super::bed_mesh::level(&self.world_pos)
     }
 
     /// The position whose motors are at the physical world position `physical` (see
@@ -182,14 +176,19 @@ impl Position {
     pub fn complete_from_physical(&self, physical: &TVector<Real>) -> Self {
         let mut world = self.physical_world();
         world.assign_if_set(CoordSel::motion_relevant_axis(), physical);
-        if let (Some(x), Some(y), Some(z)) = (
-            world.get_coord(CoordSel::X),
-            world.get_coord(CoordSel::Y),
-            world.get_coord(CoordSel::Z),
-        ) {
-            world.set_coord(CoordSel::Z, Some(super::bed_mesh::unlevel(x, y, z)));
+        self.complete_and_project(&super::bed_mesh::unlevel(&world))
+    }
+
+    /// The same motors, their logical position projected again ([space_to_world]): after a change of
+    /// the leveling (the mesh, its fade height, applied or not), which moves the logical Z of the
+    /// motors, never the motors
+    #[cfg(feature = "with-mesh-leveling")]
+    pub fn reprojected(&self) -> Self {
+        let mut position = *self;
+        if self.is_set {
+            position.update_from_space_coordinates(&self.space_pos);
         }
-        self.complete_and_project(&world)
+        position
     }
 }
 

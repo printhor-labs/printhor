@@ -1,6 +1,6 @@
-//! `studio-helper [--printhor <dir>] [--port N] [--allow-origin <origin>]... [--token <t> | --new-token]
-//!                [--target-dir <dir>] [--sandbox <dir> | --system-toolchain] [--setup]
-//!                [--usage] [--clean <toolchains,builds,sources|all>]`
+//! `studio-helper [--printhor <dir>] [--port N] [--sim-port N] [--allow-origin <origin>]...
+//!                [--token <t> | --new-token] [--target-dir <dir>] [--sandbox <dir> | --system-toolchain]
+//!                [--setup] [--usage] [--clean <toolchains,builds,sources|all>]`
 //!
 //! The local build helper of Printhor Studio. It listens on `127.0.0.1` only, prints its token
 //! (saved in `<target dir>/helper-token`, so the web app stays paired across restarts) and builds
@@ -16,26 +16,31 @@
 //! The builds go to the sandbox too (`builds/<checkout>-<hash>/<board>`), and so does the token.
 //! `--usage` tells how much disk the sandbox takes and which part takes it; `--clean <parts>`
 //! empties some of them (`toolchains`, `builds`, `sources`, or `all`), with no helper running.
+//!
+//! The browser simulator of the studio reaches the host programs through it: raw TCP and WebSocket
+//! on `127.0.0.1:<sim port>` (8899, `--sim-port 0` to go without), and on Linux and macOS a serial
+//! device (a pseudo-terminal) linked from `<sandbox>/printhor-sim-serial`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use studio_core::helper::{DEFAULT_PORT, SANDBOX_PARTS, SandboxUsage, human_size};
+use studio_core::helper::{DEFAULT_PORT, DEFAULT_SIM_PORT, SANDBOX_PARTS, SandboxUsage, human_size};
 use studio_extract::default_printhor_dir;
 use studio_helper::sandbox::{Log, Sandbox};
 use studio_helper::security::{is_valid_token, load_or_create_token, normalize_origin};
 use studio_helper::system;
 use studio_helper::{AppState, Config, DEFAULT_ORIGINS, router};
 
-const USAGE: &str = "usage: studio-helper [--printhor <dir>] [--port N] [--allow-origin <origin>]... \
+const USAGE: &str = "usage: studio-helper [--printhor <dir>] [--port N] [--sim-port N] [--allow-origin <origin>]... \
                      [--token <t> | --new-token] [--target-dir <dir>] [--sandbox <dir> | --system-toolchain] [--setup] [--usage] [--clean <toolchains,builds,sources|all>]";
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let mut printhor: Option<PathBuf> = None;
     let mut port = DEFAULT_PORT;
+    let mut sim_port = DEFAULT_SIM_PORT;
     let mut origins: Vec<String> = DEFAULT_ORIGINS.iter().map(|o| o.to_string()).collect();
     let mut token: Option<String> = None;
     let mut new_token = false;
@@ -53,6 +58,13 @@ async fn main() -> ExitCode {
                 Some(p) => port = p,
                 None => {
                     eprintln!("--port needs a number\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--sim-port" => match args.next().and_then(|p| p.parse().ok()) {
+                Some(p) => sim_port = p,
+                None => {
+                    eprintln!("--sim-port needs a number (0: no relay of the simulator)\n{USAGE}");
                     return ExitCode::from(2);
                 }
             },
@@ -236,6 +248,15 @@ async fn main() -> ExitCode {
         check_targets: true,
     };
     let state = AppState::new(config);
+    state.relay.listen(sim_port).await;
+    #[cfg(unix)]
+    let pty_error = {
+        let link = match &sandbox {
+            Some(sandbox) => sandbox.root().join("printhor-sim-serial"),
+            None => target_root.join("printhor-sim-serial"),
+        };
+        state.relay.open_pty(Some(&link)).err()
+    };
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(l) => l,
         Err(e) => {
@@ -262,6 +283,19 @@ async fn main() -> ExitCode {
     }
     print_c_compiler();
     println!("  listening  http://127.0.0.1:{port}");
+    let relay = state.relay.status();
+    match (&relay.address, &relay.listen_error) {
+        (Some(address), _) => println!("  simulator  {address} (TCP and WebSocket: the USB port of the browser simulator)"),
+        (None, Some(error)) => println!("  simulator  no TCP relay: {error}"),
+        (None, None) => {}
+    }
+    if let Some(device) = &relay.serial_device {
+        println!("             {device}{} (serial device)", relay.serial_link.as_deref().map(|l| format!(", linked from {l}")).unwrap_or_default());
+    }
+    #[cfg(unix)]
+    if let Some(error) = pty_error {
+        println!("             no serial device: {error}");
+    }
     println!("  origins    {}", origins.join(", "));
     println!();
     println!("  token      {token}");

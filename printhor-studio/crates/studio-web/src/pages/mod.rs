@@ -2,6 +2,7 @@
 //! sticky section index, the "next" button, the check lists.
 
 mod board;
+mod extrusion;
 mod features;
 mod flash;
 mod geometry;
@@ -9,6 +10,7 @@ mod kinematics;
 mod params;
 mod purpose;
 mod review;
+mod run_current;
 mod setup;
 mod tests;
 mod verify;

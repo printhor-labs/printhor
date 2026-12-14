@@ -1154,3 +1154,288 @@ export function keep_interactions_in_place() {
   });
   observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "style"] });
 }
+
+// ---- The browser simulator ----
+//
+// The firmware of the `wasm` board runs in a Web Worker (sim/sim-worker.js, around sim/printhor-sim.js
+// of printhor-hwi_wasm). It lives here, not in a page: it keeps running while the app goes from page
+// to page. Its USB serial port is the console's (sim_use_as_serial_port: a stand-in for a Web Serial
+// port) and, through the local helper, the host programs' (sim_relay_attach); its serial ports 1 and
+// 2, its log and its state go to the app (the callback of sim_listen).
+
+const SIM_PORT_USB = 0;
+const sim = {
+  worker: null,
+  // The module running, and what it needs to start again after a reset
+  bytes: null,
+  eepromKey: null,
+  logLevel: 3,
+  onEvent: null,
+  // Where the output of the USB port goes: the console's port, the relay
+  usbListeners: new Set(),
+  // Told when the simulator stops for good: the console's port ends
+  onStop: new Set(),
+  relay: null,
+};
+
+/// The callback of the simulator's events, set once: (kind, text, number) with kind `started`,
+/// `telemetry` (text: JSON), `log` (number: level), `serial` (number: port 1 or 2), `reset` (number:
+/// 1 when the firmware stopped the board, 0 when it restarted), `crash`, `eeprom`, `relay` (text: the
+/// status of the helper, JSON), `relay-closed` (text: why, number: the close code)
+export function sim_listen(on_event) {
+  sim.onEvent = (kind, text, number) => on_event(kind, text ?? "", number ?? 0);
+}
+
+function base64_of(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(text);
+}
+
+function bytes_of_base64(text) {
+  const raw = atob(text);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function sim_stored_eeprom() {
+  try {
+    const text = sim.eepromKey ? localStorage.getItem(sim.eepromKey) : null;
+    return text ? bytes_of_base64(text) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function sim_ended(error) {
+  for (const stop of sim.onStop) stop(error);
+}
+
+function sim_terminate() {
+  sim.worker?.terminate();
+  sim.worker = null;
+}
+
+function sim_spawn() {
+  const worker = new Worker(new URL("sim/sim-worker.js", document.baseURI), { type: "module" });
+  sim.worker = worker;
+  const decoder = new TextDecoder();
+  worker.onmessage = (event) => {
+    if (sim.worker !== worker) return;
+    const m = event.data;
+    switch (m.type) {
+      case "started":
+        sim.onEvent?.("started");
+        break;
+      case "serial":
+        if (m.port === SIM_PORT_USB) {
+          for (const listener of sim.usbListeners) listener(m.bytes);
+        } else {
+          sim.onEvent?.("serial", decoder.decode(m.bytes), m.port);
+        }
+        break;
+      case "telemetry":
+        sim.onEvent?.("telemetry", m.json);
+        break;
+      case "log":
+        sim.onEvent?.("log", m.text, m.level);
+        break;
+      case "eeprom":
+        try {
+          if (sim.eepromKey) localStorage.setItem(sim.eepromKey, base64_of(m.bytes));
+        } catch (_) {}
+        sim.onEvent?.("eeprom", "", m.bytes.length);
+        break;
+      case "reset":
+        sim_terminate();
+        sim.onEvent?.("reset", "", m.stop ? 1 : 0);
+        // A restart (M997, the watchdog): the same module again, with the settings it saved. A
+        // stop ends it
+        if (m.stop) {
+          sim_ended("the firmware stopped the board");
+        } else {
+          sim_spawn();
+        }
+        break;
+      case "crash":
+        sim_terminate();
+        sim.onEvent?.("crash", m.message);
+        sim_ended(`the simulator crashed: ${m.message}`);
+        break;
+    }
+  };
+  worker.onerror = (event) => {
+    if (sim.worker !== worker) return;
+    event.preventDefault?.();
+    sim_terminate();
+    const message = event.message || "the worker of the simulator failed";
+    sim.onEvent?.("crash", message);
+    sim_ended(message);
+  };
+  const bytes = sim.bytes.slice();
+  worker.postMessage({ type: "start", bytes, eeprom: sim_stored_eeprom(), logLevel: sim.logLevel, telemetryMs: 100 }, [bytes.buffer]);
+}
+
+/// Starts the module (a firmware of the `wasm` board), replacing the one running. Its EEPROM
+/// settings are kept in the browser under eeprom_key
+export function sim_start(bytes, eeprom_key, log_level) {
+  sim_terminate();
+  sim.bytes = new Uint8Array(bytes);
+  sim.eepromKey = eeprom_key;
+  sim.logLevel = log_level;
+  sim_spawn();
+}
+
+/// Stops the module running
+export function sim_stop() {
+  if (!sim.worker) return;
+  sim_terminate();
+  sim_ended(null);
+}
+
+/// Starts the last module again (a reset of the board)
+export function sim_restart() {
+  if (!sim.bytes) return;
+  sim_terminate();
+  sim_spawn();
+}
+
+export function sim_running() {
+  return sim.worker !== null;
+}
+
+/// Bytes for a serial port of the simulator (0: USB, 1, 2)
+export function sim_serial_in(port, bytes) {
+  if (!sim.worker || bytes.length === 0) return;
+  const copy = new Uint8Array(bytes);
+  sim.worker.postMessage({ type: "serial", port, bytes: copy }, [copy.buffer]);
+}
+
+export function sim_send_text(port, text) {
+  sim_serial_in(port, new TextEncoder().encode(text));
+}
+
+export function sim_set_log_level(level) {
+  sim.logLevel = level;
+  sim.worker?.postMessage({ type: "log-level", level });
+}
+
+/// Forgets the EEPROM settings kept for the simulator
+export function sim_forget_eeprom(eeprom_key) {
+  try {
+    localStorage.removeItem(eeprom_key);
+  } catch (_) {}
+}
+
+/// Bytes of the EEPROM settings kept (0: none)
+export function sim_eeprom_size(eeprom_key) {
+  try {
+    const text = localStorage.getItem(eeprom_key);
+    return text ? Math.floor((text.length * 3) / 4) : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+/// A stand-in for a Web Serial port on the USB port of the simulator: the console opens it as a
+/// real one. It ends (with an error) when the simulator stops; a reset keeps it open, as a UART
+function sim_port() {
+  let detach = null;
+  const port = {
+    readable: null,
+    writable: null,
+    getInfo: () => ({}),
+    async setSignals() {},
+    async open() {
+      if (!sim.worker) {
+        throw new Error("the simulator is not running");
+      }
+      port.readable = new ReadableStream({
+        start(controller) {
+          const listener = (bytes) => {
+            try {
+              controller.enqueue(bytes);
+            } catch (_) {}
+          };
+          const stop = (error) => {
+            detach?.();
+            try {
+              if (error) controller.error(new Error(error));
+              else controller.close();
+            } catch (_) {}
+          };
+          sim.usbListeners.add(listener);
+          sim.onStop.add(stop);
+          detach = () => {
+            sim.usbListeners.delete(listener);
+            sim.onStop.delete(stop);
+            detach = null;
+          };
+        },
+        cancel() {
+          detach?.();
+        },
+      });
+      port.writable = new WritableStream({
+        write(chunk) {
+          sim_serial_in(SIM_PORT_USB, chunk);
+        },
+      });
+    },
+    async close() {
+      detach?.();
+      port.readable = null;
+      port.writable = null;
+    },
+  };
+  return port;
+}
+
+/// Makes the USB port of the simulator the console's port (instead of picking a serial port).
+/// Returns its description
+export function sim_use_as_serial_port() {
+  serial.port = sim_port();
+  return "simulator USB";
+}
+
+/// Attaches the USB port of the simulator to the local helper (a WebSocket to its device endpoint),
+/// which offers it to the host programs. One at a time
+export function sim_relay_attach(url) {
+  sim_relay_detach();
+  let ws;
+  try {
+    ws = new WebSocket(url);
+  } catch (error) {
+    sim.onEvent?.("relay-closed", String(error?.message ?? error), 0);
+    return;
+  }
+  ws.binaryType = "arraybuffer";
+  const listener = (bytes) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(bytes);
+  };
+  sim.relay = ws;
+  ws.onopen = () => sim.usbListeners.add(listener);
+  ws.onmessage = (event) => {
+    if (typeof event.data === "string") {
+      sim.onEvent?.("relay", event.data);
+    } else {
+      sim_serial_in(SIM_PORT_USB, new Uint8Array(event.data));
+    }
+  };
+  ws.onclose = (event) => {
+    sim.usbListeners.delete(listener);
+    if (sim.relay === ws) sim.relay = null;
+    sim.onEvent?.("relay-closed", event.reason || "", event.code);
+  };
+}
+
+export function sim_relay_detach() {
+  const ws = sim.relay;
+  sim.relay = null;
+  try {
+    ws?.close(1000, "detached");
+  } catch (_) {}
+}

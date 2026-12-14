@@ -185,6 +185,13 @@ also while the firmware waits to answer a command: a move waiting for room in a 
 (a host that does not wait for the `ok`, the segments of an arc), a probing. As in Marlin, the moves
 of that command not queued yet are discarded; the lines sent after the stop run normally.
 
+**The homing fails** (alarm mode, the log says why). Either an end-stop was not found within the
+travel of its axis (unplugged, or wired to another input), or the back-off of an X/Y homing did not
+release it (as GRBL's pull-off check): the switch is stuck or miswired, or the head rests on another
+switch of the same input (a machine with both switches of an axis on one pin, at the far end).
+Homing there would take the wrong end for the home, so it stops. Move the head off the switch
+(or fix it), then `M999` and `G28`.
+
 **Moves fail with `HomingRequired`** (or `echo: Resumed. Homing (G28) is required`). The position is
 unknown: after boot, `M112`, `M999` or a lost power. Home with `G28` (or set the position with `G92`
 when you know it).

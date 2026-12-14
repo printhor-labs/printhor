@@ -176,6 +176,9 @@ pub async fn task_print_job(
                     publish_job_idle(&processor).await;
                     continue;
                 }
+                // The laser/spindle the GRBL spindle stop override turned off in the pause
+                #[cfg(all(feature = "grbl-compat", feature = "with-motion"))]
+                crate::processing::grbl::job_spindle(true);
                 processor
                     .event_bus
                     .publish_event(
@@ -282,6 +285,16 @@ pub async fn task_print_job(
                                             hwa::warn!(
                                                 "[task-print-job] Ignoring GCode not implemented {}",
                                                 gcode
+                                            );
+                                        }
+                                        // A GRBL system command refused (`$...`): ignored, as
+                                        // the codes not implemented
+                                        #[cfg(feature = "grbl-compat")]
+                                        Err(CodeExecutionFailure::Grbl(_code)) => {
+                                            hwa::warn!(
+                                                "[task-print-job] Ignoring refused GRBL command {} (error {})",
+                                                gcode,
+                                                _code
                                             );
                                         }
                                         Err(CodeExecutionFailure::HomingRequired) => {
@@ -549,6 +562,8 @@ async fn close_job_file(print_job_parser: &mut Option<hwa::types::SDCardLinePars
 
 /// Job flags when no job is selected nor running
 async fn publish_job_idle(processor: &processing::GCodeProcessor) {
+    #[cfg(all(feature = "grbl-compat", feature = "with-motion"))]
+    crate::processing::grbl::job_spindle(false);
     processor
         .event_bus
         .publish_event(

@@ -1,6 +1,8 @@
 //! Main program (entry point)
 #![allow(stable_features)]
-#![cfg_attr(not(feature = "native"), no_std)]
+// The browser simulator (`wasm`) has the standard library of wasm32-unknown-unknown, and no `main`
+// (the browser starts it, see `printhor_start`)
+#![cfg_attr(not(any(feature = "native", feature = "wasm")), no_std)]
 #![cfg_attr(not(feature = "native"), no_main)]
 #![doc = include_str!("../../design/architecture.md")]
 // The printhor icon in the sidebar and the browser tab of the documentation (rustdoc, docs.rs)
@@ -19,8 +21,8 @@ const _: () = assert!(
 );
 
 // The chamber needs a spare heater output and thermistor, mapped by the board
-#[cfg(all(feature = "with-chamber", not(any(feature = "native", feature = "mks_robin_nano"))))]
-compile_error!("with-chamber: this board has no chamber heater and thermistor mapped (the native simulator and the MKS Robin Nano V3.1 have them)");
+#[cfg(all(feature = "with-chamber", not(any(feature = "native", feature = "wasm", feature = "mks_robin_nano"))))]
+compile_error!("with-chamber: this board has no chamber heater and thermistor mapped (the simulators and the MKS Robin Nano V3.1 have them)");
 
 extern crate alloc;
 extern crate core;
@@ -40,9 +42,28 @@ use math::{Real, TVector};
 
 //noinspection RsUnresolvedReference
 ///! Program entry point
+#[cfg(not(feature = "wasm"))]
 #[embassy_executor::main]
 async fn main(spawner: embassy_executor::Spawner) {
     printhor_main(spawner, true).await;
+}
+
+/// The program, as the first task of the executor of the browser simulator
+#[cfg(feature = "wasm")]
+#[embassy_executor::task]
+async fn wasm_main(spawner: embassy_executor::Spawner) {
+    printhor_main(spawner, true).await;
+}
+
+/// Program entry point of the browser simulator: its host (Printhor Studio) calls it once, after
+/// loading the module, and polls the executor from then on (see `printhor_hwi_wasm::host`)
+#[cfg(feature = "wasm")]
+#[unsafe(no_mangle)]
+pub extern "C" fn printhor_start() {
+    printhor_hwi_wasm::host::start(|spawner| match wasm_main(spawner) {
+        Ok(token) => spawner.spawn(token),
+        Err(_) => hwa::raise_init_failure("main task"),
+    });
 }
 
 pub async fn printhor_main(spawner: embassy_executor::Spawner, keep_feeding: bool) {
@@ -884,6 +905,13 @@ async fn init_controllers_and_spawn_tasks(
 
     //#endregion
 
+    //#region "Spawn the telemetry task of the browser simulator (wasm)"
+
+    #[cfg(feature = "wasm")]
+    spawn_task(spawner, "simulator telemetry task", tasks::task_sim_telemetry::task_sim_telemetry(processor.clone()));
+
+    //#endregion
+
     //#region "Spawn integration task (if integration-test is set)"
 
     cfg_if::cfg_if! {
@@ -906,7 +934,7 @@ async fn init_controllers_and_spawn_tasks(
 //#region "Panic handling"
 
 cfg_if::cfg_if! {
-    if #[cfg(not(feature = "native"))] {
+    if #[cfg(not(any(feature = "native", feature = "wasm")))] {
         cfg_if::cfg_if! {
             if #[cfg(feature = "with-defmt")] {
                 #[allow(unused)]

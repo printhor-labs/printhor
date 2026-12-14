@@ -154,10 +154,11 @@ impl MotionConfig {
             size,
             Contract::WORLD_UNIT_MAGNITUDE,
         );
+        // The travel (the soft end-stops): from the homing point, as G-code coordinates
         hwa::info!(
             "[MotionConfig:MachineConf] World bounds updated to: [ [{:?}], [{:?}] ] {}",
-            -(size / hwa::math::TWO),
-            (size / hwa::math::TWO),
+            self.get_logical_travel().0,
+            self.get_logical_travel().1,
             Contract::WORLD_UNIT_MAGNITUDE,
         );
     }
@@ -392,6 +393,21 @@ impl MotionConfig {
         self.logical_from_native(&self.get_native_safe_homing_point())
     }
 
+    /// The probe point: the logical X, Y of the probe (not of the nozzle) where it touches the bed
+    /// when the homing samples Z, the place that defines Z0. The nozzle at the safe homing point
+    /// ([Self::get_safe_homing_point]) plus the probe offset (`M851`): the Z probe point
+    /// ([Contract::DEFAULT_Z_PROBE_POINT_FU], or the center of the travel), unless the nozzle can
+    /// not take the probe there (then as near as it can). The bed mesh is always probed there, and
+    /// its correction is zero there (see [super::bed_mesh::grid])
+    #[cfg(feature = "with-mesh-leveling")]
+    pub fn get_logical_z_probe_point(&self) -> [Real; 2] {
+        let (safe, offset) = (self.get_safe_homing_point(), self.get_probe_offset());
+        let at = |coord: CoordSel| {
+            safe.get_coord(coord).unwrap_or(hwa::math::ZERO) + offset.get_coord(coord).unwrap_or(hwa::math::ZERO)
+        };
+        [at(CoordSel::X), at(CoordSel::Y)]
+    }
+
     /// The logical Z the nozzle is at when the probe (or the Z end-stop) triggers on the bed plane
     /// of the homing: `-probe_offset.z` above it
     pub fn get_logical_trigger_z(&self) -> Real {
@@ -549,6 +565,26 @@ impl MotionConfig {
     #[cfg(feature = "with-pressure-advance")]
     pub fn get_pressure_advance(&self) -> Real {
         self.cfg.apply(|m| m.pressure_advance_k)
+    }
+
+    /// The limits of the extruder motor (space units/s and /s²): its speed, the lowest of its
+    /// maximum speed (`M203 E`) and its max feed rate, and its maximum acceleration (`M201 E`).
+    /// `None`: not set (unlimited). The pressure advance releases the lead of an extrusion within
+    /// them along the travel after it (see `motion::PressureAdvance::begin`)
+    #[cfg(feature = "with-pressure-advance")]
+    pub fn get_extruder_limits(&self) -> (Option<Real>, Option<Real>) {
+        self.cfg.apply(|m| {
+            let positive = |v: Option<Real>| v.filter(|v| v.is_defined_positive());
+            let (speed, feed) = (
+                positive(m.max_speed_su.get_coord(hwa::CoordSel::E)),
+                positive(m.max_feed_rate_su.get_coord(hwa::CoordSel::E)),
+            );
+            let speed = match (speed, feed) {
+                (Some(s), Some(f)) => Some(s.min(f)),
+                (s, f) => s.or(f),
+            };
+            (speed, positive(m.max_accel_su.get_coord(hwa::CoordSel::E)))
+        })
     }
 
     #[cfg(feature = "with-pressure-advance")]

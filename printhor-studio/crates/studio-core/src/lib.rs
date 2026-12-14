@@ -8,6 +8,8 @@
 //! - [geometry]: the machine geometry as edited (operating area, margins, G-code origin)
 //! - [machine]: the purpose and the kinematics of the machine, and its geometry (schematic)
 //! - [layout]: the parameter panels of the UI and the order of their inputs
+//! - [extrusion]: the extrusion per motor step of an FDM printer (E steps per step of an axis)
+//! - [run_current]: the run current of a stepper motor for the load, speed and acceleration of its axis
 //! - [validate]: checks before building (features, values, motion timing)
 //! - [verify]: the guided tests and calibrations against a running printhor
 //! - [mcu]: the MCU bench (motion metrics and micro-benchmarks) against the limits of the machine
@@ -26,6 +28,7 @@
 pub mod catalog;
 pub mod cfg;
 pub mod console;
+pub mod extrusion;
 pub mod features;
 pub mod flash;
 pub mod footprint;
@@ -41,6 +44,7 @@ pub mod mcu;
 pub mod prebuilt;
 pub mod print_cut;
 pub mod print_tests;
+pub mod run_current;
 pub mod settings;
 pub mod spec;
 pub mod thermistor;

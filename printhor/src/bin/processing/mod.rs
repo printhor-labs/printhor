@@ -2,12 +2,22 @@
 mod gcode_multiplexed_io;
 mod gcode_parser;
 mod gcode_processor;
+#[cfg(feature = "grbl-compat")]
+pub(crate) mod grbl;
 #[cfg(feature = "with-eeprom")]
 pub mod settings_store;
 
 pub use gcode_parser::{GCodeLineParser, GCodeLineParserError, ParseFailure};
 pub use gcode_processor::GCodeProcessor;
+/// The extruder selected by `T<n>` (the simulator telemetry reports it)
+#[cfg(all(feature = "wasm", feature = "with-e-axis", any(feature = "with-hot-end", multi_extruder)))]
+pub use gcode_processor::active_extruder;
+pub(crate) use gcode_processor::EchoWords;
 pub use gcode_processor::LineBuf;
+#[cfg(feature = "grbl-compat")]
+pub(crate) use gcode_processor::FIXED3_LEN;
+#[cfg(feature = "grbl-compat")]
+pub use grbl::GrblCmd;
 #[cfg(laser_spindle_tool)]
 pub use gcode_processor::{LASER_SPINDLE_TOOL, laser_spindle_selected};
 #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
@@ -64,6 +74,9 @@ pub enum CodeExecutionFailure {
     /// Refused: the start-up failed and the firmware cannot recover from it (see
     /// `hwa::raise_init_failure`)
     InitFailure,
+    /// Refused with a GRBL error code (`grbl-compat`, see `processing::grbl::error`)
+    #[cfg(feature = "grbl-compat")]
+    Grbl(u8),
 }
 
 pub type CodeExecutionResult = Result<CodeExecutionSuccess, CodeExecutionFailure>;
@@ -794,10 +807,17 @@ pub enum GCodeValue {
     #[strum(serialize = "?")]
     Status,
 
-    /// `GRBL` compat cmd (named as the host sends it: not a G-code, `G` does not list it)
+    /// A `GRBL` real-time command but the status query (`!`, `~`, Ctrl-X, the extended set from
+    /// `0x80`): a byte out of the lines, acted on at once and never answered (see
+    /// `GCodeProcessor::grbl_real_time`). Named `^`: not a G-code, `G` does not list it
+    #[cfg(feature = "grbl-compat")]
+    #[strum(serialize = "^")]
+    RealTime(u8),
+
+    /// `GRBL` system command (named as the host sends it: not a G-code, `G` does not list it)
     #[cfg(feature = "grbl-compat")]
     #[strum(serialize = "$")]
-    GRBLCmd,
+    GRBLCmd(GrblCmd),
 
     /// List supported G-Codes
     G,
@@ -1026,6 +1046,10 @@ pub enum GCodeValue {
     /// Fan Off (the layer fan). Queued with the motion
     #[cfg(any(feature = "with-fan-layer", feature = "with-fan-extra-1"))]
     M107,
+
+    /// Break and continue: ends the waits for the heaters (`M109`, `M190`, `M191`), answered
+    /// at once with the heaters still on (sent by the BTT TFTs while they cancel a print)
+    M108,
 
     /// Wait for hotEnd temp (`T`: the extruder, with more than one)
     #[cfg(feature = "with-hot-end")]

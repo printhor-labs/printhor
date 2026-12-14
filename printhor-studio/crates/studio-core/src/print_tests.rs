@@ -35,6 +35,7 @@
 //! effect is not printed.
 
 use crate::console::Report;
+use crate::extrusion::line_area;
 use crate::settings::gcode_number;
 use crate::spec::ResolvedSpec;
 use crate::verify::Limits;
@@ -66,10 +67,10 @@ const FLOW_LIMIT_MAX: f64 = 20.0;
 pub const FLOW_LIMIT_DEFAULT: &str = "DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT";
 /// The heating rates assumed for the time estimate (°C/s): the bed, the hot-end, and the hot-end
 /// between the segments of the temperature tower (cooling, with the fan)
-pub(crate) const BED_RATE: f64 = 0.4;
-pub(crate) const HOT_END_RATE: f64 = 2.0;
+const BED_RATE: f64 = 0.4;
+const HOT_END_RATE: f64 = 2.0;
 /// The air of an enclosure (°C/s): slow
-pub(crate) const CHAMBER_RATE: f64 = 0.05;
+const CHAMBER_RATE: f64 = 0.05;
 const SEGMENT_RATE: f64 = 0.5;
 
 /// A calibration test
@@ -613,24 +614,23 @@ impl Common {
         if !ok(self.speed, 5.0, 500.0) || !ok(self.first_layer_speed, 5.0, 200.0) || !ok(self.travel, 10.0, 1000.0) {
             return Err(crate::t!("A speed is out of range."));
         }
-        if !ok(self.fan, 0.0, 100.0) || !ok(self.retract, 0.0, 10.0) || !ok(self.retract_speed, 5.0, 150.0) {
+        if !ok(self.fan, 0.0, 100.0) || !retraction_in_range(self.retract, self.retract_speed) {
             return Err(crate::t!("The fan (0-100%) or the retraction (0-10 mm, 5-150 mm/s) is out of range."));
         }
         Ok(())
     }
 }
 
+/// Whether a retraction (mm, mm/s) is one the test settings take: 0-10 mm at 5-150 mm/s
+pub fn retraction_in_range(length: f64, speed: f64) -> bool {
+    let ok = |v: f64, lo: f64, hi: f64| v.is_finite() && v >= lo && v <= hi;
+    ok(length, 0.0, 10.0) && ok(speed, 5.0, 150.0)
+}
+
 impl Common {
     /// What does not make sense in the lines (the shape of what is printed), if anything
     pub(crate) fn check_lines(&self) -> Result<(), String> {
-        let ok = |v: f64, lo: f64, hi: f64| v.is_finite() && v >= lo && v <= hi;
-        if !ok(self.nozzle, 0.1, 2.0) || !ok(self.filament, 1.0, 3.5) {
-            return Err(crate::t!("The nozzle (0.1-2 mm) or the filament (1-3.5 mm) is out of range."));
-        }
-        if !ok(self.layer, 0.04, self.nozzle * 0.8) || !ok(self.width, self.nozzle * 0.8, self.nozzle * 2.0) {
-            return Err(crate::t!("The layer height (up to 80% of the nozzle) or the line width (80-200% of the nozzle) is out of range."));
-        }
-        Ok(())
+        crate::extrusion::check_line(self.nozzle, self.filament, self.layer, self.width)
     }
 }
 
@@ -1114,11 +1114,6 @@ pub fn validation_file_name(kind: TestKind) -> String {
     format!("printhor-validation-{}.gcode", kind.id())
 }
 
-/// The cross-section of a line (mm², Slic3r's: a rectangle with round sides)
-fn line_area(width: f64, height: f64) -> f64 {
-    if width > height { (width - height) * height + PI * height * height / 4.0 } else { PI * width * width / 4.0 }
-}
-
 /// Writes the G-code, keeping the position, the time and the filament, and what it makes
 pub(crate) struct Writer<'a> {
     pub(crate) m: &'a Machine,
@@ -1525,18 +1520,27 @@ fn generate(m: &Machine, c: &Common, setup: &TestSetup, restore: &Restore, valid
     let off = off_commands(m, c);
     let park = park_commands(m, c, height);
     end(&mut w, Some(kind), restore, &off);
-    // The bed and the chamber heat together
-    let bed = if m.hot_bed { (c.bed - 25.0).max(0.0) / BED_RATE } else { 0.0 };
-    let chamber = if m.chamber { (c.chamber - 25.0).max(0.0) / CHAMBER_RATE } else { 0.0 };
-    let heat_s = w.heat_s + bed.max(chamber) + (first_temp - 150.0).max(0.0) / HOT_END_RATE;
+    let heat_s = w.heat_s + start_heat_s(m, c, first_temp);
     Ok(Plan { gcode: w.gcode, commands: w.commands, print_s: w.time_s, heat_s, filament_mm: w.filament, height, results, prime, off, park, parts: w.parts })
 }
 
-/// Heats, homes (and levels), and purges the nozzle along the front edge (PrusaSlicer's intro line)
+/// The time the heaters take at the [start] (s): the bed, the chamber and the hot-end heat together
+/// from the room temperature, each to its target from the start; the slowest one sets it
+pub(crate) fn start_heat_s(m: &Machine, c: &Common, hot_end: f64) -> f64 {
+    const ROOM: f64 = 25.0;
+    let bed = if m.hot_bed { (c.bed - ROOM).max(0.0) / BED_RATE } else { 0.0 };
+    let chamber = if m.chamber { (c.chamber - ROOM).max(0.0) / CHAMBER_RATE } else { 0.0 };
+    bed.max(chamber).max((hot_end - ROOM).max(0.0) / HOT_END_RATE)
+}
+
+/// Sets the heaters to their targets, homes (and levels) while they heat, waits for them, and
+/// purges the nozzle along the front edge (PrusaSlicer's intro line)
 pub(crate) fn start(w: &mut Writer, hot_end: f64, max_flow: bool) -> [[f64; 2]; 2] {
     let (m, c) = (w.m, w.c);
     let heat_bed = m.hot_bed && c.bed > 0.0;
     let heat_chamber = m.chamber && c.chamber > 0.0;
+    // Every target from the start, no preheat: the bed, the chamber and the hot-end heat together
+    // while the machine homes and probes; the waits come after the homing
     if heat_bed {
         w.cmd(format!("M140 S{}", gcode_number(c.bed)));
     }
@@ -1547,8 +1551,7 @@ pub(crate) fn start(w: &mut Writer, hot_end: f64, max_flow: bool) -> [[f64; 2]; 
     if m.extruders > 1 {
         w.cmd(format!("T{}", c.extruder));
     }
-    // Warm, below oozing, while homing and probing
-    w.cmd(format!("M104 S{}", gcode_number(hot_end.min(150.0))));
+    w.cmd(format!("M104 S{}", gcode_number(hot_end)));
     w.cmd("G90");
     w.cmd("M83");
     if m.volumetric {
@@ -2587,7 +2590,9 @@ mod tests {
         let p = plan(&m, &c, &setup, &restore()).unwrap();
         let commands = p.commands();
         let at = |command: &str| commands.iter().position(|l| l == command).unwrap_or_else(|| panic!("{command}: {commands:?}"));
-        assert!(at("M141 S40") < at("T1") && at("T1") < at("M104 S150") && at("M190 S100") < at("M191 S40") && at("M191 S40") < at("M109 S250"));
+        assert!(at("M141 S40") < at("T1") && at("T1") < at("M104 S250") && at("M190 S100") < at("M191 S40") && at("M191 S40") < at("M109 S250"));
+        // Every target from the start: the heaters heat together while the machine homes
+        assert!(at("M140 S100") < at("G28") && at("M141 S40") < at("G28") && at("M104 S250") < at("G28") && at("G28") < at("M190 S100"));
         assert!(at("M104 T1 S0") > at("M109 S250") && at("M141 S0") > at("M191 S40"));
         assert_eq!(&p.cancel_commands()[6..10], ["M104 T1 S0", "M140 S0", "M141 S0", "M107"]);
         // The air takes longer than the bed
@@ -2849,6 +2854,11 @@ mod tests {
                     let (print, back) = split_restore(&p);
                     let has = |lines: &[String], l: &str| lines.iter().any(|x| x == l);
                     let before_homing: Vec<String> = print.iter().take_while(|l| *l != "G28").cloned().collect();
+                    // The heaters set to their targets before the homing, the same the waits ask
+                    // after it (no preheat)
+                    let target = |lines: &[String], prefix: &str| lines.iter().find_map(|l| l.strip_prefix(prefix)).map(str::to_string);
+                    assert_eq!(target(&before_homing, "M104 S"), target(&print, "M109 S"), "{what}");
+                    assert_eq!(target(&before_homing, "M140 S"), target(&print, "M190 S"), "{what}");
                     // Pressure advance: K0 for the print when left out, the board's after it
                     assert_eq!(has(&before_homing, "M900 K0"), !profile.pressure_advance, "{what}");
                     assert_eq!(has(&back, "M900 K0.05"), !profile.pressure_advance || kind == TestKind::PressureAdvance, "{what}");

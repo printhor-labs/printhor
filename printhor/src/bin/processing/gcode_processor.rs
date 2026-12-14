@@ -642,6 +642,18 @@ impl GCodeProcessor {
     }
 
     pub async fn write(&self, channel: CommChannel, _msg: &str) {
+        // With the GRBL replies, the answer of a command (`ok`, `error:<code>`) waits for the
+        // deferred answers due before it (see `grbl::replies`)
+        #[cfg(grbl_replies)]
+        let Some(_msg) = crate::processing::grbl::replies::may_write(channel, _msg).await else {
+            return;
+        };
+        self.write_unordered(channel, _msg).await
+    }
+
+    /// Writes `_msg` to `channel` at once: with the GRBL replies, never held behind the deferred
+    /// answers (see [Self::write])
+    pub(crate) async fn write_unordered(&self, channel: CommChannel, _msg: &str) {
         match channel {
             #[cfg(feature = "with-serial-usb")]
             CommChannel::SerialUsb => {
@@ -1192,7 +1204,85 @@ impl GCodeProcessor {
         if leveled {
             self.change_mesh(order_num, |m| m.set_enabled(true)).await;
         }
+        // The measure (`real`) and, with the mesh applied, its correction there and what it leaves
+        #[cfg(feature = "debug-mesh-leveling")]
+        if let Ok(real) = result {
+            let [x, y] = self.probe_xy();
+            let mut line = MeshDebugLine::new("G30");
+            line.mm(" X:", x, false);
+            line.mm(" Y:", y, false);
+            line.measure(real, match leveled {
+                true => Some(hwa::controllers::motion_control::bed_mesh::with(|m| m.correction(x, y, math::ZERO))),
+                false => None,
+            });
+            self.write_mesh_debug(line).await;
+        }
         result.map(|_| CodeExecutionSuccess::OK)
+    }
+
+    /// The logical X, Y of the probe: the nozzle (the current position) plus the probe offset
+    #[cfg(feature = "debug-mesh-leveling")]
+    fn probe_xy(&self) -> [math::Real; 2] {
+        let pos = self.motion_planner.motion_status().get_current_position().world_pos;
+        let offset = self.motion_planner.motion_config().get_probe_offset();
+        let at = |coord: hwa::CoordSel| {
+            pos.get_coord(coord).unwrap_or(math::ZERO) + offset.get_coord(coord).unwrap_or(math::ZERO)
+        };
+        [at(hwa::CoordSel::X), at(hwa::CoordSel::Y)]
+    }
+
+    /// `debug-mesh-leveling`: a line of the report of the bed mesh (see [MeshDebugLine]), to the host
+    /// (the channel of `M118`, `HOST_CHANNEL`: USB on the SKR Mini E3)
+    #[cfg(feature = "debug-mesh-leveling")]
+    async fn write_mesh_debug(&self, mut line: MeshDebugLine) {
+        line.0.push_newline();
+        self.write(Contract::HOST_CHANNEL, line.0.as_str()).await;
+    }
+
+    /// `debug-mesh-leveling`: the header of the report of the mesh (`echo:MESH <command>
+    /// grid:<columns>x<rows> probe-point:i<column> j<row> X:<x> Y:<y>`, and the probe offset when
+    /// given: `probe-offset:X<x> Y<y>`)
+    #[cfg(feature = "debug-mesh-leveling")]
+    async fn write_mesh_debug_header(&self, command: &str, probe_offset: Option<[math::Real; 2]>) {
+        use hwa::controllers::motion_control::bed_mesh::{self, POINTS_X, POINTS_Y};
+        let ([ri, rj], [px, py]) = bed_mesh::with(|m| {
+            let [ri, rj] = m.reference();
+            ([ri, rj], m.point(ri, rj))
+        });
+        let mut line = MeshDebugLine::new(command);
+        line.0.push_str(" grid:");
+        line.0.push_u32(POINTS_X as u32);
+        line.0.push_str("x");
+        line.0.push_u32(POINTS_Y as u32);
+        line.0.push_str(" probe-point:i");
+        line.0.push_u32(ri as u32);
+        line.0.push_str(" j");
+        line.0.push_u32(rj as u32);
+        line.mm(" X:", px, false);
+        line.mm(" Y:", py, false);
+        if let Some([x, y]) = probe_offset {
+            line.mm(" probe-offset:X", x, false);
+            line.mm(" Y", y, false);
+        }
+        self.write_mesh_debug(line).await;
+    }
+
+    /// `debug-mesh-leveling`: the points of the mesh (`echo:MESH point i:<column> j:<row> X:<x>
+    /// Y:<y> real:<z> correction:<c> corrected:<z - c>`, see [MeshDebugLine::measure])
+    #[cfg(feature = "debug-mesh-leveling")]
+    async fn write_mesh_debug_points(&self) {
+        use hwa::controllers::motion_control::bed_mesh::{self, POINTS_X, POINTS_Y};
+        for j in 0..POINTS_Y {
+            for i in 0..POINTS_X {
+                let ([x, y], real, correction) = bed_mesh::with(|m| (m.point(i, j), m.height_at(i, j), m.correction_at(i, j)));
+                let mut line = MeshDebugLine::new("point");
+                line.index(i, j);
+                line.mm(" X:", x, false);
+                line.mm(" Y:", y, false);
+                line.measure(real, Some(correction));
+                self.write_mesh_debug(line).await;
+            }
+        }
     }
 
     /// The probing of [Self::probe_single]: the height of the bed at the probe (reported as
@@ -1376,38 +1466,41 @@ impl GCodeProcessor {
     pub(crate) async fn change_mesh<R>(
         &self,
         order_num: u32,
-        f: impl FnOnce(&mut hwa::controllers::motion_control::bed_mesh::BedMesh) -> R,
+        f: impl FnOnce(&mut hwa::controllers::motion_control::bed_mesh::Mesh) -> R,
     ) -> R {
         self.wait_for_motion_idle().await;
         self.rebase_mesh(order_num, f)
     }
 
-    /// Changes the bed mesh now (see [Self::change_mesh]), with the motion idle
+    /// Changes the bed mesh now (see [Self::change_mesh]), with the motion idle: the motors of the
+    /// current and planned positions stay, their logical position is the inverse projection of
+    /// them with the new mesh (see [hwa::controllers::space_to_world])
     #[cfg(feature = "with-mesh-leveling")]
     pub(crate) fn rebase_mesh<R>(
         &self,
         order_num: u32,
-        f: impl FnOnce(&mut hwa::controllers::motion_control::bed_mesh::BedMesh) -> R,
+        f: impl FnOnce(&mut hwa::controllers::motion_control::bed_mesh::Mesh) -> R,
     ) -> R {
+        let result = hwa::controllers::motion_control::bed_mesh::update(f);
         let status = self.motion_planner.motion_status();
         let (current, planned) = (status.get_current_position(), status.get_last_planned_position());
-        let (current_world, planned_world) = (current.physical_world(), planned.physical_world());
-        let result = hwa::controllers::motion_control::bed_mesh::update(f);
         if current.is_set {
-            status.update_current_position(order_num, &current.complete_from_physical(&current_world));
+            status.update_current_position(order_num, &current.reprojected());
         }
         if planned.is_set {
-            status.update_last_planned_position(order_num, &planned.complete_from_physical(&planned_world));
+            status.update_last_planned_position(order_num, &planned.reprojected());
         }
         result
     }
 
     /// `G29`: probes the grid of the bed mesh (`MESH_LEVELING_POINTS_X` × `_Y` points, along rows
     /// from the front, serpentine) over the bed within `MESH_LEVELING_INSET_MM` where the probe can
-    /// go (its offset, `M851`), centered on the world center, as [Self::probe_single] does at each point (each one reported
-    /// as `Bed X: Y: Z:`), then applies it (as Marlin's bilinear `G29`) and reports it (`M420 V`).
-    /// The mesh is not applied while probing; a probing that fails leaves no mesh (`M420 S1`
-    /// fails until a `G29` ends well). Then the head parks at the minimum of the X/Y travel
+    /// go (its offset, `M851`), with the probe point (where the probe homed Z) as one of its points
+    /// (see [hwa::controllers::motion_control::bed_mesh::grid]), as [Self::probe_single] does at each
+    /// point (each one reported as `Bed X: Y: Z:`), then applies it (as Marlin's bilinear `G29`) and
+    /// reports it (`M420 V`). The mesh is not applied while probing; a probing that fails leaves no
+    /// mesh (`M420 S1` fails until a `G29` ends well). Then the head parks at the minimum of the X/Y
+    /// travel
     #[cfg(feature = "with-mesh-leveling")]
     async fn probe_mesh(&self, channel: CommChannel, order_num: u32, line_tag: Option<u32>) -> CodeExecutionResult {
         use hwa::controllers::motion_control::bed_mesh::{self, POINTS_X, POINTS_Y};
@@ -1419,9 +1512,8 @@ impl GCodeProcessor {
         if !self.motion_planner.motion_status().is_homed() {
             return Err(CodeExecutionFailure::HomingRequired);
         }
-        // The probed area: the bed (the world size around the world center, frame coordinates) less
-        // the margin, where the probe can go (the nozzle within the travel), centered on the world
-        // center
+        // The grid: the bed (the world size around the world center, frame coordinates) less the
+        // margin, where the probe can go (the nozzle within the travel), through the probe point
         let config = self.motion_planner.motion_config();
         let (min, max) = config.get_logical_travel();
         let (size, center, offset) = (config.get_machine_bounds(), config.get_world_center(), config.get_probe_offset());
@@ -1435,20 +1527,35 @@ impl GCodeProcessor {
             (middle[k], extent[k]) = (center.get_coord(coord).unwrap_or(math::ZERO), len);
             probe[k] = offset.get_coord(coord).unwrap_or(math::ZERO);
         }
-        let Some((lo, hi)) = bed_mesh::probed_area(travel, middle, extent, probe) else {
+        let point = config.get_logical_z_probe_point();
+        let Some(grid) = bed_mesh::grid::<POINTS_X, POINTS_Y>(travel, middle, extent, probe, point) else {
             self.write(channel, "echo:?Mesh area out of reach (probe offset, MESH_LEVELING_INSET_MM)\n").await;
             return Err(CodeExecutionFailure::ERR);
         };
         // A new mesh, not applied (nor valid) until every point is probed. A stop (M410, M112: read
         // while it runs, see `task_control`) ends it, whichever point it is at
         let aborts = crate::tasks::task_stepper::aborts();
-        self.change_mesh(order_num, |m| m.begin(lo, hi)).await;
+        self.change_mesh(order_num, |m| m.begin(&grid)).await;
+        #[cfg(feature = "debug-mesh-leveling")]
+        self.write_mesh_debug_header("G29", Some(probe)).await;
         for j in 0..POINTS_Y {
             for k in 0..POINTS_X {
                 let i = if j % 2 == 0 { k } else { POINTS_X - 1 - k };
                 let [x, y] = bed_mesh::with(|m| m.point(i, j));
                 let z = self.probe_at(channel, order_num, line_tag, Some(x), Some(y), true, aborts).await?;
                 bed_mesh::update(|m| m.set_height(i, j, z));
+                // Where the probe measured (the nozzle where it went plus the probe offset: the
+                // point), as measured (the mesh is not applied while probing)
+                #[cfg(feature = "debug-mesh-leveling")]
+                {
+                    let [x, y] = self.probe_xy();
+                    let mut line = MeshDebugLine::new("probe");
+                    line.index(i, j);
+                    line.mm(" X:", x, false);
+                    line.mm(" Y:", y, false);
+                    line.measure(z, None);
+                    self.write_mesh_debug(line).await;
+                }
             }
         }
         self.change_mesh(order_num, |m| {
@@ -1456,6 +1563,9 @@ impl GCodeProcessor {
             m.set_enabled(true)
         })
         .await;
+        // Every point as measured, and its correction (relative to the probe point)
+        #[cfg(feature = "debug-mesh-leveling")]
+        self.write_mesh_debug_points().await;
         // As the homing, the head parks at the minimum of the X/Y travel (Z stays): out of the way
         self.park_xy(channel, order_num, line_tag, travel.0).await?;
         self.report_leveling(channel, true).await;
@@ -1484,8 +1594,12 @@ impl GCodeProcessor {
 
     /// The state of the bed leveling (`M420`): `Bed Leveling ON`/`OFF` and the fade height, and with
     /// `verbose` (`M420 V`) the mesh as Marlin's bilinear one (`Bilinear Leveling Grid:`, the rows
-    /// from the front, the heights with three decimals), after the probed area (`echo:Mesh X:min..max
-    /// Y:min..max`)
+    /// from the front, the corrections with three decimals: the heights relative to the probe
+    /// point), after the probed area (`echo:Mesh X:min..max Y:min..max`), the lines of its grid
+    /// (`echo:Mesh columns X:<x>...`, `echo:Mesh rows Y:<y>...`: not evenly spaced next to the probe
+    /// point) and the probe point (`echo:Mesh probe point X:<x> Y:<y>`, where the correction is
+    /// zero). With `debug-mesh-leveling`, also its report to the host (see
+    /// [Self::write_mesh_debug_points])
     #[cfg(feature = "with-mesh-leveling")]
     async fn report_leveling(&self, channel: CommChannel, verbose: bool) {
         use hwa::controllers::motion_control::bed_mesh::{self, POINTS_X, POINTS_Y};
@@ -1516,6 +1630,31 @@ impl GCodeProcessor {
         line.push_fixed2(hi[1].to_f64() as f32);
         line.push_str("\n");
         self.write(channel, line.as_str()).await;
+        // The lines of the grid
+        let grid = bed_mesh::with(|m| m.grid());
+        let mut line = LineBuf::<{ 18 + (FIXED2_LEN + 1) * POINTS_X + 1 }>::new();
+        line.push_str("echo:Mesh columns X:");
+        for (k, x) in grid.lines_x.iter().enumerate() {
+            line.push_str(if k == 0 { "" } else { " " });
+            line.push_fixed2(x.to_f64() as f32);
+        }
+        line.push_str("\n");
+        self.write(channel, line.as_str()).await;
+        let mut line = LineBuf::<{ 18 + (FIXED2_LEN + 1) * POINTS_Y + 1 }>::new();
+        line.push_str("echo:Mesh rows Y:");
+        for (k, y) in grid.lines_y.iter().enumerate() {
+            line.push_str(if k == 0 { "" } else { " " });
+            line.push_fixed2(y.to_f64() as f32);
+        }
+        line.push_str("\n");
+        self.write(channel, line.as_str()).await;
+        let mut line = LineBuf::<{ 24 + 2 * FIXED2_LEN + 1 }>::new();
+        line.push_str("echo:Mesh probe point X:");
+        line.push_fixed2(grid.lines_x.get(grid.reference[0]).map_or(0.0, |v| v.to_f64() as f32));
+        line.push_str(" Y:");
+        line.push_fixed2(grid.lines_y.get(grid.reference[1]).map_or(0.0, |v| v.to_f64() as f32));
+        line.push_str("\n");
+        self.write(channel, line.as_str()).await;
         self.write(channel, "Bilinear Leveling Grid:\n").await;
         // Each column 7 chars wide: " +0.123"
         let mut line = LineBuf::<{ 3 + 7 * POINTS_X + 1 }>::new();
@@ -1532,7 +1671,7 @@ impl GCodeProcessor {
             line.push_u32(j as u32);
             for i in 0..POINTS_X {
                 // Thousandths, rounded half away from zero
-                let t = bed_mesh::with(|m| m.height_at(i, j)).to_f64() * 1000.0;
+                let t = bed_mesh::with(|m| m.correction_at(i, j)).to_f64() * 1000.0;
                 let t = if t < 0.0 { t - 0.5 } else { t + 0.5 } as i32;
                 line.push_str(if t < 0 { " -" } else { " +" });
                 let a = t.unsigned_abs();
@@ -1706,6 +1845,8 @@ impl GCodeProcessor {
     /// Turns the laser/spindle and the coolant off right away, out of the motion queue
     /// (emergency stop, M410)
     async fn cutter_off_now(&self) {
+        #[cfg(feature = "grbl-compat")]
+        crate::processing::grbl::tools_off();
         #[cfg(feature = "with-motion")]
         hwa::controllers::motion_control::STEP_DRIVER
             .apply_tools_now(&hwa::controllers::ToolActions::CUTTER_AND_COOLANT_OFF);
@@ -1732,6 +1873,32 @@ impl GCodeProcessor {
             .await;
     }
 
+    /// Leaves the machine idle once its print is stopped (`M524`, a print of a host cancelled:
+    /// `M118 A1 action:cancel`, see `tasks::task_control::execute`): the queued motion discarded,
+    /// the heaters and the layer fan off
+    pub async fn stop_print(&self) {
+        #[cfg(feature = "with-motion")]
+        self.quick_stop().await;
+        self.shutdown_heaters().await;
+        #[cfg(feature = "with-fan-layer")]
+        self.fan_layer.lock().await.set_power(0);
+    }
+
+    /// Ends the waits for the heaters (`M108`): the commands that wait are answered, the targets
+    /// kept
+    async fn break_heating_waits(&self) {
+        #[cfg(feature = "with-hot-end")]
+        self.hot_end.lock().await.break_wait().await;
+        #[cfg(all(feature = "with-hot-end", multi_extruder))]
+        for h in self.extra_hot_ends.iter() {
+            h.lock().await.break_wait().await;
+        }
+        #[cfg(feature = "with-hot-bed")]
+        self.hot_bed.lock().await.break_wait().await;
+        #[cfg(feature = "with-chamber")]
+        self.chamber.lock().await.break_wait().await;
+    }
+
     /// Turns every heater off (target = 0)
     pub async fn shutdown_heaters(&self) {
         #[cfg(feature = "with-hot-end")]
@@ -1749,7 +1916,16 @@ impl GCodeProcessor {
     /// Halts the machine: raises SYS_ALARM, shuts the heaters down, stops the motion and disables
     /// the steppers. The position is lost, so homing is required after `M999`.
     pub async fn emergency_stop(&self, reason: &str) {
-        hwa::warn!("[GCodeProcessor] Emergency stop: {}", reason);
+        self.halt(reason).await;
+        // In pieces: no heap in the emergency path
+        self.write_all("Error:").await;
+        self.write_all(reason).await;
+        self.write_all("\nError:Printer halted. kill() called!\n").await;
+    }
+
+    /// The halt of [Self::emergency_stop], without its message to the hosts
+    pub(crate) async fn halt(&self, _reason: &str) {
+        hwa::warn!("[GCodeProcessor] Emergency stop: {}", _reason);
         self.event_bus
             .publish_event(EventStatus::containing(EventFlags::SYS_ALARM))
             .await;
@@ -1769,10 +1945,6 @@ impl GCodeProcessor {
             hwa::controllers::motion_control::STEP_DRIVER.reset();
             self.motion_planner.motion_status().invalidate_position();
         }
-        // In pieces: no heap in the emergency path
-        self.write_all("Error:").await;
-        self.write_all(reason).await;
-        self.write_all("\nError:Printer halted. kill() called!\n").await;
     }
 
     /// Whether the command sets or waits for a temperature
@@ -1798,6 +1970,7 @@ impl GCodeProcessor {
             | GCodeValue::M
             | GCodeValue::M100
             | GCodeValue::M105
+            | GCodeValue::M108
             | GCodeValue::M110(_)
             | GCodeValue::M112
             | GCodeValue::M115
@@ -1806,6 +1979,9 @@ impl GCodeProcessor {
             | GCodeValue::M503(_)
             | GCodeValue::M79
             | GCodeValue::M999 => true,
+            // The GRBL settings and reports (a jog moves)
+            #[cfg(feature = "grbl-compat")]
+            GCodeValue::GRBLCmd(cmd) => !cmd.is_jog(),
             #[cfg(feature = "with-motion")]
             GCodeValue::M114 | GCodeValue::M119 | GCodeValue::M800(_) | GCodeValue::M801 => true,
             #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
@@ -1943,6 +2119,13 @@ impl GCodeProcessor {
         gc: &GCodeCmd,
         _blocking: bool,
     ) -> CodeExecutionResult {
+        // The GRBL homing and unlock (`$H`, `$X`) run as `G28` and `M999`
+        #[cfg(feature = "grbl-compat")]
+        let equivalent = crate::processing::grbl::equivalent(gc);
+        #[cfg(feature = "grbl-compat")]
+        let gc = equivalent.as_ref().unwrap_or(gc);
+        #[cfg(feature = "grbl-compat")]
+        crate::processing::grbl::note(&gc.value);
         // Its moves not queued yet when the motion is aborted are discarded
         #[cfg(feature = "with-motion")]
         crate::tasks::task_stepper::command_begins(channel);
@@ -2228,6 +2411,18 @@ impl GCodeProcessor {
                     .plan(channel, &gc, _blocking, &self.event_bus)
                     .await?)
             }
+            // A GRBL jog (`$J=`): a move of its own (see `MotionPlanner::plan`)
+            #[cfg(all(feature = "grbl-compat", feature = "with-motion"))]
+            GCodeValue::GRBLCmd(crate::processing::GrblCmd::Jog(jog)) => match jog.refusal() {
+                Some(code) => Err(CodeExecutionFailure::Grbl(code)),
+                None => {
+                    self.require_motion_ready(channel).await?;
+                    Ok(self
+                        .motion_planner
+                        .plan(channel, &gc, _blocking, &self.event_bus)
+                        .await?)
+                }
+            },
             #[cfg(all(feature = "with-arcs", feature = "with-motion"))]
             GCodeValue::G2(_) | GCodeValue::G3(_) => {
                 self.require_motion_ready(channel).await?;
@@ -2447,11 +2642,20 @@ impl GCodeProcessor {
                 }
                 Ok(CodeExecutionSuccess::OK)
             }
+            GCodeValue::M108 => {
+                self.break_heating_waits().await;
+                Ok(CodeExecutionSuccess::OK)
+            }
             GCodeValue::M118(_msg) => {
                 if let Some(msg) = _msg {
-                    let _ = self.write(Contract::HOST_CHANNEL, "echo: ").await;
-                    let _ = self.write(Contract::HOST_CHANNEL, msg.as_str()).await;
-                    let _ = self.write(Contract::HOST_CHANNEL, "\n").await;
+                    // Its print stopped first when it is a cancel (see `tasks::task_control::execute`)
+                    let words = EchoWords::parse(msg);
+                    for part in [words.prefix(), words.text, "\n"] {
+                        match words.every_port {
+                            true => self.write_all(part).await,
+                            false => self.write(Contract::HOST_CHANNEL, part).await,
+                        }
+                    }
                 }
                 Ok(CodeExecutionSuccess::OK)
             }
@@ -3264,8 +3468,13 @@ impl GCodeProcessor {
             },
             GCodeValue::M502 => {
                 // Restore the default settings
+                #[cfg(all(feature = "with-motion", feature = "grbl-compat"))]
+                let travel = self.motion_planner.motion_config().get_machine_bounds();
                 #[cfg(feature = "with-motion")]
                 self.motion_planner.motion_config().apply_defaults();
+                // The travel (`$130`...): an axis homed towards its maximum is homed again
+                #[cfg(all(feature = "with-motion", feature = "grbl-compat"))]
+                self.travel_changed(&travel);
                 // A laser/spindle selected: the positions follow its default offset
                 #[cfg(laser_spindle_tool)]
                 self.set_tool_frame(gc.order_num, laser_spindle_selected()).await;
@@ -3396,6 +3605,12 @@ impl GCodeProcessor {
                     }
                 }
                 self.report_leveling(channel, p.v.is_some()).await;
+                // The mesh as measured, to the host
+                #[cfg(feature = "debug-mesh-leveling")]
+                if p.v.is_some() && hwa::controllers::motion_control::bed_mesh::with(|m| m.is_valid()) {
+                    self.write_mesh_debug_header("M420", None).await;
+                    self.write_mesh_debug_points().await;
+                }
                 result
             }
             // Pressure advance (Marlin's linear advance): `K` sets the factor (seconds, 0 disables
@@ -3454,22 +3669,7 @@ impl GCodeProcessor {
     async fn execute_reports(&self, channel: CommChannel, gc: &GCodeCmd, _blocking: bool) -> CodeExecutionResult {
         match &gc.value {
             #[cfg(feature = "grbl-compat")]
-            GCodeValue::GRBLCmd => {
-                for piece in [
-                    "[VER:1.1 ",
-                    Contract::FIRMWARE_NAME,
-                    " v",
-                    Contract::FIRMWARE_VERSION,
-                    ":]\n[MSG: Machine: ",
-                    Contract::MACHINE_BOARD,
-                    " ",
-                    Contract::MACHINE_TYPE,
-                    "]\n",
-                ] {
-                    self.write(channel, piece).await;
-                }
-                Ok(CodeExecutionSuccess::OK)
-            }
+            GCodeValue::GRBLCmd(cmd) => self.execute_grbl(channel, cmd).await,
             GCodeValue::G => {
                 for x in GCodeValue::VARIANTS.iter().filter(|x| x.starts_with("G")) {
                     self.write(channel, "echo: ").await;
@@ -3916,8 +4116,28 @@ impl GCodeProcessor {
                     )),
                 )
                 .await;
+                // The stack left below this frame first: with too little, the benchmarks would
+                // overwrite the statics below the stack (a HardFault, then the watchdog reset), so
+                // they are skipped
                 #[cfg(feature = "mcu-bench")]
-                for (name, value, unit) in crate::motion::mcu_bench::run().await.iter() {
+                if let Some(left) = crate::motion::mcu_bench::stack_left() {
+                    use crate::motion::mcu_bench::STACK_NEEDED;
+                    self.write_line(channel, LineBuf::<64>::from_fmt(format_args!("echo:M801 stack left: {} bytes\n", left)))
+                        .await;
+                    if left < STACK_NEEDED {
+                        self.write_line(
+                            channel,
+                            LineBuf::<96>::from_fmt(format_args!(
+                                "echo:M801 skipped: the benchmarks need {} bytes of stack\n",
+                                STACK_NEEDED
+                            )),
+                        )
+                        .await;
+                        return Ok(CodeExecutionSuccess::OK);
+                    }
+                }
+                #[cfg(feature = "mcu-bench")]
+                for (name, value, unit) in crate::motion::mcu_bench::run(&self.motion_planner).await.iter() {
                     if !name.is_empty() {
                         self.write_line(
                             channel,
@@ -3991,6 +4211,12 @@ pub struct LineBuf<const N: usize> {
 const MAX_HUNDREDTHS: i32 = 99_999_999;
 /// "-999999.99"
 const FIXED2_LEN: usize = 10;
+/// The clamp of [LineBuf::push_fixed3] (in thousandths): +/-999999.999, `FIXED3_LEN` chars
+#[cfg(feature = "grbl-compat")]
+const MAX_THOUSANDTHS: i32 = 999_999_999;
+/// "-999999.999"
+#[cfg(feature = "grbl-compat")]
+pub(crate) const FIXED3_LEN: usize = 11;
 /// "-2147483648"
 const I32_LEN: usize = 11;
 
@@ -4016,6 +4242,51 @@ const M105_EXTRA_HOT_ENDS: usize = 0;
 /// `M27`: "SD printing byte " + position + "/" + size + "\n" (u32 numbers: 10 digits)
 #[cfg(feature = "with-print-job")]
 const SD_STATUS_CAPACITY: usize = 17 + 10 + 1 + 10 + 1;
+
+/// The words of `M118` before its text, as Marlin's: `A1` an action command for the hosts (`//`
+/// prefix, no `echo:`), `E1` an `echo:` line (also without words), `P0` to every port (any other
+/// `Pn`: the host channel). Up to three, each one followed by spaces
+pub(crate) struct EchoWords<'a> {
+    action: bool,
+    echo: bool,
+    every_port: bool,
+    text: &'a str,
+}
+
+impl<'a> EchoWords<'a> {
+    pub(crate) fn parse(text: &'a str) -> Self {
+        let (mut action, mut echo, mut every_port) = (false, false, false);
+        let bytes = text.as_bytes();
+        let mut at = 0;
+        for _ in 0..3 {
+            match bytes.get(at..at + 2) {
+                Some([b'A', b'1']) => action = true,
+                Some([b'E', b'1']) => echo = true,
+                Some([b'P', port]) if port.is_ascii_digit() => every_port = *port == b'0',
+                _ => break,
+            }
+            // Past the word (two ASCII bytes) and the spaces after it
+            at += 2;
+            while bytes.get(at) == Some(&b' ') {
+                at += 1;
+            }
+        }
+        Self { action, echo, every_port, text: text.get(at..).unwrap_or("") }
+    }
+
+    fn prefix(&self) -> &'static str {
+        match (self.action, self.echo) {
+            (false, _) => "echo: ",
+            (true, false) => "//",
+            (true, true) => "echo://",
+        }
+    }
+
+    /// The host action of a print cancelled (`M118 P0 A1 action:cancel`, of the BTT TFTs)
+    pub(crate) fn is_cancel(&self) -> bool {
+        self.action && self.text.trim_end() == "action:cancel"
+    }
+}
 
 /// `M73`: "echo: Progress: " + "100%" + "; Remaining: " + minutes + " min" + "\n"
 #[cfg(feature = "with-print-job")]
@@ -4168,18 +4439,26 @@ impl<const N: usize> LineBuf<N> {
         self.cursor().push_fixed2(v)
     }
 
+    /// Appends `v` with three decimals (e.g. `-12.300`), as the GRBL reports. NaN is written as
+    /// `NaN`. Out of range values saturate to +/-999999.999
+    #[cfg(feature = "grbl-compat")]
+    #[inline(always)]
+    pub(crate) fn push_fixed3(&mut self, v: f32) {
+        self.cursor().push_fixed3(v)
+    }
+
     /// Appends `v` as a plain integer
     #[allow(dead_code)]
     #[inline(always)]
     pub(crate) fn push_u32(&mut self, v: u32) {
-        self.cursor().push_digits(false, v, false)
+        self.cursor().push_digits(false, v, 0)
     }
 
     /// Appends `v` as a plain integer
     #[allow(dead_code)]
     #[inline(always)]
     pub(crate) fn push_i32(&mut self, v: i32) {
-        self.cursor().push_digits(v < 0, v.unsigned_abs(), false)
+        self.cursor().push_digits(v < 0, v.unsigned_abs(), 0)
     }
 
     /// Ends the line with "\n". When full, its last chars are dropped to make room: a line never
@@ -4210,6 +4489,65 @@ impl<const N: usize> LineBuf<N> {
     pub(crate) fn truncate(&mut self, len: usize) {
         if len < self.len as usize && self.as_str().is_char_boundary(len) {
             self.len = len as u16;
+        }
+    }
+}
+
+/// `debug-mesh-leveling`: a line of the report of the bed mesh to the host (`echo:MESH <what> ...`),
+/// its values in mm with four decimals (0.1 µm). Each measure says what it is (see [Self::measure])
+#[cfg(feature = "debug-mesh-leveling")]
+struct MeshDebugLine(LineBuf<MESH_DEBUG_LINE_CAPACITY>);
+
+/// `echo:MESH point i:14 j:14 X:-99999.9999 Y:-99999.9999 real:+9999.9999 correction:+9999.9999
+/// corrected:+9999.9999` (the longest, with room to spare)
+#[cfg(feature = "debug-mesh-leveling")]
+const MESH_DEBUG_LINE_CAPACITY: usize = 160;
+
+#[cfg(feature = "debug-mesh-leveling")]
+impl MeshDebugLine {
+    fn new(what: &str) -> Self {
+        let mut line = LineBuf::new();
+        line.push_str("echo:MESH ");
+        line.push_str(what);
+        Self(line)
+    }
+
+    /// ` i:<column> j:<row>`: the point of the grid
+    fn index(&mut self, i: usize, j: usize) {
+        self.0.push_str(" i:");
+        self.0.push_u32(i as u32);
+        self.0.push_str(" j:");
+        self.0.push_u32(j as u32);
+    }
+
+    /// `<key><v>` (mm, four decimals; `signed`: the sign always, `+` too)
+    fn mm(&mut self, key: &str, v: math::Real, signed: bool) {
+        let t = v.to_f64() * 10_000.0;
+        let t = (if t < 0.0 { t - 0.5 } else { t + 0.5 }) as i64;
+        self.0.push_str(key);
+        self.0.push_str(if t < 0 { "-" } else if signed { "+" } else { "" });
+        let a = t.unsigned_abs();
+        self.0.push_u32((a / 10_000).min(u32::MAX as u64) as u32);
+        self.0.push_str(".");
+        let frac = (a % 10_000) as u32;
+        for scale in [1000, 100, 10] {
+            if frac < scale {
+                self.0.push_str("0");
+            }
+        }
+        self.0.push_u32(frac);
+    }
+
+    /// A measure: ` real:<z>`, the height of the bed as the probe measured it (above the bed plane
+    /// of the homing; the mesh is never applied while probing), and when a correction applies
+    /// there, both values: ` correction:<c>` (what the mesh adds to the motors there at Z0: the
+    /// height relative to the probe point) and ` corrected:<z - c>` (what the correction leaves:
+    /// the bed under the leveled nozzle at Z0, ideally 0)
+    fn measure(&mut self, real: math::Real, correction: Option<math::Real>) {
+        self.mm(" real:", real, true);
+        if let Some(c) = correction {
+            self.mm(" correction:", c, true);
+            self.mm(" corrected:", real - c, true);
         }
     }
 }
@@ -4248,20 +4586,31 @@ impl LineCursor<'_> {
     }
 
     fn push_fixed2(&mut self, v: f32) {
+        self.push_fixed(v, 100.0, MAX_HUNDREDTHS, 2)
+    }
+
+    #[cfg(feature = "grbl-compat")]
+    fn push_fixed3(&mut self, v: f32) {
+        self.push_fixed(v, 1000.0, MAX_THOUSANDTHS, 3)
+    }
+
+    /// Writes `v` with `decimals` decimals: `scale` is `10^decimals`, `max` the clamp of the
+    /// scaled value. Inlined in each precision (its constants folded, see [Self::push_fixed2])
+    #[inline(always)]
+    fn push_fixed(&mut self, v: f32, scale: f32, max: i32, decimals: usize) {
         if v.is_nan() {
             self.push_str("NaN");
             return;
         }
-        // Round half away from zero to hundredths
-        let scaled = v * 100.0;
-        let hundredths = ((if scaled < 0.0 { scaled - 0.5 } else { scaled + 0.5 }) as i32)
-            .clamp(-MAX_HUNDREDTHS, MAX_HUNDREDTHS);
-        self.push_digits(hundredths < 0, hundredths.unsigned_abs(), true);
+        // Round half away from zero to the last decimal
+        let scaled = v * scale;
+        let units = ((if scaled < 0.0 { scaled - 0.5 } else { scaled + 0.5 }) as i32).clamp(-max, max);
+        self.push_digits(units < 0, units.unsigned_abs(), decimals);
     }
 
-    /// Writes `magnitude` (in hundredths when `fixed2`), with the sign when `negative`
-    fn push_digits(&mut self, negative: bool, mut magnitude: u32, fixed2: bool) {
-        // Digits in reverse order (and the point when `fixed2`): at least one integer digit.
+    /// Writes `magnitude` (in `10^-decimals` units), with the sign when `negative`
+    fn push_digits(&mut self, negative: bool, mut magnitude: u32, decimals: usize) {
+        // Digits in reverse order (and the point, with decimals): at least one integer digit.
         // Without indexing (no panic paths)
         let mut tmp = [0u8; I32_LEN];
         let mut i = tmp.len();
@@ -4271,14 +4620,13 @@ impl LineCursor<'_> {
                 i -= 1;
             }
         };
-        let int_pos = if fixed2 { 2 } else { 0 };
         for pos in 0.. {
-            if fixed2 && pos == 2 {
+            if decimals > 0 && pos == decimals {
                 put(b'.');
             }
             put(b'0' + (magnitude % 10) as u8);
             magnitude /= 10;
-            if magnitude == 0 && pos >= int_pos {
+            if magnitude == 0 && pos >= decimals {
                 break;
             }
         }
@@ -4503,5 +4851,41 @@ mod line_buf_tests {
         }
         r.push_str("\n");
         assert!(r.as_str().ends_with('\n'), "report truncated: {}", r.as_str());
+    }
+}
+
+#[cfg(test)]
+mod echo_words_tests {
+    use super::EchoWords;
+
+    #[test]
+    fn the_words_of_marlin_before_the_text() {
+        // The BTT TFTs, when they abort a print of their own media
+        let w = EchoWords::parse("P0 A1 action:cancel");
+        assert!(w.action && !w.echo && w.every_port && w.is_cancel());
+        assert_eq!((w.prefix(), w.text), ("//", "action:cancel"));
+        // No words: an echo line to the host channel, as before
+        let w = EchoWords::parse("hello");
+        assert!(!w.action && !w.echo && !w.every_port && !w.is_cancel());
+        assert_eq!((w.prefix(), w.text), ("echo: ", "hello"));
+        // E1 with A1; another port than every one
+        let w = EchoWords::parse("E1 A1  P2 action:cancel");
+        assert!(w.action && w.echo && !w.every_port && w.is_cancel());
+        assert_eq!((w.prefix(), w.text), ("echo://", "action:cancel"));
+        // Up to three words: the fourth is text
+        assert_eq!(EchoWords::parse("A1 E1 P0 A1 x").text, "A1 x");
+        // Not words: other letters, other values, a lowercase one
+        assert_eq!(EchoWords::parse("All done").text, "All done");
+        assert_eq!(EchoWords::parse("A0 x").text, "A0 x");
+        assert_eq!(EchoWords::parse("a1 x").text, "a1 x");
+        assert_eq!(EchoWords::parse("Px").text, "Px");
+        // A word alone, or at the end
+        assert_eq!(EchoWords::parse("A1").text, "");
+        assert_eq!(EchoWords::parse("P").text, "P");
+        // Only the cancel action stops the print: not another action, nor a plain echo of it
+        assert!(!EchoWords::parse("A1 action:cancelled").is_cancel());
+        assert!(!EchoWords::parse("A1 action:notification cancel").is_cancel());
+        assert!(!EchoWords::parse("action:cancel").is_cancel());
+        assert!(EchoWords::parse("A1 action:cancel  ").is_cancel());
     }
 }

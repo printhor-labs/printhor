@@ -18,6 +18,31 @@ use motion::{Constraints, HybridMotionProfile, MicroSegmentInterpolator, MotionP
 /// One result: name, value and unit
 pub type BenchResult = (&'static str, u32, &'static str);
 
+/// The stack the benchmarks take below the frame of `M801` at most, bytes, with a margin for the
+/// interrupts that nest on it. Measured on the SKR Mini E3 (the P3Steel conf with the step engine,
+/// 2026-12-14: the free stack painted, then the deepest word written): 2916 bytes, the step
+/// interrupt section included
+pub const STACK_NEEDED: usize = 4096;
+
+/// The stack left below the frame of the caller, bytes: the stack of cortex-m-rt grows down to
+/// `_stack_end`, the end of `.bss`, with nothing in between, so going deeper overwrites the statics
+/// there (`M801` checks it against [STACK_NEEDED] first). `None` off a Cortex-M target
+#[inline(never)]
+pub fn stack_left() -> Option<usize> {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        unsafe extern "C" {
+            /// The lowest address of the stack (cortex-m-rt's linker script)
+            safe static _stack_end: u8;
+        }
+        let here = 0u8;
+        let sp = black_box(&raw const here) as usize;
+        Some(sp.saturating_sub(&raw const _stack_end as usize))
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    None
+}
+
 pub const NUM_BENCHES: usize = 25;
 
 fn now_us() -> u64 {
@@ -64,8 +89,11 @@ fn profile_a(s: f32, v_i: f32, v_o: f32, _a_i: f32, _a_o: f32) -> Option<HybridM
     .ok()
 }
 
-/// Runs every benchmark, yielding to the executor between them
-pub async fn run() -> [BenchResult; NUM_BENCHES] {
+/// Runs every benchmark, yielding to the executor between them. The motion chaining one borrows
+/// the `planner`'s move queue while it is empty (see [chaining])
+pub async fn run(planner: &hwa::controllers::MotionPlanner) -> [BenchResult; NUM_BENCHES] {
+    #[cfg(not(feature = "with-motion-chaining"))]
+    let _ = planner;
     let mut r: [BenchResult; NUM_BENCHES] = [("", 0, ""); NUM_BENCHES];
     let mut i = 0;
     let mut push_unit = |name: &'static str, value: u32, unit: &'static str| {
@@ -175,7 +203,9 @@ pub async fn run() -> [BenchResult; NUM_BENCHES] {
 
     #[cfg(feature = "with-motion-chaining")]
     {
-        let (per_move, per_chaining) = chaining();
+        // Zero when the motion did not stop: the queue was not lent
+        let (per_move, per_chaining) =
+            planner.with_parked_queue(embassy_time::Duration::from_secs(15), chaining).await.unwrap_or((0, 0));
         push_unit("chaining (pen, batched)", per_move, "ns/move");
         push_unit("chaining (pen, one)", per_chaining, "ns/chaining");
     }
@@ -184,20 +214,25 @@ pub async fn run() -> [BenchResult; NUM_BENCHES] {
 
 /// The planner on the pen-test: 0.55 mm moves along a gentle curve (3° turns) at F7000,
 /// chained every 4 appended moves (as `MotionPlanner`). Returns the cost per appended move
-/// (amortized) and of one chaining of the full queue (its window). The queue lives on the stack
-/// of this (synchronous) function only.
+/// (amortized) and of one chaining of the full queue (its window).
+///
+/// `rb` is the planner's own move queue, lent empty with the motion parked
+/// (`MotionPlanner::with_parked_queue`), and left empty as found: a queue of its own on the stack
+/// (~9 KB with 40 entries on the SKR Mini E3) overflowed the stack left there with the step engine,
+/// overwriting the statics below it (a HardFault, then the watchdog reset)
 #[cfg(feature = "with-motion-chaining")]
-fn chaining() -> (u32, u32) {
-    use hwa::controllers::motion_control::motion_ring_buffer::RingBuffer;
+fn chaining(
+    rb: &mut embassy_sync::mutex::MutexGuard<
+        '_,
+        <hwa::Contract as hwa::HwiContract>::MotionRingBufferMutexType,
+        hwa::controllers::motion_control::motion_ring_buffer::RingBuffer,
+    >,
+) -> (u32, u32) {
     use hwa::controllers::{PlanEntry, Segment};
     use hwa::HwiContract;
-    let mutex = embassy_sync::mutex::Mutex::<
-        <hwa::Contract as HwiContract>::MotionRingBufferMutexType,
-        RingBuffer,
-    >::new(RingBuffer::new());
-    let Ok(mut rb) = mutex.try_lock() else {
-        return (0, 0);
-    };
+    // The moves from the first slot on: the head as found, back at the end
+    let (head, unchained) = (rb.head, rb.unchained);
+    rb.head = 0;
     let n = (<hwa::Contract as HwiContract>::SEGMENT_QUEUE_SIZE as usize).min(20);
     let rest = Real::from_f32(2.5);
     // One full step of a 80 steps/mm XY machine
@@ -230,15 +265,22 @@ fn chaining() -> (u32, u32) {
         rb.data[k] = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
         rb.used += 1;
         if (k + 1) % 4 == 0 || k + 1 == n {
-            let _ = motion::perform_motion_chaining_after_append(&mut rb, tol);
+            let _ = motion::perform_motion_chaining_after_append(rb, tol);
             chainings += 1;
         }
     }
     let per_move = now_us().saturating_sub(t) * 1000 / n.max(1) as u64;
     let t = now_us();
-    let _ = black_box(motion::perform_motion_chaining_after_append(&mut rb, tol));
+    let _ = black_box(motion::perform_motion_chaining_after_append(rb, tol));
     let one = now_us().saturating_sub(t) * 1000;
     black_box(chainings);
+    // Empty again, as found
+    for entry in rb.data.iter_mut().take(n) {
+        *entry = PlanEntry::Empty;
+    }
+    rb.used = 0;
+    rb.head = head;
+    rb.unchained = unchained;
     (per_move.min(u32::MAX as u64) as u32, one.min(u32::MAX as u64) as u32)
 }
 

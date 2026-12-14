@@ -699,9 +699,11 @@ impl<'a> ResolvedSpec<'a> {
         ]
     }
 
-    /// The path of the firmware ELF, relative to the target directory
+    /// The path of the firmware ELF (the WebAssembly module of the browser simulator), relative
+    /// to the target directory
     pub fn artifact_path(&self) -> String {
-        format!("{}/{}/printhor", self.board.target, self.spec.cargo_profile.dir())
+        let extension = if self.board.target.starts_with("wasm32") { ".wasm" } else { "" };
+        format!("{}/{}/printhor{extension}", self.board.target, self.spec.cargo_profile.dir())
     }
 
     /// The full command line, for a shell (POSIX quoting)
@@ -1163,6 +1165,7 @@ pub(crate) mod tests {
                 usb: Some(crate::catalog::UsbDevice { vendor_id: 0xc0de, product_id: 0xcafe, reset_interface: false }),
                 machine_board: Some("TEST_BOARD".into()),
                 step_engine: None,
+                max_step_clock_hz: None,
                 notes: vec![],
             }],
             features,

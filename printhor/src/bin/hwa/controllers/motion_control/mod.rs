@@ -49,7 +49,7 @@ pub mod motion_metrics;
 // The plane of the arcs (G17/G18/G19) and the geometry of an arc (G2/G3)
 mod arc;
 
-/// Bilinear mesh bed leveling (G29, M420)
+// Bilinear mesh bed leveling (G29, M420): its own documentation is the module's
 #[cfg(feature = "with-mesh-leveling")]
 pub mod bed_mesh;
 

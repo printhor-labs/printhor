@@ -405,6 +405,7 @@ fn check_motion(r: &ResolvedSpec, issues: &mut Vec<Issue>) {
             .param("STEP_PLANNER_CLOCK_FREQUENCY"),
         );
     }
+    check_measured_limits(r, clock, issues);
     if let (Some(clock), Some(sampling)) = (clock, sampling) {
         if clock <= 0.0 || sampling <= 0.0 {
             issues.push(Issue::new(Severity::Error, "timing", crate::t!("the step clock and the sampling frequency must be positive")));
@@ -504,6 +505,97 @@ fn check_motion(r: &ResolvedSpec, issues: &mut Vec<Issue>) {
                 .param("MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY"),
             );
         }
+    }
+}
+
+/// The limits measured on the board, which a build must not go past (a board that falls behind its
+/// steps stutters, leaves the host unanswered and may be reset by its watchdog):
+/// - the step clock its step ticker, or its step engine, was measured at ([Board::max_step_clock_hz],
+///   [crate::catalog::StepEngineClock::max_clock_hz]);
+/// - the `MAX_STEP_RATE` its stepping was measured to keep up with: the default of the build (`0`
+///   there: no cap needed), which a higher one, or none (`0`), goes past;
+/// - the code in RAM its limits were measured with ([crate::footprint::CODE_TO_RAM], a default of
+///   the profile), and a step engine not run on the board yet: warnings.
+///
+/// [Board::max_step_clock_hz]: crate::catalog::Board::max_step_clock_hz
+fn check_measured_limits(r: &ResolvedSpec, clock: Option<f64>, issues: &mut Vec<Issue>) {
+    let engine = r.board.step_engine.filter(|_| r.has_feature("step-engine-dma"));
+    let limit = match engine {
+        Some(engine) => engine.max_clock_hz,
+        None => r.board.max_step_clock_hz,
+    };
+    if let (Some(limit), Some(clock)) = (limit, clock)
+        && clock > limit as f64
+    {
+        let message = match engine {
+            Some(_) => crate::t!(
+                "Step clock {clock} Hz: the step engine (step-engine-dma) of this board was measured up to {limit} Hz. Its timing margins (the lead before a step, the refills) are counted in ticks: a faster clock shortens them below what its interrupts need, and the steps come late or not at all",
+                clock = clock,
+                limit = limit
+            ),
+            None => crate::t!(
+                "Step clock {clock} Hz: the step ticker of this board was measured up to {limit} Hz. Every tick takes CPU time: a faster one starves the motion, the host and the heaters, loses ticks, and the watchdog may reset the board",
+                clock = clock,
+                limit = limit
+            ),
+        };
+        issues.push(Issue::new(Severity::Error, "step-clock-limit", message).param("STEP_PLANNER_CLOCK_FREQUENCY"));
+    }
+    let measured = r
+        .catalog
+        .param("MAX_STEP_RATE")
+        .and_then(|param| r.default_value(param))
+        .and_then(|value| match value {
+            ParamValue::Scalar(text) => crate::spec::parse_number(&text),
+            ParamValue::Vector(_) => None,
+        })
+        .filter(|rate| *rate > 0.0);
+    if let Some(measured) = measured {
+        let rate = r.scalar("MAX_STEP_RATE").unwrap_or(measured);
+        let message = if rate <= 0.0 {
+            Some(crate::t!(
+                "MAX_STEP_RATE 0 (no cap): the stepping of this board keeps up with {measured} steps/s of all its motors together (measured: the default of this build). Without a cap a fast move outruns it: the motors stutter, the host goes unanswered and the watchdog may reset the board. A higher cap needs a higher ceiling measured on the board (its default)",
+                measured = measured
+            ))
+        } else if rate > measured {
+            Some(crate::t!(
+                "MAX_STEP_RATE {rate} steps/s: above the {measured} steps/s of all its motors together the stepping of this board keeps up with (measured: the default of this build). Past it a fast move outruns it: the motors stutter, the host goes unanswered and the watchdog may reset the board. A higher cap needs a higher ceiling measured on the board (its default)",
+                rate = rate,
+                measured = measured
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            issues.push(Issue::new(Severity::Error, "step-rate-cap", message).param("MAX_STEP_RATE"));
+        }
+    }
+    for feature in crate::footprint::CODE_TO_RAM {
+        if r.defaults.iter().any(|f| f == feature) && !r.has_feature(feature) {
+            issues.push(
+                Issue::new(
+                    Severity::Warning,
+                    "code-in-ram",
+                    crate::t!(
+                        "`{feature}` off: the hot paths of the motion run from flash on this board, slower (its wait states; twice as slow once the code reaches the second flash bank). The limits measured on it, the step clock and MAX_STEP_RATE, assume them in RAM",
+                        feature = feature
+                    ),
+                )
+                .feature(feature),
+            );
+        }
+    }
+    if engine.is_some_and(|engine| engine.experimental) {
+        issues.push(
+            Issue::new(
+                Severity::Warning,
+                "step-engine-experimental",
+                crate::t!(
+                    "The step engine (step-engine-dma) of this board has not run on the board yet: it may lose steps, stall the motion or reset the board. Without it, the step ticker is the way measured on this board"
+                ),
+            )
+            .feature("step-engine-dma"),
+        );
     }
 }
 
@@ -701,6 +793,64 @@ mod tests {
             "{warnings:?}"
         );
         assert!(!warnings.iter().any(|w| w.message.starts_with("E:") && w.message.contains("step clock (one step per tick)")), "{warnings:?}");
+    }
+
+    /// The limits measured on the board: past the step clock of its step ticker or of its step
+    /// engine, or the MAX_STEP_RATE its stepping keeps up with, errors; its code in RAM off and a
+    /// step engine not run on the board yet, warnings. Last, the SKR Mini E3 V3 build that reset
+    /// itself in `M801` (2026-12-14): 125 kHz, MAX_STEP_RATE 120000, no motion-in-ram
+    #[test]
+    fn the_limits_measured_on_the_board() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
+        let catalog = Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
+        let mut spec = BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
+        spec.extra_features = ["with-motion", "with-motion-stepper", "with-x-axis", "with-y-axis", "with-z-axis", "with-e-axis", "with-trinamic"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        spec.overrides.insert("MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY".into(), ParamValue::Scalar("125".into()));
+        let found = |spec: &BuildSpec, severity: Severity, code: &str| codes(&validate(&catalog, spec), severity).iter().any(|c| c == code);
+        let scalar = |value: &str| ParamValue::Scalar(value.into());
+
+        // The step ticker: measured up to 50 kHz
+        assert!(!found(&spec, Severity::Error, "step-clock-limit"));
+        spec.overrides.insert("STEP_PLANNER_CLOCK_FREQUENCY".into(), scalar("50000"));
+        assert!(!found(&spec, Severity::Error, "step-clock-limit"));
+        spec.overrides.insert("STEP_PLANNER_CLOCK_FREQUENCY".into(), scalar("62500"));
+        assert!(found(&spec, Severity::Error, "step-clock-limit"));
+        // Without the step engine no cap was measured: any MAX_STEP_RATE
+        spec.overrides.insert("MAX_STEP_RATE".into(), scalar("120000"));
+        assert!(!found(&spec, Severity::Error, "step-rate-cap"));
+        spec.overrides.remove("MAX_STEP_RATE");
+
+        // The step engine: measured up to 40 kHz, not run on the board yet
+        spec.extra_features.push("step-engine-dma".into());
+        assert!(found(&spec, Severity::Error, "step-clock-limit"));
+        spec.overrides.insert("STEP_PLANNER_CLOCK_FREQUENCY".into(), scalar("40000"));
+        assert!(!found(&spec, Severity::Error, "step-clock-limit"));
+        assert!(found(&spec, Severity::Warning, "step-engine-experimental"));
+        // Its MAX_STEP_RATE: up to the 36000 measured (edge mode, with-trinamic)
+        assert!(!found(&spec, Severity::Error, "step-rate-cap"));
+        for (rate, refused) in [("20000", false), ("36000", false), ("36001", true), ("120000", true), ("0", true)] {
+            spec.overrides.insert("MAX_STEP_RATE".into(), scalar(rate));
+            assert_eq!(found(&spec, Severity::Error, "step-rate-cap"), refused, "MAX_STEP_RATE {rate}");
+        }
+        spec.overrides.remove("MAX_STEP_RATE");
+
+        // The code in RAM, on by default on this board
+        assert!(!found(&spec, Severity::Warning, "code-in-ram"));
+        spec.removed_features.push("motion-in-ram".into());
+        assert!(found(&spec, Severity::Warning, "code-in-ram"));
+
+        // The build that reset itself
+        spec.overrides.insert("STEP_PLANNER_CLOCK_FREQUENCY".into(), scalar("125000"));
+        spec.overrides.insert("MAX_STEP_RATE".into(), scalar("120000"));
+        let issues = validate(&catalog, &spec);
+        assert!(has_errors(&issues));
+        let errors = codes(&issues, Severity::Error);
+        assert!(errors.contains(&"step-clock-limit".to_string()) && errors.contains(&"step-rate-cap".to_string()), "{errors:?}");
+        let cap = issues.iter().find(|i| i.code == "step-rate-cap").expect("the cap refused");
+        assert!(cap.message.contains("120000") && cap.message.contains("36000"), "{}", cap.message);
     }
 
     #[test]

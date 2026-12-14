@@ -11,6 +11,8 @@ pub enum BrowserAction {
     WriteToFolder,
     /// Run esptool over Web Serial
     Esptool,
+    /// Run the module in the simulator of the app
+    Simulator,
     /// Nothing: the steps are run on a computer
     None,
 }
@@ -31,6 +33,7 @@ pub fn method_label(method: &FlashMethod) -> String {
         FlashMethod::MassStorage { volume, .. } => crate::t!("USB drive {volume}", volume = volume),
         FlashMethod::Probe { .. } => crate::t!("Debug probe (probe-rs)"),
         FlashMethod::Esptool { .. } => crate::t!("Serial bootloader (esptool)"),
+        FlashMethod::Simulator => crate::t!("Browser simulator"),
     }
 }
 
@@ -130,6 +133,16 @@ pub fn plan(board: &Board, method: &FlashMethod, firmware: &Firmware, sd_image: 
             steps: vec![
                 crate::t!("Connect the {chip} over USB and hold BOOT while pressing RESET to enter its serial bootloader.", chip = chip),
                 crate::t!("Pick its serial port when asked, and keep the page open until flashing ends."),
+            ],
+        },
+        FlashMethod::Simulator => FlashPlan {
+            file_name: "printhor.wasm".into(),
+            bytes: Vec::new(),
+            action: BrowserAction::Simulator,
+            steps: vec![
+                crate::t!("Run the module in the simulator (the button below): it starts in this browser, no hardware needed."),
+                crate::t!("Its panel (the Simulator tab) shows the machine, the heaters and every pin as they change."),
+                crate::t!("Connect with the board console below: it talks to the simulated USB port."),
             ],
         },
     })

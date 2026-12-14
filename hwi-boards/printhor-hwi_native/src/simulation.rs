@@ -107,33 +107,41 @@ pub struct ThermalProfile {
 }
 
 impl ThermalProfile {
-    /// A hot-end that heats at full power at 10ºC/s from 25ºC, reaching 200ºC in ~25 seconds
-    /// (it would settle at ~358ºC, beyond MAXTEMP, as real cartridges do)
+    /// A hot-end that heats at full power at 30ºC/s from 25ºC, reaching 200ºC in ~8 seconds, and
+    /// cools down with a time constant of ~11 s (it would settle at ~358ºC, beyond MAXTEMP, as
+    /// real cartridges do).
+    ///
+    /// About three times faster than a real hot-end, so that the tests do not wait for it: as
+    /// fast as the temperature control (a reading every 500 ms, full power up to 10ºC from the
+    /// target) still holds it, with the PID of the simulator (see its board contract)
     pub const HOT_END: Self = Self {
         ambient_c: 25.0,
         initial_c: 25.0,
-        heating_rate_c_per_s: 10.0,
-        cooling_coefficient: 0.03,
+        heating_rate_c_per_s: 30.0,
+        cooling_coefficient: 0.09,
         sensor_lag_s: 0.0,
     };
-    /// A hot-bed that heats at full power from 25ºC to 60ºC in ~13 seconds
+    /// A hot-bed that heats at full power from 25ºC to 60ºC in ~4.5 seconds, and cools down with
+    /// a time constant of ~17 s (it would settle at 175ºC). As [Self::HOT_END], about three times
+    /// faster than a real one
     pub const HOT_BED: Self = Self {
         ambient_c: 25.0,
         initial_c: 25.0,
-        heating_rate_c_per_s: 3.0,
-        cooling_coefficient: 0.02,
+        heating_rate_c_per_s: 9.0,
+        cooling_coefficient: 0.06,
         sensor_lag_s: 0.0,
     };
 
     /// A heated chamber: a big volume of air, slow (at full power it would settle at 75ºC, with a
-    /// time constant of almost 3 minutes: about a minute from 25ºC to 40ºC), and its thermistor
-    /// in the air, away from the heater (a lag of 20 s)
+    /// time constant of ~1 minute: ~20 s from 25ºC to 40ºC), and its thermistor in the air, away
+    /// from the heater (a lag of ~7 s). As [Self::HOT_END], about three times faster than a real
+    /// one
     pub const CHAMBER: Self = Self {
         ambient_c: 25.0,
         initial_c: 25.0,
-        heating_rate_c_per_s: 0.3,
-        cooling_coefficient: 0.006,
-        sensor_lag_s: 20.0,
+        heating_rate_c_per_s: 0.9,
+        cooling_coefficient: 0.018,
+        sensor_lag_s: 20.0 / 3.0,
     };
 
     /// The temperature reached after `dt_s` seconds at constant `power`, from `temp`.
@@ -248,6 +256,8 @@ struct Machine {
     extruders: [i64; MAX_EXTRUDERS],
     /// The surface of the bed (see [configure_bed]); `None`: flat, at Z 0
     bed: Option<BedSurface>,
+    /// The end-stops pressed wherever the head is (see [configure_stuck_end_stop])
+    stuck: [bool; NUM_AXES],
 }
 
 /// The height of the bed (Z steps) under the head at X, Y (steps from the end-stops)
@@ -278,6 +288,7 @@ impl Machine {
             ],
             extruders: [0; MAX_EXTRUDERS],
             bed: None,
+            stuck: [false; NUM_AXES],
         }
     }
 
@@ -439,14 +450,23 @@ pub fn configure_bed(surface: Option<BedSurface>) {
     machine().bed = surface;
 }
 
+/// Keeps the end-stop of `axis` pressed wherever the head is (`stuck`): a switch stuck, or the head
+/// on another switch of its pin (e.g. the one at the other end of the axis). Until released
+pub fn configure_stuck_end_stop(axis: Axis, stuck: bool) {
+    machine().stuck[axis as usize] = stuck;
+}
+
 /// The height of the bed (Z steps) under the head at X, Y (steps): 0 on a flat bed
 pub fn bed_height(x: i64, y: i64) -> i64 {
     machine().bed.map_or(0, |surface| surface(x, y))
 }
 
-/// Whether the end-stop of the axis is active (the head is at it)
+/// Whether the end-stop of the axis is active (the head is at it, or it is stuck)
 pub fn end_stop_active(axis: Axis) -> bool {
     let m = machine();
+    if m.stuck[axis as usize] {
+        return true;
+    }
     let head = motors_to_head(m.motors)[axis as usize];
     // The Z end-stop (the probe) touches the bed under the head
     let floor = match (axis as usize, m.bed) {
@@ -653,7 +673,7 @@ mod tests {
         for p in [
             ThermalProfile { sensor_lag_s: 8.0, ..ThermalProfile::HOT_END },
             // The lag equal to the cooling time constant
-            ThermalProfile { sensor_lag_s: 1.0 / 0.03, ..ThermalProfile::HOT_END },
+            ThermalProfile { sensor_lag_s: 1.0 / ThermalProfile::HOT_END.cooling_coefficient, ..ThermalProfile::HOT_END },
             // Without losses
             ThermalProfile { sensor_lag_s: 8.0, cooling_coefficient: 0.0, ..ThermalProfile::HOT_END },
         ] {

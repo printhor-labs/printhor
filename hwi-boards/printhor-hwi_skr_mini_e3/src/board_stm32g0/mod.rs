@@ -584,7 +584,7 @@ impl HwiContract for Contract {
     type StepStreams = step_engine::SkrStreams;
 
     /// What the step engine keeps up with, all the motors together (see
-    /// [step_engine::MAX_STEP_RATE]): X alone at 350 mm/s at 80 steps/mm in edge mode
+    /// [step_engine::MAX_STEP_RATE]): X alone at 450 mm/s at 80 steps/mm in edge mode
     #[cfg(all(feature = "with-motion", feature = "step-engine-dma"))]
     const MAX_STEP_RATE: u32 = step_engine::MAX_STEP_RATE;
 

@@ -10,7 +10,7 @@
 // - with HELPER_URL and HELPER_TOKEN, the local helper: a wrong token, connecting, a real build with
 //   its live log, the ELF on the Flash step, a stale build and a cancelled one, and reconnecting
 //   after a reload. The helper must allow this page (`--allow-origin <origin of url>`);
-// - with PRINTHOR_SIM (the native simulator built with `native,cartessian-fdm`), the board console
+// - with PRINTHOR_SIM (the native simulator built with `native,cartessian-fdm,with-mesh-leveling`), the board console
 //   against a real printhor: a fake navigator.serial in the page is bridged to the simulator's
 //   socket (/tmp/printhor.sock) through a DevTools binding. Identify (M115), apply and save the
 //   settings (M500) and check them (M503), the free console, a setting changed on the board, the
@@ -29,11 +29,15 @@
 // PICOTOOL_FLASH=1 (with the helper) also builds skr_pico_v1_fdm and flashes the SKR Pico plugged in
 // over USB with the helper's picotool (it replaces the firmware on the board).
 // With the simulator (from the printhor/ directory of the checkout):
-//   cargo build --bin printhor --no-default-features --features native,cartessian-fdm,motion-metrics,mcu-bench \
-//     --target-dir ../target/studio/native-sim (the metrics and the micro-benchmarks: the MCU bench)
+//   touch ../printhor-hwa-common/src/contract.rs ../hwi-boards/printhor-hwi_native/src/board/mod.rs
+//   DEFAULT_PROBE_OFFSET_FU_X=33 DEFAULT_PROBE_OFFSET_FU_Y=-4 DEFAULT_PROBE_OFFSET_FU_Z=-4.8 \
+//   cargo build --bin printhor --no-default-features --features native,cartessian-fdm,with-mesh-leveling,motion-metrics,mcu-bench \
+//     --target-dir ../target/studio/native-sim (the bed mesh, as the FDM configuration has it by default; the
+//     metrics and the micro-benchmarks: the MCU bench; the probe offset of the checks, which expect the
+//     homing at Z 14.8. Cargo does not track the variables the vector macros read: the touch)
 //   PRINTHOR_SIM=../target/studio/native-sim/debug/printhor node .../pwa-check.mjs ...
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -125,7 +129,8 @@ function bridge(op) {
 const chromeBin = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const profile = mkdtempSync(join(tmpdir(), "pwa-check-"));
 const chrome = spawn(chromeBin, [
-  "--headless=new", "--remote-debugging-port=9333", `--user-data-dir=${profile}`,
+  // A free port, Chrome's choice (told in DevToolsActivePort of the profile): never another Chrome's
+  "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
   "--no-first-run", "--hide-scrollbars", "--disable-gpu", "--no-default-browser-check", "--window-size=1440,900",
   // The checks read the English texts: the browser's language decides the app's
   "--lang=en-US", "--accept-lang=en-US,en",
@@ -142,9 +147,10 @@ const pending = new Map();
 const consoleLines = [];
 
 async function connect() {
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 150; i++) {
     try {
-      const targets = await (await fetch("http://127.0.0.1:9333/json")).json();
+      const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim();
+      const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
       const page = targets.find((t) => t.type === "page");
       if (page) {
         ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -748,11 +754,39 @@ try {
     await waitFor(idle, 20000);
     const afterMiddle = (await consoleText()).split("G92").pop();
     expect("X moved +10 mm from the middle (powered on first)", afterMiddle.split("\n").slice(-8).join(" / "), /G1 X10 F600/.test(afterMiddle) && !/error|Error|ERR/.test(afterMiddle));
+    // Positioning: the origin only after its own homing, which first checks the probe offset of the
+    // board (M851). One that is not the configuration's (an older one kept in its EEPROM) stops the
+    // homing until it is settled: here the configuration's put on the board
+    const positioningNote = re => `[...document.querySelectorAll('#section-positioning .verify-note')].map(n => n.textContent).find(t => ${re}.test(t)) || ''`;
+    expect("the origin waits for the homing of Positioning", await evaluate("document.getElementById('verify-to-origin').title"),
+      await evaluate("document.getElementById('verify-to-origin').disabled && document.getElementById('verify-origin-here').disabled"));
+    if (hasProbe) {
+      await setValue("document.getElementById('console-command')", "M851 Z-9");
+      await click("document.getElementById('console-send')");
+      await waitFor(idle, 10000);
+      await click("document.getElementById('verify-home')");
+      await waitFor("!!document.getElementById('verify-probe-offset-mismatch')", 15000);
+      await waitFor(idle, 10000);
+      const refused = await evaluate(positioningNote("/^Not homed/"));
+      const mismatchText = await evaluate("document.getElementById('verify-probe-offset-mismatch')?.textContent || ''");
+      expect("an older probe offset on the board: not homed until it is settled", `${refused} / ${mismatchText}`,
+        !!refused && /Z -9 →/.test(mismatchText) && !(await evaluate("document.querySelector('.verify-status')?.textContent.includes('Homed')")));
+      await click("document.getElementById('verify-probe-offset-config')");
+      await waitFor("!document.getElementById('verify-probe-offset-mismatch')", 15000);
+      await waitFor(idle, 10000);
+      const applied = (await consoleText()).split("\n").filter(l => /M851 X/.test(l)).pop() || "";
+      expect("the probe offset of the configuration put on the board (M851)", applied, /M851 X-?[\d.]+ Y-?[\d.]+ Z-?[\d.]+/.test(applied));
+    }
     // Homing, then the thermistors
     await click("document.getElementById('verify-home')");
     const homed = await waitFor("document.querySelector('.verify-status')?.textContent.includes('Homed')", 60000);
     expect("homed (G28)", homed ? "homed" : `${await evaluate("document.querySelector('#section-positioning .verify-note')?.textContent")} / ${(await consoleText()).split("\n").slice(-8).join(" / ")}`, homed);
     await waitFor(idle, 10000);
+    if (hasProbe) {
+      const homedNote = await evaluate(positioningNote("/^Homed/"));
+      expect("the homing leaves Z where the configuration puts it: the origin can be looked for", homedNote,
+        /^Homed at Z -?[\d.]+, where the configuration puts it/.test(homedNote) && !(await evaluate("document.getElementById('verify-to-origin').disabled")));
+    }
     // The jog buttons: X, Y and Z by ±10, ±1 and ±0.1 (the paper tests Z only, with ±0.02 too); X +10
     // then X −10 back
     const jogSteps = (axis, fine) => ["−10", "−1", "−0.1", ...fine.map(s => `−${s}`), ...fine.map(s => `+${s}`), "+0.1", "+1", "+10"].map(s => `${axis} ${s}`).join(" ");
@@ -770,11 +804,11 @@ try {
     const [x10, xBack] = [await jogX("X +10"), await jogX("X −10")];
     expect("X +10 and X −10 jog 10 mm each way", `X${x0} -> X${x10} -> X${xBack}`, Math.abs(x10 - x0 - 10) < 0.01 && Math.abs(xBack - x0) < 0.01);
     await click("document.getElementById('verify-thermistors')");
-    await waitFor("document.querySelector('.verify-table tbody tr')", 10000);
-    expect("thermistors read (M802)", await evaluate("document.querySelector('.verify-table tbody')?.textContent"),
-      /\d+ \u03a9/.test(await evaluate("document.querySelector('.verify-table tbody')?.textContent || ''")));
+    await waitFor("document.querySelector('#section-heaters .verify-table tbody tr')", 10000);
+    expect("thermistors read (M802)", await evaluate("document.querySelector('#section-heaters .verify-table tbody')?.textContent"),
+      /\d+ \u03a9/.test(await evaluate("document.querySelector('#section-heaters .verify-table tbody')?.textContent || ''")));
     // The voltage at the ADC pin and the reference of the ADC (the simulator measures its 3.3 V)
-    const adcCell = await evaluate("document.querySelector('.verify-table tbody tr td:nth-child(4)')?.textContent || ''");
+    const adcCell = await evaluate("document.querySelector('#section-heaters .verify-table tbody tr td:nth-child(4)')?.textContent || ''");
     expect("the ADC pin voltage and the measured reference (M802 vadc, vref)", adcCell, /^\d\.\d{3} V \/ 3\.300 V \(measured\)$/.test(adcCell));
     // The calibration assistant (the i of the heaters): the resistance unplugged 10 % below the
     // reading gives a pull-up 10 % lower, set for both heaters (the same resistor)
@@ -894,17 +928,20 @@ try {
     await waitFor(idle, 10000);
     await sleep(300);
     expect("after resume the replies are in step", `${before} -> ${await m802()}`, (await m802()) > before && !(await evaluate("!!document.querySelector('#section-heaters .field-error.verify-note')")));
-    // The leveling (no bed mesh in this build: "Leveling"), with a homing of its own: G28 parks the
-    // head at the start of the X/Y travel (the firmware). With a probe, the corners probed (G30)
-    // before the tramming; the tramming last, without the mesh check
+    // The leveling, with a homing of its own: G28 parks the head at the start of the X/Y travel (the
+    // firmware). The bed mesh wherever the probe is (the FDM defaults): "Leveling and bed mesh", its
+    // steps (probe, show, apply) after the paper test, and the tramming's mesh switch. With a probe,
+    // the corners probed (G30) before the tramming; the tramming last
     const leveling = await evaluate("document.querySelector('#section-leveling h2')?.textContent");
     const levelSteps = await evaluate("[...document.querySelectorAll('#section-leveling .verify-step-n')].map(n => n.textContent).join('')");
     const lastLevelStep = await evaluate("[...document.querySelectorAll('#section-leveling .verify-step-body > p:first-child')].pop()?.textContent || ''");
-    expect("the leveling section (no mesh: Leveling), the corners probed with a probe, the tramming its last step",
-      `${leveling} · steps ${levelSteps} · last: ${lastLevelStep.slice(0, 40)}`,
-      leveling === "5. Leveling" && levelSteps === (hasProbe ? "1234" : "123")
+    const hasMesh = await evaluate("!!document.getElementById('verify-mesh-probe')");
+    expect("the leveling section (the mesh with the probe), the corners probed with a probe, the tramming its last step",
+      `${leveling} · mesh ${hasMesh} · steps ${levelSteps} · last: ${lastLevelStep.slice(0, 40)}`,
+      hasMesh === hasProbe && leveling === (hasMesh ? "6. Leveling and bed mesh" : "6. Leveling")
+        && levelSteps === (hasMesh ? "1234567" : hasProbe ? "1234" : "123")
         && (await evaluate("!!document.getElementById('verify-corners-probe')")) === hasProbe
-        && /tramming/.test(lastLevelStep) && !(await evaluate("!!document.getElementById('verify-tram-mesh')")));
+        && /tramming/.test(lastLevelStep) && (await evaluate("!!document.getElementById('verify-tram-mesh')")) === hasMesh);
     await click("document.getElementById('verify-level-home')");
     await waitFor(idle, 60000);
     const parked = await evaluate("document.querySelector('#section-leveling .mono')?.textContent || ''");
@@ -912,8 +949,10 @@ try {
     // The tramming with the paper: the nozzle at each corner, the Z where the paper drags recorded.
     // The first corner 0.1 high (the paper drags at Z +0.1): its knob turns counter-clockwise 0.2
     // turn (an M3 screw whose knob raises the bed clockwise), the bed down 0.1 mm, the next corner
-    // the reference
+    // the reference. With a mesh build, the bed itself (the mesh switch off): with the mesh applied
+    // nothing is turned, and no mesh is probed here (M420 S1 would be refused)
     const tramStep = "[...document.querySelectorAll('#section-leveling .verify-step')].pop()";
+    if (hasMesh && (await evaluate("document.getElementById('verify-tram-mesh').checked"))) await click("document.getElementById('verify-tram-mesh')");
     for (const n of [1, 2, 3, 4]) {
       await click(`[...${tramStep}.querySelectorAll('button')].find(b => b.textContent === '${n}')`);
       await waitFor(idle, 60000);
@@ -936,7 +975,8 @@ try {
       await click("document.getElementById('verify-tram-probe')");
       await waitFor(idle, 120000);
       const head = await evaluate("[...document.querySelectorAll('#verify-tram-corners thead th')].map(h => h.textContent).join('|')");
-      const probed = await evaluate("[...document.querySelectorAll('#verify-tram-corners tbody tr')].map(r => r.children[2]?.textContent || '').join('|')");
+      // The bed after the paper's Z and, with a mesh build, its switch (applied or off)
+      const probed = await evaluate(`[...document.querySelectorAll('#verify-tram-corners tbody tr')].map(r => r.children[${hasMesh ? 3 : 2}]?.textContent || '').join('|')`);
       const summary = await evaluate("document.getElementById('verify-tram-probe-summary')?.textContent || ''");
       const g30s = ((await consoleText()).match(/G30 X/g) || []).length;
       expect("the tramming corners probed (G30): the bed at each one beside the paper", `${head} // ${probed} // ${summary} // ${g30s} G30`,
@@ -961,7 +1001,7 @@ try {
     await setBenchFeatures(true);
     await waitFor("document.getElementById('section-mcu')", 10000);
     const mcuTitle = await evaluate("document.querySelector('#section-mcu h2')?.textContent");
-    expect("the MCU bench with its features, in the advanced view", mcuTitle, mcuTitle === "9. MCU performance");
+    expect("the MCU bench with its features, in the advanced view", mcuTitle, mcuTitle === "5. MCU performance");
     await click("document.getElementById('verify-mcu-home')");
     await waitFor(idle, 60000);
     await click("document.getElementById('verify-mcu-run')");
@@ -978,6 +1018,90 @@ try {
     await shot("09f-verify-mcu");
     await setBenchFeatures(false);
     expect("no MCU bench once its features are off", await evaluate("!!document.getElementById('section-mcu')"), !(await evaluate("!!document.getElementById('section-mcu')")));
+    // The order of the sections: the motion first (speed with its own homing), the extrusion once
+    // homed, leveled and the PID tuned; each one numbered by its place, also when one is left out
+    const titles = await evaluate("[...document.querySelectorAll('.verify-section h2')].map(h => h.textContent).join(' | ')");
+    expect("the sections in order: speed 3, positioning 4, leveling 6, heaters 7, extrusion 8, save 10", titles,
+      /^0\. Before you start \| 1\. End-stops \| 2\. Directions \| 3\. Speed and acceleration \| 4\. Positioning \| 6\. Leveling( and bed mesh)? \| 7\. Heaters \| 8\. Extrusion \| (9\. Laser\/spindle tool \| )?10\. Save$/.test(titles));
+    // The extrusion: nothing moves before its homing (the page came back: the position forgotten),
+    // which parks the nozzle at the homing corner; then it waits for the hot-end
+    const extrude10 = byText("#section-extrusion button", "Extrude 10 mm");
+    expect("the extrusion waits for the homing", await evaluate(`${extrude10}.title`),
+      await evaluate(`${extrude10}.disabled && /home first/.test(${extrude10}.title)`));
+    const extrudePark = "document.getElementById('verify-extrude-park')";
+    expect("the homing corner waits for the homing", await evaluate(`${extrudePark}.title`),
+      await evaluate(`${extrudePark}.disabled && /home first/.test(${extrudePark}.title)`));
+    await click("document.getElementById('verify-extrude-home')");
+    await waitFor(idle, 60000);
+    const extrudeParked = await evaluate("document.querySelector('#section-extrusion .mono')?.textContent || ''");
+    expect("the extrusion homed: parked at the homing corner, then waiting for the heat", `${extrudeParked} / ${await evaluate(`${extrude10}.title`)}`,
+      /^X0 Y0 Z/.test(extrudeParked) && (await evaluate(`${extrude10}.disabled && /Heat the hot-end/.test(${extrude10}.title)`)));
+    // Homed already: back to the homing corner at the travel speed, at the height after the
+    // homing, without homing again
+    await click(extrudePark);
+    await waitFor(idle, 60000);
+    const parkNote = await evaluate("document.querySelector('#section-extrusion > .panel-body > .verify-note')?.textContent || ''");
+    const parkZ = (parkNote.match(/homing corner, at Z (-?[\d.]+)/) || [])[1];
+    const parkedAgain = await evaluate("document.querySelector('#section-extrusion .mono')?.textContent || ''");
+    const parkLabel = await evaluate(`${extrudePark}.textContent`);
+    expect("back to the homing corner at the travel speed", `${parkLabel} / ${parkNote} / ${parkedAgain}`,
+      /^To the homing corner \([\d.]+ mm\/s\)$/.test(parkLabel) && !!parkZ && parkedAgain === `X0 Y0 Z${parkZ}`);
+    // The extrusion speed: by default the flow any hot-end melts, never above the top speed of E of
+    // the board (M203 E, read after the homing)
+    const speedIn = "document.getElementById('verify-extrude-speed')";
+    const speedRow = `${speedIn}.closest('.row-actions').textContent`;
+    expect("the extrusion speed: 1.6 mm/s of 1.75 mm filament (3.85 mm³/s), the board's maximum beside it", `${await evaluate(`${speedIn}.value`)} / ${await evaluate(speedRow)}`,
+      (await evaluate(`${speedIn}.value`)) === "1.6" && /3\.85 mm³\/s of 1\.75 mm filament/.test(await evaluate(speedRow)) && /≤ \d/.test(await evaluate(speedRow)));
+    await setValue(speedIn, "999");
+    await sleep(300);
+    const eMax = (/≤ ([\d.]+)/.exec(await evaluate(speedRow)) || [])[1];
+    expect("a speed above the top speed of E: capped", `${await evaluate(`${speedIn}.value`)} (max ${eMax}) / ${await evaluate("document.querySelector('#section-extrusion > .panel-body > .verify-note')?.textContent || ''")}`,
+      !!eMax && (await evaluate(`${speedIn}.value`)) === String(Math.min(Number(eMax), 30)) && /Capped at/.test(await evaluate("document.querySelector('#section-extrusion > .panel-body > .verify-note')?.textContent || ''")));
+    // Too fast for the steps per mm test: said, and its button slows it down again
+    await waitFor("!!document.getElementById('verify-extrude-slow')", 3000);
+    await click("document.getElementById('verify-extrude-slow')");
+    await sleep(300);
+    expect("the steps per mm test slowed down to the default flow", await evaluate(`${speedIn}.value`),
+      (await evaluate(`${speedIn}.value`)) === "1.6" && !(await evaluate("!!document.getElementById('verify-extrude-slow')")));
+    // The strand: an uneven thickness gives what to check, in order, and halves the speed
+    await click("document.getElementById('verify-strand-uneven')");
+    await waitFor("!!document.getElementById('verify-extrude-halve')", 3000);
+    const unevenAdvice = await evaluate("[...document.querySelectorAll('#section-extrusion ol li')].map(l => l.textContent.slice(0, 24)).join(' | ')");
+    await click("document.getElementById('verify-extrude-halve')");
+    await sleep(300);
+    expect("an uneven strand: what to check, in order; the speed halved", `${await evaluate(`${speedIn}.value`)} / ${unevenAdvice}`,
+      (await evaluate(`${speedIn}.value`)) === "0.8" && /^Too fast for the hot-end/.test(unevenAdvice) && /The extruder slips/.test(unevenAdvice) && /cold pull|A partial clog/.test(unevenAdvice));
+    await click("document.getElementById('verify-strand-bubbles')");
+    await sleep(200);
+    expect("bubbles: the filament dried first", await evaluate("document.querySelector('#section-extrusion ol li')?.textContent.slice(0, 40)"),
+      /^Water in the filament/.test(await evaluate("document.querySelector('#section-extrusion ol li')?.textContent || ''")));
+    // Pressure advance: every extrusion of the section with the board's K, ticked by default in the
+    // builds with it (disabled, with its reason, without it)
+    const paBox = "document.getElementById('verify-extrude-pressure-advance')";
+    const paState = await evaluate(`[${paBox}.checked, ${paBox}.disabled, ${paBox}.closest('label').title].join(' | ')`);
+    expect("the pressure advance of the extrusions: ticked with the feature, disabled with its reason without it", paState,
+      /^true \| false \| $/.test(paState) || /^false \| true \| This build has no pressure advance/.test(paState));
+    // The retraction saved whenever wanted (not only once the oozing stopped): on the board (M207,
+    // M208, M500) and in the configuration. The values the board has: nothing else changes for what
+    // follows
+    const retractLength = await evaluate("document.getElementById('verify-retract-length').value");
+    const retractSpeed = await evaluate("document.getElementById('verify-retract-speed').value");
+    const recoverSpeed = await evaluate("document.getElementById('verify-recover-speed').value");
+    const sentRetract = simSent.length;
+    await click("document.getElementById('verify-retract-save')");
+    await waitFor(idle, 10000);
+    const retractSent = simSent.slice(sentRetract).join("");
+    const retractNote = await evaluate("document.getElementById('verify-retract-save').closest('.verify-step-body').querySelector('.verify-note')?.textContent || ''");
+    // Kept with M500 when the configuration has an EEPROM, else until the next build
+    const retractStored = /\(M207, M208, M500\)/.test(retractNote);
+    expect("the retraction saved: on the board and in the configuration", `${retractNote} [sent: ${retractSent.trim().split("\n").join(" · ")}]`,
+      new RegExp(`^M207 S${retractLength} F${Number(retractSpeed) * 60}$`, "m").test(retractSent)
+        && new RegExp(`^M208 F${Number(recoverSpeed) * 60}$`, "m").test(retractSent)
+        && /^M500$/m.test(retractSent) === retractStored
+        && new RegExp(`^Retraction ${retractLength} mm at ${retractSpeed} mm/s, recovered at ${recoverSpeed} mm/s: applied.* set in the configuration`).test(retractNote));
+    await evaluate("document.getElementById('section-extrusion').scrollIntoView({ block: 'start' })");
+    await sleep(300);
+    await shot("09f2-verify-extrusion");
     // Disconnect, beside the STOP
     expect("the head button disconnects while connected", await evaluate("document.getElementById('verify-disconnect').textContent"), await evaluate("document.getElementById('verify-disconnect').textContent.trim() === 'Disconnect'"));
     await click("document.getElementById('verify-disconnect')");

@@ -20,7 +20,8 @@
 # - `memory`: `flash_base` + `app_offset` is where the image is linked (behind a bootloader, if
 #   any); `flash_size - app_offset` is the room for it
 # - `flash`: the flashing methods, the preferred one first: the debug probe (`probe`, probe-rs through
-#   the helper, with its progress), then `sd_card`, `mass_storage`, `esptool`
+#   the helper, with its progress), then `sd_card`, `mass_storage`, `esptool`; `simulator` for the
+#   browser simulator (a WebAssembly module the studio runs itself)
 # - `cfg_board`: the `--cfg board="..."` that selects the runner of `.cargo/config.toml`
 # - `usb`: the USB device of the running printhor (VID/PID of `embassy_usb::Config::new` in the
 #   board crate; `reset_interface` when it has the Pico SDK reset interface, RP2040). None: no USB
@@ -49,8 +50,12 @@ cfg_board = "skr_mini_e3_v3"
 usb = { vendor_id = 0xc0de, product_id = 0xcafe }
 machine_board = "SKR_MINI_E3_V3"
 # TIM1 and TIM2 at the 64 MHz system clock, a count every 2⁻⁶ of a tick (step_engine.rs): the step
-# clock is 1 MHz divided by a whole number
-step_engine = { timer_hz = 64000000, counts_per_tick = 64 }
+# clock is 1 MHz divided by a whole number. Its timing margins (the lead before a step, the refills)
+# are counted in ticks and set for 40 kHz; built and tested on the host, not run on the board yet
+# (the README's step engine section)
+step_engine = { timer_hz = 64000000, counts_per_tick = 64, max_clock_hz = 40000, experimental = true }
+# The step ticker measured up to 50 kHz (SKR_perf.md: 27 % of the CPU; 100 kHz loses ticks)
+max_step_clock_hz = 50000
 profiles = [
     { id = "skr_mini_e3_v3", features = ["skr_mini_e3_v3_base"], label = "Base", description = "Motion (X, Y, Z, E), SD card and print jobs, TMC2209 drivers, BLTouch probe, PS-ON and EEPROM settings. No heaters." },
 ]
@@ -82,7 +87,7 @@ cfg_board = "skr_pico_v1"
 usb = { vendor_id = 0xc0de, product_id = 0xcafe, reset_interface = true }
 machine_board = "SKR_PICO_V1"
 profiles = [
-    { id = "skr_pico_v1", features = ["skr_pico_v1_base"], label = "Base", description = "Motion (X, Y, Z, E) on its own core, arcs and Bézier curves, TMC2209 drivers, BLTouch probe, EEPROM settings, USB and serial port 1." },
+    { id = "skr_pico_v1", features = ["skr_pico_v1_base"], label = "Base", description = "Motion (X, Y, Z, E) on its own core, arcs and Bézier curves, TMC2209 drivers, BLTouch probe and bed mesh, EEPROM settings, USB and serial port 1." },
     { id = "skr_pico_v1_fdm", features = ["skr_pico_v1_fdm"], label = "FDM printer", description = "The base profile plus the hot-end, the hot-bed, the layer and extra fans and the Marlin host protocol." },
 ]
 # The last 4 KB sector of the flash holds the EEPROM settings (skr-pico/memory.x)
@@ -117,8 +122,11 @@ extruder_conflicts = { "with-chamber" = "The hot-end of the second extruder take
 cfg_board = "mks_robin_nano"
 usb = { vendor_id = 0xc0de, product_id = 0xcafe }
 machine_board = "MKS_ROBIN_NANO_V3.1"
-# TIM8 at the 168 MHz system clock, a whole number of its clocks per tick (step_engine.rs)
-step_engine = { timer_hz = 168000000 }
+# TIM8 at the 168 MHz system clock, a whole number of its clocks per tick (step_engine.rs), run on the
+# board at 200 kHz (MKS_perf.md)
+step_engine = { timer_hz = 168000000, max_clock_hz = 200000 }
+# The step ticker measured at 200 kHz (MKS_perf.md: 23-37 % of the CPU)
+max_step_clock_hz = 200000
 profiles = [
     { id = "mks_robin_nano", features = ["mks_robin_nano_base"], label = "Base", description = "Motion (X, Y), arcs and Bézier curves, TMC2209 drivers, USB and two serial ports, SD card and print jobs." },
     { id = "mks_robin_nano_fdm", features = ["mks_robin_nano_fdm"], label = "FDM printer", description = "The base profile plus the hot-end, the hot-bed, the layer fan (FAN2) and the extra fan (FAN1)." },
@@ -262,4 +270,32 @@ flash = [
 notes = [
     "The image starts at 0x10000000 with the second stage bootloader (boot2, 256 bytes); the firmware follows at 0x10000100.",
     "BOOTSEL mode: hold BOOTSEL while plugging the USB cable (or BOOT + RESET); the `RPI-RP2` drive appears.",
+]
+
+[[board]]
+id = "wasm"
+label = "Browser simulator"
+vendor = "Printhor"
+mcu = "WebAssembly"
+core = "wasm32, in this browser"
+target = "wasm32-unknown-unknown"
+status = "incubation"
+crate_name = "printhor-hwi_wasm"
+board_features = ["wasm"]
+board_source = "hwi-boards/printhor-hwi_wasm/src/board/mod.rs"
+max_extruders = 4
+broken_features = { "with-sd-card" = "The browser simulator has no SD card yet", "with-print-job" = "The print jobs need the SD card, not in the browser simulator yet: a host streams the G-code", "with-spi" = "The browser simulator has no SPI bus", "with-i2c" = "The browser simulator has no I2C bus", "with-trinamic" = "The browser simulator has no Trinamic drivers yet", "with-motion-core" = "The browser runs the firmware on a single thread: no motion core of its own", "with-motion-broadcast" = "The motion broadcast drives servos over I2C: the browser simulator has no I2C bus", "with-motion-delta-kinematics" = "The delta kinematics is not implemented yet", "with-motion-anthropomorphic-kinematics" = "The browser simulator is a cartesian or Core-XY machine (the robot runs on the native simulator)", "step-engine-dma" = "The hardware step engine needs a timer fed by DMA: the simulator steps from its ticker", "with-defmt" = "defmt needs a debug probe: the browser simulator logs to its panel (with-log)" }
+machine_board = "WASM"
+profiles = [
+    { id = "wasm", features = ["wasm_base"], label = "Simulator", description = "A whole machine in this browser: motion (X, Y, Z, E), hot-end and bed with their thermal model, probe and bed mesh, fans, EEPROM settings kept in the browser, the USB port and serial port 1. No hardware needed." },
+]
+# No flash nor RAM to fit: the module and its memory live in the browser. These figures only bound
+# the checks of the studio (16 MiB each); the footprint of the simulator is not measured
+memory = { flash_base = 0x0, flash_size = 0x1000000, app_offset = 0, ram_size = 0x1000000 }
+flash = [
+    { kind = "simulator" },
+]
+notes = [
+    "The firmware runs in this browser (a Web Worker): nothing to flash, nothing to plug in. Its panel (the Simulator tab) shows the machine, the heaters and every pin in real time.",
+    "With the local helper running, Pronterface and Universal G-code Sender reach its USB port at 127.0.0.1:8899 (TCP or WebSocket), and on Linux and macOS through a serial device (no socat needed).",
 ]

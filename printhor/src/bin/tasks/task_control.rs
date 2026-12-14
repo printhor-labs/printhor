@@ -24,16 +24,46 @@ cfg_if::cfg_if! {
 // Marlin hosts/displays only recognise `Error:` (capitalised, colon) as an error marker
 #[cfg(feature = "marlin-compat")]
 const ERR_PREFIX: &str = "Error:";
-#[cfg(not(feature = "marlin-compat"))]
+// With the GRBL replies, only the SD card writes use it (see `write_error`)
+#[cfg(all(not(feature = "marlin-compat"), any(not(grbl_replies), feature = "with-sd-card")))]
 const ERR_PREFIX: &str = "error;";
 #[cfg(feature = "marlin-compat")]
 const ERR_PARSER: &str = "Error:ParserError\n";
-#[cfg(not(feature = "marlin-compat"))]
+#[cfg(not(any(feature = "marlin-compat", grbl_replies)))]
 const ERR_PARSER: &str = "error; (ParserError)\n";
+#[cfg(grbl_replies)]
+const ERR_PARSER: &str = "[MSG:ParserError]\n";
 #[cfg(feature = "marlin-compat")]
 const ERR_INTERNAL: &str = "Error:Internal error\n";
-#[cfg(not(feature = "marlin-compat"))]
+#[cfg(not(any(feature = "marlin-compat", grbl_replies)))]
 const ERR_INTERNAL: &str = "error; Internal error\n";
+#[cfg(grbl_replies)]
+const ERR_INTERNAL: &str = "[MSG:Internal error]\n";
+
+/// The answer of a failed command, after the lines that say why: `ok`, so that the hosts
+/// (OctoPrint, Pronterface...) do not stall. With the GRBL replies (`cfg(grbl_replies)`), the GRBL
+/// answer `error:<code>` instead (`$code`, a GRBL error code, see `processing::grbl::error`): a
+/// GRBL host would take an `ok` for the answer of the next line. A macro: without the GRBL replies,
+/// the `write_ok` alone (no future of its own, no flash)
+macro_rules! answer_failure {
+    ($processor:expr, $channel:expr, $code:expr) => {{
+        #[cfg(not(grbl_replies))]
+        $processor.write_ok($channel).await;
+        #[cfg(grbl_replies)]
+        write_grbl_error(&$processor, $channel, $code).await;
+    }};
+}
+
+/// The GRBL answer of a failed command, `error:<code>` (see [answer_failure])
+#[cfg(grbl_replies)]
+async fn write_grbl_error(processor: &processing::GCodeProcessor, channel: hwa::CommChannel, code: u8) {
+    // `error:<code>\n` (GRBL codes are below 100)
+    let mut s = processing::LineBuf::<9>::new();
+    s.push_str("error:");
+    s.push_u32(code as u32);
+    s.push_str("\n");
+    processor.write(channel, s.as_str()).await;
+}
 
 /// Answers a line that could not be parsed: the host resends it when it numbers its lines
 async fn report_parse_error(
@@ -46,7 +76,7 @@ async fn report_parse_error(
         let s = processing::LineBuf::<32>::from_fmt(format_args!("Resend: {}\n", last_line.wrapping_add(1)));
         processor.write(channel, s.as_str()).await;
     }
-    processor.write_ok(channel).await;
+    answer_failure!(processor, channel, processing::grbl::error::EXPECTED_COMMAND_LETTER);
 }
 
 /// Answers a line with a wrong checksum as Marlin: the host resends the line after the last one
@@ -336,16 +366,18 @@ pub async fn task_control(
                 hwa::error!("GCode {} (NotImplemented)", _gcode_name.as_str());
                 #[cfg(feature = "marlin-compat")]
                 let s = crate::processing::LineBuf::<192>::from_fmt(format_args!("echo:Unknown command: \"{}\"\n", _gcode_name));
-                #[cfg(not(feature = "marlin-compat"))]
+                #[cfg(not(any(feature = "marlin-compat", grbl_replies)))]
                 let s = crate::processing::LineBuf::<192>::from_fmt(format_args!("error; {} (NotImplemented)\n", _gcode_name));
+                #[cfg(grbl_replies)]
+                let s = crate::processing::LineBuf::<192>::from_fmt(format_args!("[MSG:Unknown command: {}]\n", _gcode_name));
                 processor.write(channel, s.as_str()).await;
-                processor.write_ok(channel).await;
+                answer_failure!(processor, channel, processing::grbl::error::UNSUPPORTED_GCODE);
             }
             Ok((Err(processing::GCodeLineParserError::FatalError), channel)) => {
                 hwa::error!("[{:?}] GCode N/A (Internal error)", channel);
                 let s = ERR_INTERNAL;
                 processor.write(channel, s).await;
-                processor.write_ok(channel).await;
+                answer_failure!(processor, channel, processing::grbl::error::UNSUPPORTED_GCODE);
             }
             Ok((Err(processing::GCodeLineParserError::EOF), _channel)) => {
                 hwa::warn!("{:?} Got EOF", _channel);
@@ -481,9 +513,27 @@ async fn execute_reading(
             }
             Either::Second((processing::InputEvent::GCode(Ok(gc)), channel)) => {
                 match &gc.value {
-                    processing::GCodeValue::M112 => stopper.emergency_stop("Emergency stop (M112)").await,
+                    processing::GCodeValue::M112 => {
+                        stopper.emergency_stop("Emergency stop (M112)").await;
+                        // The replies held behind a deferred one go out: halted, it may never
+                        // be answered (a heating wait)
+                        #[cfg(grbl_replies)]
+                        processing::grbl::replies::release(stopper).await;
+                    }
                     #[cfg(feature = "with-motion")]
                     processing::GCodeValue::M410 => stopper.quick_stop().await,
+                    // The GRBL status report, at once (as GRBL answers it), without `ok`
+                    #[cfg(feature = "grbl-compat")]
+                    processing::GCodeValue::Status => {
+                        stopper.grbl_status(channel).await;
+                        continue;
+                    }
+                    // The other GRBL real-time commands: at once, never answered
+                    #[cfg(feature = "grbl-compat")]
+                    processing::GCodeValue::RealTime(byte) => {
+                        stopper.grbl_real_time(*byte).await;
+                        continue;
+                    }
                     _ => {
                         stash.put((processing::InputEvent::GCode(Ok(gc)), channel));
                         continue;
@@ -596,15 +646,15 @@ pub async fn execute(
             // Should not happen
             Err(processing::CodeExecutionFailure::ERR)
         }
+        // The GRBL status report: answered without `ok`
         #[cfg(feature = "grbl-compat")]
         processing::GCodeValue::Status => {
-            // TODO provide GRBL compatibility status
-            processor
-                .write(
-                    channel,
-                    "<Idle|MPos:0.000,0.000,0.000|Pn:XP|FS:0,0|WCO:0.000,0.000,0.000>\n",
-                )
-                .await;
+            processor.grbl_status(channel).await;
+            Ok(processing::CodeExecutionSuccess::CONSUMED)
+        }
+        #[cfg(feature = "grbl-compat")]
+        processing::GCodeValue::RealTime(byte) => {
+            processor.grbl_real_time(*byte).await;
             Ok(processing::CodeExecutionSuccess::CONSUMED)
         }
         #[cfg(all(feature = "with-sd-card", feature = "with-print-job"))]
@@ -702,11 +752,7 @@ pub async fn execute(
                     // Not printing any more from now on (M27/M73 reports), even before the print
                     // job task closes the file
                     hwa::controllers::JOB_PROGRESS.clear();
-                    #[cfg(feature = "with-motion")]
-                    processor.quick_stop().await;
-                    processor.shutdown_heaters().await;
-                    #[cfg(feature = "with-fan-layer")]
-                    processor.fan_layer.lock().await.set_power(0);
+                    processor.stop_print().await;
                     processor.write(channel, "echo: Print job aborted\n").await;
                     Ok(processing::CodeExecutionSuccess::OK)
                 }
@@ -827,6 +873,13 @@ pub async fn execute(
                     Err(processing::CodeExecutionFailure::ERR)
                 }
             }
+        }
+        // A print of a host cancelled (`M118 A1 action:cancel`): a BTT TFT that aborts a print of
+        // its own media sends it, and only stops sending the file. Stopped here too, as `M524`,
+        // then echoed as any `M118`
+        processing::GCodeValue::M118(Some(msg)) if processing::EchoWords::parse(msg).is_cancel() => {
+            processor.stop_print().await;
+            processor.execute(channel, &gc, false).await
         }
         // Otherwise... delegate
         _ => processor.execute(channel, &gc, false).await,
@@ -979,6 +1032,9 @@ async fn report(
             }
         }
         Ok(processing::CodeExecutionSuccess::DEFERRED(_)) => {
+            // Its answer comes later: the answers of the next lines are held behind it
+            #[cfg(grbl_replies)]
+            processing::grbl::replies::deferred(channel);
             #[cfg(feature = "trace-commands")]
             {
                 hwa::debug!("Control not sending (deferred)");
@@ -995,8 +1051,7 @@ async fn report(
         }
         Err(_e) => {
             write_error(processor, channel, gc, &_e).await;
-            // Every command gets an `ok`, so that hosts (OctoPrint, Pronterface...) do not stall
-            processor.write_ok(channel).await;
+            answer_failure!(processor, channel, processing::grbl::error_code(&_e));
         }
     }
 }
@@ -1022,9 +1077,12 @@ async fn refuse_after_init_failure(
     report(Err(processing::CodeExecutionFailure::InitFailure), gc, channel, processor).await;
 }
 
-/// Reports the failure of a command (without its `ok`), as a single write: the line is never
-/// interleaved with the writes of another task (with `with-motion-core`, a pipelined move fails on
-/// the motion core, after its `ok`, see `tasks::task_motion_core`)
+/// Reports the failure of a command (without its answer, see [answer_failure]), as a single write:
+/// the line is never interleaved with the writes of another task (with `with-motion-core`, a
+/// pipelined move fails on the motion core, after its `ok`, see `tasks::task_motion_core`).
+///
+/// With the GRBL replies (`cfg(grbl_replies)`), a message (`[MSG:...]`), none for a GRBL refusal:
+/// its code says why
 pub(crate) async fn write_error(
     processor: &mut processing::GCodeProcessor,
     channel: hwa::CommChannel,
@@ -1036,7 +1094,16 @@ pub(crate) async fn write_error(
     // heap. The report is truncated when too long (but always ends the line)
     use core::fmt::Write;
     let mut s = processing::LineBuf::<192>::new();
+    #[cfg(not(grbl_replies))]
     let _ = write!(s, "{} {} ({:?})", ERR_PREFIX, gc, _e);
+    #[cfg(grbl_replies)]
+    if !matches!(_e, processing::CodeExecutionFailure::Grbl(_)) {
+        let _ = write!(s, "[MSG:{} ({:?})]", gc.value.as_ref(), _e);
+    }
+    #[cfg(grbl_replies)]
+    if s.as_str().is_empty() {
+        return;
+    }
     let mut line = processing::LineBuf::<193>::new();
     line.push_str(s.as_str());
     line.push_str("\n");

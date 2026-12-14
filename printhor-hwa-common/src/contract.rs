@@ -429,9 +429,12 @@ pub trait HwiContract: Sized {
             /// The Z probe point in Frame Units: the X, Y where the probe touches the bed to home Z, as
             /// Marlin's `Z_SAFE_HOMING_X_POINT` / `Z_SAFE_HOMING_Y_POINT`: the head goes to this point
             /// minus the probe offset ([hwa::HwiContract::DEFAULT_PROBE_OFFSET_FU]), within the travel
-            /// (`G28` then parks it at the start of the X/Y travel). An axis without a
-            /// value: the center of its travel (none by default). Overridable at build time with
-            /// `DEFAULT_Z_PROBE_POINT_FU_X` / `_Y` on every board.
+            /// (`G28` then parks it at the start of the X/Y travel). With the bed mesh
+            /// (`with-mesh-leveling`) it is always a point of the grid `G29` probes, and the
+            /// correction is relative to the height measured there: zero at this point, where the
+            /// homing found Z0. An axis without a value: the center of its travel (none by
+            /// default). Overridable at build time with `DEFAULT_Z_PROBE_POINT_FU_X` / `_Y` on
+            /// every board.
             #[cfg(feature = "with-probe")]
             const DEFAULT_Z_PROBE_POINT_FU: hwa::math::TVector<hwa::math::Real> = const {
                 hwa::make_vector_real!(env = "DEFAULT_Z_PROBE_POINT_FU")
@@ -454,7 +457,8 @@ pub trait HwiContract: Sized {
             };
 
             /// Speed-up of the step clock of the homing moves (1: the step frequencies of the homing
-            /// sequence as they are).
+            /// sequence as they are), and of the speed of the Z raises of the probing (`G30`), the
+            /// one the homing raises Z at.
             ///
             /// Only meant for simulators, where the time of the homing moves is wall time spent by
             /// tests: the very same steps and end-stop checks are run, faster. Real boards must keep

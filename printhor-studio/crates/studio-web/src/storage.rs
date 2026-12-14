@@ -128,6 +128,86 @@ pub fn store_verify_done(machine: &str, done: &std::collections::BTreeSet<String
     }
 }
 
+const EXTRUSION: &str = "printhor-studio.extrusion";
+
+/// The line of the extrusion calculator (Steps per mm, FDM), as typed: `None` is the default (the
+/// line width: the nozzle; the filament: the one of the build). One for every machine: it is the
+/// line the user prints, not a setting of the firmware
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ExtrusionLine {
+    pub layer: Option<String>,
+    pub width: Option<String>,
+    pub nozzle: Option<String>,
+    pub filament: Option<String>,
+    /// The motion axis (`None`: X)
+    #[serde(default)]
+    pub axis: Option<String>,
+    /// The lines to tune for (`straight`, `diagonal`; `None`: both)
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+pub fn load_extrusion() -> ExtrusionLine {
+    get(EXTRUSION).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+}
+
+pub fn store_extrusion(line: &ExtrusionLine) {
+    match serde_json::to_string(line) {
+        Ok(json) if *line != ExtrusionLine::default() => set(EXTRUSION, &json),
+        _ => remove(EXTRUSION),
+    }
+}
+
+const RUN_CURRENT: &str = "printhor-studio.run-current";
+
+/// The inputs of the run current calculator (Stepper drivers), as typed: `None` is the default.
+/// One for every machine, by axis: what moves on it, the motor; the supply and the margin shared
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct RunCurrentInputs {
+    /// The motion axis shown (`None`: X)
+    #[serde(default)]
+    pub axis: Option<String>,
+    #[serde(default)]
+    pub supply: Option<String>,
+    #[serde(default)]
+    pub margin: Option<String>,
+    #[serde(default)]
+    pub axes: BTreeMap<String, RunCurrentAxis>,
+}
+
+/// The inputs of an axis of the run current calculator
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct RunCurrentAxis {
+    pub mass: Option<String>,
+    pub guide: Option<String>,
+    pub friction: Option<String>,
+    pub drive: Option<String>,
+    pub diameter: Option<String>,
+    pub motors: Option<String>,
+    pub wiring: Option<String>,
+    pub speed: Option<String>,
+    pub accel: Option<String>,
+    pub motor: Option<String>,
+    pub steps: Option<String>,
+    pub torque: Option<String>,
+    pub current: Option<String>,
+    pub resistance: Option<String>,
+    pub inductance: Option<String>,
+    pub inertia: Option<String>,
+}
+
+pub fn load_run_current() -> RunCurrentInputs {
+    get(RUN_CURRENT).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+}
+
+pub fn store_run_current(inputs: &RunCurrentInputs) {
+    match serde_json::to_string(inputs) {
+        Ok(json) if *inputs != RunCurrentInputs::default() => set(RUN_CURRENT, &json),
+        _ => remove(RUN_CURRENT),
+    }
+}
+
 const PRINT_TESTS: &str = "printhor-studio.print-tests";
 
 /// The settings of the calibration tests of a machine: the common ones and those of each test changed

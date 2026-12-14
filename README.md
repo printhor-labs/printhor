@@ -56,7 +56,7 @@ This means that the main short-term goal is not to develop a production firmware
 * Highly customizable behavior: cargo features, build-time parameters and [Printhor Studio](printhor-studio/README.md).
 * Low-level action distribution leveraging dedicated breakout boards (`with-motion-broadcast`: a PCA9685 servo driver over I2C).
 * Wide GCode standard coverage, with Marlin (`marlin-compat`) and GRBL (`grbl-compat`) host compatibility.
-* Native simulation for development and benchmarking.
+* Native simulation for development and benchmarking, and a simulator in the browser ([Printhor Studio](printhor-studio/README.md)).
 * Many others coming.
 
 ## Overall status
@@ -64,6 +64,7 @@ This means that the main short-term goal is not to develop a production firmware
 | Feature | Status | Notes |
 |---|---|---|
 | Native simulation | Functional | Mocked peripherals; GCode prompt on the standard input (serial port 1), the USB port as a Unix socket (`/tmp/printhor.sock`); integration tests |
+| Browser simulation | Incubation | The firmware built for WebAssembly (`printhor-hwi_wasm`), run by Printhor Studio in the page, with a panel of its whole state (flags, motion, heaters, pins, serial traffic); its USB port relayed by the Studio helper to Pronterface and Universal G-code Sender (TCP, WebSocket, a pseudo-terminal) |
 | I/O (serial, USB, SD card) | Functional | Host line-number protocol (`N`/`M110`); SD listing and print jobs |
 | GCode parsing | Functional | See [GCode compliance](#gcode-compliance) for the codes actually supported |
 | State and logic | Functional | Event bus, print job control (pause/resume/abort), alarms (`M112`/`M999`). A start-up that fails (e.g. a task that cannot be spawned) is unrecoverable: the firmware starts what it can, shows it on the display (`M117`) and refuses every command with its cause but the reset (`M79`) |
@@ -76,12 +77,12 @@ This means that the main short-term goal is not to develop a production firmware
 | Trinamic drivers | Functional | TMC2209 over UART (`with-trinamic`; bit-banged on the MKS Robin Nano V3.1). Configured whenever they are powered (micro-steps, interpolation, run and hold current), the configuration read back to verify it; a periodic health check while the machine is idle (the motion waits for healthy drivers); run current with `M907`; micro-step counters with `M122` (a check of lost steps) |
 | Firmware retraction | Testing | `with-firmware-retraction` (on in the FDM profiles): `G10`/`G11` with the length, speed and Z lift of `M207`/`M208` (stored by `M500`; build defaults `DEFAULT_RETRACT_*`, `DEFAULT_RECOVER_*`). `G11` recovers what `G10` took, as Marlin. Calibrated with the retraction test of Printhor Studio |
 | Input shaping | Functional | `with-input-shaping` feature (off by default; no code without it), `M593`: ZV, EI, MZV or ZVD shapers on X and Y, step-exact, the shaped motion completed at the stops. `s_plot` shows its effect (residual ringing of a modeled frame). See [doc/INPUT_SHAPING.md](doc/INPUT_SHAPING.md) |
-| Pressure advance | Functional | `with-pressure-advance` feature (off by default), `M900 K` (and `M572 S`, as RepRapFirmware and Prusa; 0.5 s by default): the extruder leads by `K` times its speed, junction mismatches (an extrusion starting after a travel, a width change) built in two sampling windows at the start of the move, lead released at the stops; step-exact. `K` is synchronized with the motion (each move takes the one in effect when planned). See [doc/PRESSURE_ADVANCE.md](doc/PRESSURE_ADVANCE.md) |
+| Pressure advance | Functional | `with-pressure-advance` feature (off by default), `M900 K` (and `M572 S`, as RepRapFirmware and Prusa; 0.5 s by default): the extruder leads by `K` times its speed along the extrusions (as Marlin and Klipper, not the retractions, recovers, wipes nor `G10`/`G11`), junction mismatches (an extrusion starting after a travel, a width change) built in two sampling windows at the start of the move, lead released at the stops; step-exact. `K` is synchronized with the motion (each move takes the one in effect when planned). See [doc/PRESSURE_ADVANCE.md](doc/PRESSURE_ADVANCE.md) |
 | Volumetric extrusion | Functional | `with-volumetric-extrusion` feature (on by default in the FDM profiles and in Printhor Studio, which can switch it off), `M200`: E words are volumes (mm³) from the boot with a 1.75 mm filament, as Marlin with `VOLUMETRIC_DEFAULT_ON`. Switch it off (or send `M200 S0`) for G-code in filament lengths that does not disable it (Cura, PrusaSlicer by default): it would extrude 42% of its plastic |
 | Settings persistence | Functional | `M500`/`M501` (`with-eeprom`), `M502`/`M503` |
 | Probing | Functional | `G30` single probe, probe offset (`M851`), deploy/stow (`M401`/`M402`, servo `M280`), sled dock/undock (`G31`/`G32`) |
 | Laser/CNC | Functional | `with-laser-or-spindle` (laser PWM on the SKR Mini E3 V3 (Neopixel1 header, PA8), the SKR Pico (RGB header, GPIO24), the Nucleo CNC hat, the MKS Robin Nano V3.1 (BLTouch header signal, PA8) and the simulator). `M3` constant power, off during the rapids (`G0`) and the homing (as GRBL's laser mode); `M4` dynamic power, scaled by the speed relative to the programmed `F` (constant energy per unit of length); `M5` off. Queued with the motion and switched by the step ISR exactly at the junction, without breaking the chaining; off on `M410`/`M112`, never on in dry run. A spindle shares the same PWM (no direction nor RPM control); `M7`/`M8`/`M9` switch the coolant output with `with-coolant` (off by default; the state only without it). With input shaping, the tool actions (and the `M4` power) are delayed by the lag of the shaped motion, so they follow the head. On an FDM machine, the laser or spindle is a second kind of tool: `T<NUM_EXTRUDERS>` (`T1` with one extruder) selects it and the G-code positions become those of its tip, offset from the probe or the nozzle by `M218` |
-| Display (serial TFT) | Functional | BTT TFT (e.g. TFT35) on the display UART with `marlin-compat`: `M115` capabilities, `M503 S0`, `M211`, `M220`/`M221`, `M117` as a status notification. |
+| Display (serial TFT) | Functional | BTT TFT (e.g. TFT35) on the display UART with `marlin-compat`: `M115` capabilities, `M503 S0`, `M211`, `M220`/`M221`, `M117` as a status notification; the cancel of a print of its own media (`M108`, `M118 P0 A1 action:cancel`: the print stopped, the heaters off). |
 | Instrumentation | Functional | Motion execution metrics (`M800`, `motion-metrics`), MCU operation benchmark (`M801`, `mcu-bench`) |
 | Bed leveling | Functional | Bilinear mesh (`with-mesh-leveling`): `G29` probes a grid, `M420` applies it (fade height, report, `M500`); the moves are split only where the bed is not a plane. See [MESH_LEVELING.md](doc/MESH_LEVELING.md) |
 | Multiple extruders and tool change | Incubation | `NUM_EXTRUDERS` (a build-time parameter, 1 by default; more than one sets `cfg(multi_extruder)`, so that with one nothing of it is compiled): an E motor and a hot-end each, `T<n>` selects the one that extrudes (after the queued moves). The step pin of the selected motor is swapped in, so the step pulses cost the same as with one. `M104`/`M109` `T`, `M301` `E`, `M303 E<n>`, `M105` `T0:`/`T1:`... The position, the flow (`M221`), the volumetric extrusion (`M200`), the pressure advance and the firmware retraction are shared by every extruder (their `T` takes any of them); the nozzle offsets are the slicer's. On the MKS Robin Nano V3.1 (2: E1, HE1 + TH2, instead of the chamber or the coolant) and the native simulator (4) |
@@ -218,6 +219,7 @@ socat pty,link=printhor,rawer EXEC:target/debug/printhor,pty,rawer
 | [Raspberry Pi Pico (RP2040)](hwi-boards/printhor-hwi_rp_2040/README.md)                           | Draft             |
 | [BTT SKR Pico V1.0 (RP2040)](hwi-boards/printhor-hwi_rp_2040/README.md#btt-skr-pico-v10)          | Incubation        |
 | [ESP32-S3-WROOM](hwi-boards/printhor-hwi_esp32/README.md)                                         | Naïve Skeleton    |
+| [Browser simulator (WebAssembly)](hwi-boards/printhor-hwi_wasm/README.md)                         | Incubation        |
 
 
 ## Extra utilities
@@ -322,6 +324,7 @@ Printhor is composed of the following architectural blocks:
 * printhor-studio (within the project, a workspace of its own), the configurator: a web app (Rust and WebAssembly) and its local build helper
 * A set of crates (within the project), one for each hardware/board (`printhor-hwi_boilerplate` is the template of a new one). Currently:
   * printhor-hwi_native : The native simulator.
+  * printhor-hwi_wasm : The browser simulator (WebAssembly, run by Printhor Studio).
   * printhor-hwi_skr_mini_e3 : A BigTreeTech SKR Mini E3 V3.0 (See [datasheets/SKR_MINI_E3-V3.0](datasheets/SKR_MINI_E3-V3.0)).
   * printhor-hwi_rp_2040 : Some RPI families (See [RP2040 datasheet](datasheets/RP2040/rp2040-datasheet.pdf)).
   * printhor-hwi_mks_robin_nano : A MKS Robin Nano V3.1 (See [datasheets/MKS-ROBIN-NANO-V3.1](datasheets/MKS-ROBIN-NANO-V3.1)) and V1.2 (STM32F103VET6).
@@ -365,11 +368,11 @@ recoverable with `M999`.
 | G2 / G3 | `with-arcs` | Arc move CW / CCW in the selected plane (`G17` XY: `I J` center offset; `G18` ZX: `K I`; `G19` YZ: `J K`; or `R` radius), clockwise as seen from the positive end of the axis normal to the plane; helical with the normal axis (`Z`, `Y` or `X`) | DONE |
 | G4 | `with-motion` | Dwell (`P` ms / `S` s) | DONE |
 | G5 | `with-beziers` | Cubic Bézier spline in the XY plane (`I J` = 1st control point relative to the start, `P Q` = 2nd control point relative to the end). Both pairs are required. Only with `G17` (rejected in `G18`/`G19`, as LinuxCNC) | DONE |
-| G10 / G11 | `with-firmware-retraction` | Firmware retract / recover: `G10` retracts the filament `M207 S` at `M207 F` and lifts Z `M207 Z`; `G11` gives back what `G10` took (length and lift, even if `M207` changed meanwhile, as Marlin) plus `M208 S`, at `M208 F`. A `G10` while retracted (or a `G11` while not) does nothing. Not scaled by `M220`/`M221`; a filament length in volumetric mode too. Without the feature: accepted without effect | DONE |
+| G10 / G11 | `with-firmware-retraction` | Firmware retract / recover: `G10` retracts the filament `M207 S` at `M207 F` and lifts Z `M207 Z`; `G11` gives back what `G10` took (length and lift, even if `M207` changed meanwhile, as Marlin) plus `M208 S`, at `M208 F`. The speeds and the retract acceleration (`M204 R`) are of the filament, also with the lift, which moves along with it. A `G10` while retracted (or a `G11` while not) does nothing. Not scaled by `M220`/`M221`; a filament length in volumetric mode too. Without the feature: accepted without effect | DONE |
 | G17 / G18 / G19 | `with-motion` | Plane of the arcs: XY (the default), ZX, YZ. Modal, read when an arc is planned. `G18`/`G19` need a Z axis | DONE |
 | G21 | `with-motion` | Millimeter units (the only unit supported) | Accepted |
 | G28 | `with-homing` | Homing (`with-homing` brings `with-endstops`; without them the boards neither take nor read the end-stop pins, and `G28` is not implemented). Z0 is the plane where the Z end-stop (or probe) triggers, the bed; the homing ends 10 mm above it, so `M114` reports `Z:10` (as Marlin's `Z_AFTER_HOMING`), Z sampled with the probe over the bed center (Marlin's `Z_SAFE_HOMING`); then X and Y park at the start of their travel (a corner, out of the way: a planned move at the default travel speed, queued behind the homing; `G28` is answered when the homing ends, `M400` waits for the park). Some axes only (Marlin's semantics: `G28 X Y`, the words are flags): Z is raised first (to 10 mm above the bed when known, never lower), the given X/Y axes are homed and parked (left at their end-stops while Z is unknown); `G28 Z` (X and Y known, otherwise `Home XY first`) or `G28 X Y Z` end as the full homing. Moves need every axis homed. Home offsets (`M206`) apply. Abortable with `M410`/`M112` | DONE |
-| G29 | `with-mesh-leveling` | Probes the bed mesh: `MESH_LEVELING_POINTS_X` × `_Y` points (3×3 by default) over the travel within `MESH_LEVELING_INSET_MM` where the probe can go, each one as `G30` (`Bed X: Y: Z:`), then applies it, parks the head at the start of the X/Y travel (as `G28`) and reports it as `M420 V`. Requires homing. The mesh is not applied while probing (`G29`, `G30`). Without the feature: accepted, no effect | DONE |
+| G29 | `with-mesh-leveling` | Probes the bed mesh: `MESH_LEVELING_POINTS_X` × `_Y` points (3×3 by default) over the bed within `MESH_LEVELING_INSET_MM` where the probe can go, one of them the Z probe point (the correction is relative to it: zero where the homing found Z0), each one as `G30` (`Bed X: Y: Z:`), then applies it, parks the head at the start of the X/Y travel (as `G28`) and reports it as `M420 V`. Requires homing. The mesh is not applied while probing (`G29`, `G30`). Without the feature: accepted, no effect | DONE |
 | G29.1 / G29.2 | `with-motion` | Set the Z probe offset (Redeem's; `M851` sets it) | Accepted, no effect |
 | G30 | `with-probe + with-z-axis` (the probe brings the homing) | Single Z probe at the current position, or at `X Y` (absolute, where the probe goes: the nozzle goes there minus the probe offset). Waits for the queued moves, requires homing. As the Z sample of the homing: raises Z 10 mm (before the travel, at the default travel speed, and the probe deploy), deploys the probe, lowers Z until it triggers (fast, then the fine approach; down to the homing trigger plane plus 5 mm), stows it and leaves Z 10 mm above where it triggered. Answers `Bed X: <x> Y: <y> Z: <z>` (nozzle Z at the trigger plus the probe Z offset, in the M114 coordinates: a flat bed probes at `Z: 0.00`). Not triggering raises the alarm (`Error:Probing failed`, recoverable with `M999` and `G28`) | DONE |
 | G31 / G32 | `with-probe` | Dock / undock the probe sled | DONE |
@@ -402,12 +405,13 @@ recoverable with `M999`.
 | M104 / M109 | `with-hot-end` | Set / wait for hot-end temperature (`T<n>`: the hot-end of an extruder, the active one by default, with `NUM_EXTRUDERS` > 1). `M109 S` waits only when heating, `R` heating and cooling, none the current target. A target above the maximum of the heater is refused (`Target temperature too high`) | DONE |
 | M105 | * | Report temperatures (two decimals, built without heap): `T:` hot-end (the active one), `B:` bed, `C:` chamber (`with-chamber`); with more than one extruder, every hot-end as Marlin (`T0:`, `T1:`..., `@0:`, `@1:`...) | DONE |
 | M106 / M107 | `with-fan-layer` or `with-fan-extra-1` | Fan on (`S` 0-255, full power by default; `P0` the layer fan, `P1` the extra fan with `with-fan-extra-1`) / layer fan off. Queued with the motion. `D1`: layer fan in dynamic mode (its `S` power is the minimum, kept over the travel, the retractions and while stopped; along the moves that extrude it rises linearly with the speed of the head, up to full power at `FAN_LAYER_FULL_POWER_SPEED_PS`, 200 mm/s by default; `S0`/`M107` still turn it off), `D0` back to constant power; it persists until changed, so the plain `M106 S` of the sliced files only change the minimum | DONE |
+| M108 | * | Break and continue: the waits for the heaters (`M109`, `M190`, `M191`) are answered at once, their targets kept (the BTT TFTs send it while they cancel a print) | DONE |
 | M110 | * | Set current line number (host protocol) | DONE |
 | M112 | * | Emergency stop (heaters off, motion aborted, alarm until `M999`) | DONE |
 | M114 | `with-motion` | Report the position of the enabled axes (then `E`) and their step counts | DONE |
 | M115 | * | Firmware name (`PrinThor`) and compiled version. With `marlin-compat`, in the Marlin protocol format, plus the `Cap:` list, derived from the enabled features | DONE |
 | M117 | * | Display message, sent to the display channel: as a Marlin host notification (`//action:notification`) with `marlin-compat`, as `echo:` otherwise. Empty messages send nothing | DONE |
-| M118 | * | Echo message to the host | DONE |
+| M118 | * | Echo message to the host, as an `echo:` line. Marlin's words before the text: `A1` a host action command (`//` prefix: `M118 A1 action:...`), `E1` the `echo:` line, `P0` to every port (any other `P`: the host channel). `A1 action:cancel` (`M118 P0 A1 action:cancel`, sent by the BTT TFTs when they abort a print of their own media) also stops the print, as `M524`: the queued motion discarded, the heaters and the layer fan off | DONE |
 | M119 | `with-endstops` | Report endstop status (disabled axes report 0). With `marlin-compat`, each end-stop is named after its side: `x_min`/`y_min`, or `x_max`/`y_max` when built with `X_HOME_TO_MAX`/`Y_HOME_TO_MAX` | DONE |
 | M122 | `with-motion + with-trinamic` | The micro-step counters (`MSCNT`) of the Trinamic drivers, once the queued moves end: `echo:M122 MSCNT X<n> Y<n>...` (`?`: a driver that does not answer; `busy`: the drivers held for more than 2 s, e.g. by a homing). Back at the same position, the same counters: no step was lost (an error of a multiple of 4 full steps cannot be seen). With `TMC_INIT_VERIFY=false` (a UART that cannot read) it answers that the drivers cannot be read | DONE |
 | M140 / M190 | `with-hot-bed` | Set / wait for bed temperature (`M190`: `S` and `R` as `M109`) | DONE |
@@ -432,7 +436,7 @@ recoverable with `M999`.
 | T0, T1... | `with-e-axis` | Tool change: the extruder that extrudes from now on, after the queued moves (`NUM_EXTRUDERS` > 1; `T0` is accepted with one). An extruder the machine does not have: `echo:T<n> Invalid extruder`. With `with-laser-or-spindle`, the tool after the extruders (`T<NUM_EXTRUDERS>`, `T1` with one) is the laser or spindle: once the queued moves end, the G-code positions are those of its tip (`M218`); the machine does not move (as Marlin's `T<n> S1`) and the soft end-stops follow the tip. A nozzle selected again switches it off (`M5`) | DONE |
 | M401 / M402 | `with-probe` | Deploy / stow the probe | DONE |
 | M410 | `with-motion` | Quick stop: abort the current move and discard the queue | DONE |
-| M420 | `with-mesh-leveling` | Bed leveling: `S1`/`S0` applies the mesh or not (`S1` needs one: `G29`, otherwise `echo:?Bed leveling needs a mesh`), `Z` the fade height (mm, `0`: no fade), `V` reports the mesh (Marlin's `Bilinear Leveling Grid:`). Reports `Bed Leveling ON/OFF` and the fade height. The motors do not move: the logical Z follows. Stored by `M500` (the mesh too), reset by `M502` | DONE |
+| M420 | `with-mesh-leveling` | Bed leveling: `S1`/`S0` applies the mesh or not (`S1` needs one: `G29`, otherwise `echo:?Bed leveling needs a mesh`), `Z` the fade height (mm, `0`: no fade), `V` reports the mesh (its area, the lines of its grid, its probe point and Marlin's `Bilinear Leveling Grid:`, the corrections). Reports `Bed Leveling ON/OFF` and the fade height. The motors do not move: the logical Z follows. Stored by `M500` (the mesh too), reset by `M502` | DONE |
 | M500 / M501 | `with-eeprom` | Store / restore settings | DONE |
 | M502 | * | Restore default settings: the motion settings, the PIDs, the cold extrusion limits and the tool offset; the bed mesh is dropped (`with-mesh-leveling`) and the Trinamic drivers are configured again (`with-trinamic`) | DONE |
 | M503 | * | Report current settings, one whole line per setting (`S0`: settings only, as sent by the TFTs at boot) | DONE |
@@ -444,11 +448,67 @@ recoverable with `M999`.
 | M802 | `with-hot-end`, `with-hot-bed` or `with-chamber` | Thermistor readout of each heater (`T` hot-end, `B` bed, `C` chamber): the resistance measured, the temperature, the model that turns one into the other (`R25`, `beta`, `pullup`), and what the ADC measured (`adc` sample, its voltage `vadc` and the ADC reference in mV: `vref` measured with the MCU's internal reference, `vnom` nominal) | DONE |
 | M851 | `with-motion` | Probe offset (`X Y Z`). Without words, reports `Probe Offset X Y Z` | DONE |
 | M862.1 / M862.3 | `with-motion` | Prusa printer checks | Accepted, no effect |
-| M900 | `with-motion + with-pressure-advance` | Pressure advance (Marlin's linear advance): `K<seconds>` sets the factor (0-10, `0` disables it; 0.5 by default, `DEFAULT_PRESSURE_ADVANCE_K`), shared by every extruder (`T` any of the machine, `T0` by default). Without `K`, reports `Advance K=<k>`. Applied to the extruding moves (E forward along with other axes) planned after it: the moves already queued keep theirs (no wait, no stop). In `M503`/`M500`, reset by `M502`. Without `with-pressure-advance`: accepted, no effect | DONE |
+| M900 | `with-motion + with-pressure-advance` | Pressure advance (Marlin's linear advance): `K<seconds>` sets the factor (0-10, `0` disables it; 0.5 by default, `DEFAULT_PRESSURE_ADVANCE_K`), shared by every extruder (`T` any of the machine, `T0` by default). Without `K`, reports `Advance K=<k>`. Applied to the extruding moves (E forward along X or Y; not the retractions nor the recovers) planned after it: the moves already queued keep theirs (no wait, no stop). In `M503`/`M500`, reset by `M502`. Without `with-pressure-advance`: accepted, no effect | DONE |
 | M907 | `with-motion + with-trinamic` | Run current of the Trinamic drivers (mA RMS, as Prusa's firmware; Marlin's `M906`): `X`/`Y`/`Z`/`E` (`E`: every extruder), positive values (saturated at the full scale of the driver). Written to the drivers right away (the current registers only: the motion goes on). Without words, reports `M907 E<mA> X<mA>...`. In `M503`/`M500`, reset by `M502` (the board defaults). Without `with-trinamic` (drivers whose current is set on the board): accepted, no effect | DONE |
 | M999 | * | Clear the alarm state (homing required afterward) | DONE |
 
-With `grbl-compat`, the GRBL status query (`?`) and `$` commands are also accepted.
+With `grbl-compat`, printhor also speaks the part of the GRBL 1.1 protocol that the GRBL hosts
+(Universal G-code Sender, CNCjs...) need:
+
+| Command | Behavior |
+|---------|----------|
+| `?` | Status report, answered at once (also while a command runs), without `ok`: `<Idle\|MPos:x,y,z\|FS:feed,speed\|Pn:XYZ>`. The state is `Alarm` (halted), `Home`, `Hold:1` (the feed hold slowing the motion down), `Hold:0` (standing still in it, or a job paused), `Jog`, `Run` or `Idle`. `MPos` is the position the G-code uses (no work offsets: no `WCO`), at the end of the last segment run; `FS` the modal feed rate (units/min) and the `S` of `M3`/`M4` while on; `Pn` the end-stops triggered |
+| `$`, `$I` | Build info (`[VER:1.1 ...]`) |
+| `$$` | The settings printhor has an equivalent of (see below), with their live values |
+| `$<n>=<value>` | Changes a setting: `ok`, `error:3` (unknown, or fixed by the build and another value), `error:4` (not positive) |
+| `$G` | Parser state `[GC:...]`: the plane, `G90`/`G91`, `M3`/`M4`/`M5`, the coolant (`M5 M9` after `M112`/`M410`, which turn them off), `F` and `S` (`G0`, `G54`, `G21`, `G94` and `T0` fixed) |
+| `$#` | Offsets: all zero (no coordinate systems, tool length offset or stored positions) |
+| `$H` | Homing of every axis (`G28`). `error:5` without `with-homing`. As GRBL's pull-off check, an X/Y end-stop still pressed after the back-off fails the homing (the alarm): a switch stuck, or the head on the other switch of the same pin at the far end of the axis |
+| `$J=<move>` | Jog: the axes (`X Y Z...`) and `F` (required, units/min), with `G90`/`G91` (the modal one when absent) and `G20`/`G21`, for the jog only: the modal distance mode and feed rate do not change. Planned as a rapid at its feed rate (the laser off), clipped to the travel as any move (the soft end-stops, `M211`: once homed, Z without a lower one), not refused (GRBL's `error:15`). `error:16` with any other word, `error:22` without `F` |
+| `$X` | Unlock (`M999`) |
+| Other `$` | `error:3` |
+| `!` | Feed hold (real-time, as the next ones: a byte out of the lines, between them or within one, never answered): the motion slows down to a standstill along its path and waits there, the commands queued behind it too; idle, the next move does not start. The path and the end positions are exact: it scales the time of the motion (a smooth ramp of about `1.9·v_max/a_max`, so the stop takes about twice GRBL's). The laser/spindle stays as it is (`M4` power follows the speed: none while still). Ignored in an alarm and a homing |
+| `~` | Cycle start: out of the feed hold, the motion goes on from where it stands, the laser/spindle the spindle stop turned off back on first. Ignored without a hold |
+| `0x9E` | Spindle stop: only in a hold (the feed hold, or a paused job), as GRBL: the laser/spindle off, back on with the next `0x9E`, the cycle start `~` or when the job resumes (`M24`). Ignored in any other state: Universal G-code Sender's "Toggle spindle" works after its "Pause" (`!`) |
+| `0xA0`, `0xA1` | Flood and mist coolant toggles: at once, idle, running or in a hold (not in an alarm, a homing or a jog), as GRBL; `$G` follows (`M7`/`M8`/`M9`) |
+
+| Setting | Meaning in printhor | Write |
+|---------|---------------------|-------|
+| `$3` | DIR signals inverted (`INVERT_<axis>_DIR`), mask | Fixed |
+| `$5` | End-stop signals inverted (`<axis>_ENDSTOP_INVERTED`): `1` all, `0` none, else the mask (as grblHAL) | Fixed |
+| `$13` | `0`: millimeters | Fixed |
+| `$20` | Soft limits (`M211`) | Live, not stored by `M500` (as `M211`) |
+| `$21` | `0`: no hard limits (the end-stops are only watched by the homing and the probing) | Fixed |
+| `$22` | Homing: `1` with `with-homing` | Fixed |
+| `$23` | Axes homed towards their minimum (`X_HOME_TO_MAX`/`Y_HOME_TO_MAX` not set; Z always), mask | Fixed |
+| `$30`, `$31` | `255`, `0`: the `S` range of `M3`/`M4` (`with-laser-or-spindle`) | Fixed |
+| `$32` | Laser mode: `1` with `with-laser-or-spindle` (printhor drives it as GRBL's laser mode) | Fixed |
+| `$100`... | Steps per unit (`M92`) of X, Y, Z (A, B, C: `$103`...) | Live, stored by `M500` |
+| `$110`... | Max rate, units/min (`M203` × 60) | Live, stored by `M500` |
+| `$120`... | Max acceleration, units/s² (`M201`) | Live, stored by `M500` |
+| `$130`... | Max travel: the size of the machine (default `DEFAULT_WORLD_SIZE_FU_<axis>`): the soft end-stops follow it at once; an axis homed towards its maximum is homed again before its next move. Reset by `M502` | Live, stored by `M500` |
+
+A fixed setting accepts its own value (`$21=0`) and refuses any other one (`error:3`).
+
+Without `marlin-compat`, a failed command is answered as GRBL does: `error:<code>` alone (`1` a line
+not parsed, `3` a `$` command refused, `9` homing or power required, `20` a code not supported...),
+after a `[MSG:...]` line that says why. An `ok` after it, as the Marlin protocol sends, would answer
+the next line for a GRBL host. The replies of the line numbers and checksums (`Resend:`) and of the
+SD card writes (`M28`), which the GRBL hosts do not use, keep their `ok`. The answers also come in
+the order of the commands, as a GRBL host pairs them: the `ok` of a command that waits (`G4`,
+`$H`/`G28`, a heating, a move waiting for a slot of the full queue) comes once it is done, and the
+answers of the lines that run meanwhile are held behind it (16 at most per port, beyond them the
+next line waits). The lines are still read and run meanwhile: the status reports (`?`), the other
+output (`[MSG:...]`, `[GC:...]`, the data of an answer held: the ` T:...` of the `ok T:...` of
+`M105`, as Marlin's auto-reports) and the stops (`M112`, `M410`) go out or act at once. A halt (`M112`, a heater fault) lets the answers
+held go out. With `marlin-compat` too, the replies are Marlin's: the answer of a command that waits
+comes after those of the lines run meanwhile.
+
+Not supported: the real-time commands other than `?`, `!`, `~`, `0x9E`, `0xA0` and `0xA1` (reset
+`Ctrl-X`, safety door `0x84`, jog cancel `0x85`, overrides `0x90`-`0x9D`...), skipped without
+breaking the line they fall in; the work coordinate systems (`G54`-`G59`, `G10 L2`/`L20`:
+Universal G-code Sender's "Reset zero" sends `G10 P0 L20`, which printhor takes as its `G10`: a
+firmware retraction with `with-firmware-retraction`, nothing otherwise; `G92` sets the position), the check mode (`$C`), the sleep (`$SLP`) and the startup lines (`$N`).
 
 Limitations:
 * `M27 S` auto-reports are sent between job commands: while a command waits (full motion queue,

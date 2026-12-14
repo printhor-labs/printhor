@@ -127,7 +127,7 @@ embedded-hal-0 = { package = "embedded-hal", version = "0.2.7", features = ["unp
 embedded-sdmmc = { version = "0.10.0", default-features = false, features = [], optional = true }
 embedded-io-async = { version = "0.7.0", default-features = false, features = [], optional = true }
 embedded-hal-async = { version = "1.0.0", default-features = false, features = [], optional = true }
-async-gcode = { package = "printhor-async-gcode", version = "0.5.0", path = "../libs/async-gcode", default-features = false, features = [], optional = true}
+async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../libs/async-gcode", default-features = false, features = [], optional = true}
 
 heapless = { version = "0.9.3", default-features = false, features = [], optional = true }
 

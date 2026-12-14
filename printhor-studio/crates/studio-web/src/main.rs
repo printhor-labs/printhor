@@ -20,6 +20,7 @@ mod pages;
 mod prebuilt;
 mod route;
 mod schematic;
+mod sim;
 mod storage;
 mod version;
 

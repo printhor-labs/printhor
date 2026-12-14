@@ -38,6 +38,17 @@ fn laser_spindle_tool_cfg() {
     }
 }
 
+/// `cfg(grbl_replies)`: the GRBL host protocol (`grbl-compat`) without the Marlin one
+/// (`marlin-compat`, whose hosts and displays need an `ok` after an error line): a failed command
+/// is answered with `error:<code>` alone, as GRBL does (see `processing::grbl`)
+fn grbl_replies_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(grbl_replies)");
+    let has = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    if has("GRBL_COMPAT") && !has("MARLIN_COMPAT") {
+        println!("cargo::rustc-cfg=grbl_replies");
+    }
+}
+
 /// The step engine of the board (`step-engine-dma`): `cfg(step_streams)`, a stream of step times
 /// per motor on timers that run free (the SKR Mini E3 V3: its DMA can not write the GPIO ports);
 /// `cfg(step_train)`, a ring of periods played by a timer and DMA streams to the ports (the MKS
@@ -57,6 +68,7 @@ fn step_engine_cfg() {
 fn main() {
     multi_extruder_cfg();
     laser_spindle_tool_cfg();
+    grbl_replies_cfg();
     step_engine_cfg();
     // The class diagram of the documentation (design/architecture.md), where the rustdoc output
     // expects it (`target/doc/img`). In the repository checkout only: built from the crates.io

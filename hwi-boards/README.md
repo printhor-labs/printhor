@@ -19,6 +19,7 @@ One HWI (hardware interface) crate per supported board, each implementing the co
 | Crate                                                                                | Board                                   | Status            |
 |--------------------------------------------------------------------------------------|-----------------------------------------|-------------------|
 | [printhor-hwi_native](printhor-hwi_native/README.md)                                 | Native simulator                        | Functional        |
+| [printhor-hwi_wasm](printhor-hwi_wasm/README.md)                                     | Browser simulator (WebAssembly)         | Incubation        |
 | [printhor-hwi_skr_mini_e3](printhor-hwi_skr_mini_e3/README.md)                       | SKR Mini E3 V3.0                        | Functional        |
 | [printhor-hwi_mks_robin_nano](printhor-hwi_mks_robin_nano/README.md)                 | MKS Robin Nano v3.1                     | Testing           |
 | [printhor-hwi_mks_robin_nano](printhor-hwi_mks_robin_nano/README.md#mks-robin-nano-v12) | MKS Robin Nano v1.2                   | Incubation        |

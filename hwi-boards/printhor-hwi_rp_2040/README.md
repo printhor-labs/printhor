@@ -133,8 +133,8 @@ stopped answering any command until a RESET. To clear the settings, store the de
 ## Profiles
 
 * `skr_pico_v1`: the motion stack (X, Y, Z and E, cartesian, chaining, arcs, Bézier curves) on
-  core 1 (`with-motion-core`), the TMC2209 drivers, the BLTouch, the settings, USB and the Raspberry
-  Pi UART.
+  core 1 (`with-motion-core`), the TMC2209 drivers, the BLTouch with the bed mesh
+  (`with-mesh-leveling`, `G29`), the settings, USB and the Raspberry Pi UART.
 * `skr_pico_v1_fdm`: `skr_pico_v1` plus the hot-end, the bed, the layer fan, the extra fan and the
   Marlin host protocol (`marlin-compat`).
 

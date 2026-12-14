@@ -22,6 +22,9 @@
          doc/logo/render.sh) -->
     <link data-trunk rel="copy-file" href="../../../doc/logo/printhor-icon.svg" data-target-path="icons" />
     <link data-trunk rel="copy-file" href="../../catalog/catalog.json" />
+    <!-- The browser simulator: its worker, and the host of the firmware module (printhor-hwi_wasm) -->
+    <link data-trunk rel="copy-file" href="js/sim-worker.js" data-target-path="sim" />
+    <link data-trunk rel="copy-file" href="../../../hwi-boards/printhor-hwi_wasm/js/printhor-sim.js" data-target-path="sim" />
     <link data-trunk rel="copy-file" href="../../catalog/footprint.json" />
     <!-- The translations, fetched for the language chosen (the wasm does not carry them) -->
     <link data-trunk rel="copy-dir" href="../studio-core/i18n" />

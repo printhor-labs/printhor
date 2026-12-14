@@ -23,6 +23,7 @@ printhor-hwa-common-macros/  procedural macros (static controllers, vectors)
 printhor-hwa-utils/          mutex strategies and controller wrappers
 hwi-boards/                  one crate per board family (excluded from the workspace)
   printhor-hwi_native/         the native simulator
+  printhor-hwi_wasm/           the browser simulator (WebAssembly, run by Printhor Studio)
   printhor-hwi_skr_mini_e3/    BTT SKR Mini E3 V3.0 (STM32G0B1)
   printhor-hwi_mks_robin_nano/ MKS Robin Nano V3.1 (STM32F407)
   printhor-hwi_nucleo_64_arduino_cnc_hat/  Nucleo-64 F410RB / L476RG + Arduino CNC Shield
@@ -74,9 +75,13 @@ the board crate (`printhor-hwi_xxx?/with-...`).
   f64 > i64 > f32 with Qfplib > f32). The motion code uses `hwa::math::Real`, never a primitive float,
   so it builds with any of them.
 - **Protocol**: `marlin-compat` (Marlin replies and `M115` capabilities, needed by the BTT TFTs),
-  `grbl-compat` (the GRBL `?` status and `$` commands).
-- **Diagnostics**: `motion-metrics` (`M800`), `mcu-bench` (`M801`), `trace-commands`, `debug-*`,
-  `verbose-timings`, `with-defmt` (logs through a debug probe).
+  `grbl-compat` (the GRBL 1.1 host protocol: the `?` status report and the `$` commands, see
+  `processing/grbl.rs`; without `marlin-compat`, `cfg(grbl_replies)`: a failed command answered
+  with `error:<code>` alone).
+- **Diagnostics**: `motion-metrics` (`M800`), `mcu-bench` (`M801`), `trace-commands`, `debug-*`
+  (`debug-mesh-leveling`: the measurements of `G29`/`G30`/`M420 V` to the host, as measured and
+  corrected, see [MESH_LEVELING.md](MESH_LEVELING.md)), `verbose-timings`, `with-defmt` (logs
+  through a debug probe).
 
 Building for a board always takes `--no-default-features` (the default is the native simulator)
 and the target of its MCU:
@@ -131,6 +136,21 @@ socat pty,link=printhor,rawer EXEC:target/debug/printhor,pty,rawer
 ```
 
 The SD card image is `data/sdcard.img` (`PRINTHOR_SDCARD_IMG` selects another one).
+
+## The browser simulator
+
+`printhor-hwi_wasm` is the same simulated machine built for `wasm32-unknown-unknown` (the `wasm`,
+`wasm_fdm` and `wasm_cnc` features), with realistic heaters and motion limits. The page is its
+hardware: Embassy's raw executor polled by the page, a time driver on the clock of the page, the
+serial ports and the EEPROM handed over to it, and a JSON snapshot of the board and of the firmware
+(`tasks/task_sim_telemetry.rs`) for the Simulator tab of Printhor Studio. See its
+[README](../hwi-boards/printhor-hwi_wasm/README.md), also for a headless run in Node.
+
+```shell
+cargo build --profile release-opt --target wasm32-unknown-unknown --no-default-features \
+  --features wasm_fdm --bin printhor
+node hwi-boards/printhor-hwi_wasm/js/run-node.mjs target/wasm32-unknown-unknown/release-opt/printhor.wasm
+```
 
 ## Tests
 

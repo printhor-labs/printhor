@@ -80,6 +80,23 @@ jobs:
             echo "::error::Qfplib (qfp_fadd) is not in RAM (${addr:-not found}): see hwi-boards/printhor-hwi_skr_mini_e3/skr_mini_e3_v3/ram_code.x"
             exit 1
           fi
+      # The browser simulator (printhor-hwi_wasm, run by Printhor Studio): the FDM and CNC builds,
+      # without warnings, and the CNC one run in Node (the host of the page), homed and moved
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Browser simulator (WebAssembly)
+        run: |
+          set -o pipefail
+          rustup target add wasm32-unknown-unknown
+          for profile in wasm_fdm wasm_cnc; do
+            cargo build --profile release-opt --target wasm32-unknown-unknown --no-default-features --features $profile --bin printhor 2>&1 | tee wasm-build.log
+            if grep -q '^warning' wasm-build.log; then echo "::error::warnings in the $profile build"; exit 1; fi
+          done
+          node hwi-boards/printhor-hwi_wasm/js/run-node.mjs target/wasm32-unknown-unknown/release-opt/printhor.wasm \
+            --send M115 --send G28 --send "G1 X50 Y60 Z10 F6000" --send M400 --send M114 --timeout 60 > wasm-run.log
+          grep -q 'MACHINE_TYPE: *Browser simulator' wasm-run.log
+          grep -q '^X:50.00 Y:60.00 Z:10.00' wasm-run.log || { cat wasm-run.log; exit 1; }
       - name: Generate doc
         env:
           RUSTDOCFLAGS: --html-in-header doc/doc.header.html
@@ -146,8 +163,10 @@ jobs:
             grep -q '^SF:.*printhor-hwi_native' "$out" || { echo "::error::The simulator is not measured in $out"; exit 1; }
           }
           # With the arcs and the Bézier curves (G2/G3, G5), which no machine profile enables (the
-          # robot run must go without them: the arcs exclude its I/J axes)
-          fw_coverage lcov.fw-cartessian-cnc.info --profile dev --workspace --features cartessian-cnc,perf-bench,with-coolant,with-arcs,with-beziers
+          # robot run must go without them: the arcs exclude its I/J axes). The only one with the
+          # GRBL host protocol alone (grbl-compat without marlin-compat, as a CNC driven by
+          # Universal G-code Sender: a failed command answered with `error:<code>` and no `ok`, T49)
+          fw_coverage lcov.fw-cartessian-cnc.info --profile dev --workspace --features cartessian-cnc,perf-bench,with-coolant,with-arcs,with-beziers,grbl-compat
           # The only one with the motion execution metrics (M800), the pressure advance (M900), the
           # input shaping (M593) and the (simulated) Trinamic drivers. Also the arcs and Bézier
           # curves of an FDM machine (the arc-fitted extrusion, T40/T44), segmented with the chordal
@@ -158,10 +177,12 @@ jobs:
           touch printhor-hwa-common/src/contract.rs
           ARC_CHORD_TOLERANCE_STEPS=1.0 fw_coverage lcov.fw-cartessian-fdm.info --profile dev --workspace --features cartessian-fdm,perf-bench,motion-metrics,with-pressure-advance,with-input-shaping,with-trinamic,with-arcs,with-beziers
           touch printhor-hwa-common/src/contract.rs
-          # The only one with the Marlin host protocol (marlin-compat), the GRBL compatibility and,
+          # The only one with the Marlin host protocol (marlin-compat), the GRBL compatibility (T49
+          # with the Marlin replies) and,
           # as an FDM machine, the coolant outputs next to the extruder and the fans, with the mesh
-          # bed leveling (G29, M420: T45) and the heated chamber (M141/M191: T46)
-          fw_coverage lcov.fw-core-xy-fdm.info --profile dev --workspace --features core-xy-fdm,perf-bench,marlin-compat,grbl-compat,with-coolant,with-mesh-leveling,with-chamber
+          # bed leveling (G29, M420: T45) and its report to the host (debug-mesh-leveling) and the
+          # heated chamber (M141/M191: T46)
+          fw_coverage lcov.fw-core-xy-fdm.info --profile dev --workspace --features core-xy-fdm,perf-bench,marlin-compat,grbl-compat,with-coolant,with-mesh-leveling,debug-mesh-leveling,with-chamber
           # X and Y end-stops at the maximum (as a Voron): the homing scenarios run towards it, with
           # two extruders (NUM_EXTRUDERS=2: T<n>, T47) and the motion core (with-motion-core, as the
           # SKR Pico V1: a thread with its own executor in the simulator; T24b-T24g, T28). The

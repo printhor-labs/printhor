@@ -118,13 +118,15 @@ pub fn probe_reaches(nozzle: Real, low: Option<Real>, high: Option<Real>) -> boo
 
 /// Speed (world units/s) of the Z raises of the probing (`G30`), the one the homing raises Z at
 /// (Marlin's `Z_PROBE_FEEDRATE_FAST`, its Z homing feed rate): the Z homing feed rate
-/// ([HwiContract::HOMING_FEED_RATE_PS]), or the fast homing step rate without one. Not the max
-/// Z speed: a probing raise is not a print move (and a fast raise may lose steps, which would
-/// corrupt the probed height)
+/// ([HwiContract::HOMING_FEED_RATE_PS]), or the fast homing step rate without one, as fast as
+/// the homing moves of a simulator ([HwiContract::HOMING_STEP_FREQUENCY_SCALE], 1 on a real
+/// board). Not the max Z speed: a probing raise is not a print move (and a fast raise may lose
+/// steps, which would corrupt the probed height)
 #[cfg(all(feature = "with-probe", feature = "with-z-axis"))]
 pub fn z_probe_speed(steps_per_world_unit: &TVector<Real>) -> Real {
     let up = TVector::new().with_coord(CoordSel::Z, Some(math::ONE));
-    let steps_per_s = MotionDriver::homing_rate(&up, steps_per_world_unit, 1.0, HOMING_FAST_STEP_FREQUENCY);
+    let steps_per_s = MotionDriver::homing_rate(&up, steps_per_world_unit, 1.0, HOMING_FAST_STEP_FREQUENCY)
+        * Contract::HOMING_STEP_FREQUENCY_SCALE;
     let spm = steps_per_world_unit
         .z
         .filter(|spm| spm.is_defined_positive())
@@ -386,7 +388,7 @@ impl MotionDriver {
             hwa::info!("[trace-commands] [Homing] Done at native {:?}", target);
             Ok(target)
         } else {
-            hwa::error!("[Homing] End-stop not triggered within the axis travel");
+            hwa::error!("[Homing] Failed: an end-stop not found within the axis travel, or not released by the back-off");
             Err(displacement)
         }
     }
@@ -449,8 +451,16 @@ impl MotionDriver {
     /// [Touch::toward] of at most [Touch::travel] until it triggers, back-off [Touch::bump] the
     /// opposite way and slow approach (at most twice the back-off), at the step rates
     /// [Touch::rates] (in that order).
-    /// `displacement` accumulates the displacement (world units). `false` when it did not trigger
-    /// (or the motion was aborted): the moves after the failed one are not done.
+    ///
+    /// The back-off must release the end-stop of an X/Y axis (GRBL's pull-off check, its alarm 8):
+    /// still pressed, the switch is stuck or the head is on another switch of the same pin (the one
+    /// at the other end of the axis, as GRBL wires them), and homing there would take the wrong
+    /// end of the axis for its home. Not the Z sample: a BLTouch may hold its signal until it is
+    /// deployed again.
+    ///
+    /// `displacement` accumulates the displacement (world units). `false` when it did not trigger,
+    /// the back-off did not release it (or the motion was aborted): the moves after the failed one
+    /// are not done.
     ///
     /// The X/Y homing and the Z sample share it: a single future (code) for the three moves of
     /// both
@@ -492,6 +502,15 @@ impl MotionDriver {
                 .await
             {
                 return false;
+            }
+            #[cfg(any(feature = "with-x-axis", feature = "with-y-axis"))]
+            if back_off {
+                if let TouchTarget::Axis { coord, .. } = target {
+                    if self.step_actuator().end_stop_triggered(coord) {
+                        hwa::error!("[Homing] {:?} end-stop still pressed after the back-off", coord);
+                        return false;
+                    }
+                }
             }
         }
         true

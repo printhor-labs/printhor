@@ -1,0 +1,100 @@
+[package]
+name = "printhor-hwi_wasm"
+version = "0.1.0"
+edition = "2024"
+authors = ["Carlos Barrales Ruiz <cbruiz@gmail.com>"]
+description = "Printhor Hardware Interface: a simulated board that runs the firmware in a web browser (WebAssembly)"
+readme = "README.md"
+repository = "https://github.com/printhor-labs/printhor"
+keywords = ["hardware", "abstraction", "simulator", "wasm", "printhor"]
+license = "MIT"
+documentation = "https://docs.rs/printhor-hwi_wasm"
+
+[lib]
+
+# Built for `wasm32-unknown-unknown` (the firmware with the `wasm` board feature), and for the host by
+# its own tests (`cargo test`, with the browser replaced by stubs, see `src/host.rs`).
+[features]
+default = []
+with-log = ["log", "printhor-hwa-common/with-log"]
+with-serial-usb = ["printhor-hwa-common/with-serial-usb"]
+with-serial-port-1 = ["printhor-hwa-common/with-serial-port-1"]
+with-serial-port-2 = ["printhor-hwa-common/with-serial-port-2"]
+with-hot-end = ["embedded-hal-1", "printhor-hwa-common/with-hot-end"]
+with-hot-bed = ["embedded-hal-1", "printhor-hwa-common/with-hot-bed"]
+with-chamber = ["embedded-hal-1", "printhor-hwa-common/with-chamber"]
+with-motion = ["printhor-hwa-common/with-motion"]
+with-arcs = ["printhor-hwa-common/with-arcs"]
+with-beziers = ["printhor-hwa-common/with-beziers"]
+with-motion-stepper = []
+with-motion-cartessian-kinematics = ["printhor-hwa-common/with-motion-cartessian-kinematics"]
+with-motion-core-xy-kinematics = ["printhor-hwa-common/with-motion-core-xy-kinematics"]
+with-probe = ["embedded-hal-0", "printhor-hwa-common/with-probe"]
+with-fan-layer = ["embedded-hal-1", "printhor-hwa-common/with-fan-layer"]
+with-fan-extra-1 = ["embedded-hal-1", "printhor-hwa-common/with-fan-extra-1"]
+with-laser-or-spindle = ["embedded-hal-1", "printhor-hwa-common/with-laser-or-spindle"]
+with-coolant = ["embedded-hal-1", "printhor-hwa-common/with-coolant"]
+with-ps-on = ["printhor-hwa-common/with-ps-on"]
+with-endstops = ["printhor-hwa-common/with-endstops"]
+with-eeprom = ["printhor-hwa-common/with-eeprom"]
+
+with-x-axis = ["printhor-hwa-common/with-x-axis"]
+with-y-axis = ["printhor-hwa-common/with-y-axis"]
+with-z-axis = ["printhor-hwa-common/with-z-axis"]
+with-e-axis = ["printhor-hwa-common/with-e-axis"]
+# The axes of a robot: with the anthropomorphic kinematics only, not simulated (declared for the
+# vector macros of the board contract)
+with-a-axis = ["printhor-hwa-common/with-a-axis"]
+with-b-axis = ["printhor-hwa-common/with-b-axis"]
+with-c-axis = ["printhor-hwa-common/with-c-axis"]
+with-i-axis = ["printhor-hwa-common/with-i-axis"]
+with-j-axis = ["printhor-hwa-common/with-j-axis"]
+with-k-axis = ["printhor-hwa-common/with-k-axis"]
+with-u-axis = ["printhor-hwa-common/with-u-axis"]
+with-v-axis = ["printhor-hwa-common/with-v-axis"]
+with-w-axis = ["printhor-hwa-common/with-w-axis"]
+
+# Not simulated yet: the firmware declines them at build time (see `src/lib.rs`), and Printhor Studio
+# does not offer them on this board (its `broken_features`)
+with-sd-card = ["printhor-hwa-common/with-sd-card"]
+with-print-job = ["printhor-hwa-common/with-print-job"]
+with-spi = ["printhor-hwa-common/with-spi"]
+with-i2c = ["printhor-hwa-common/with-i2c"]
+with-trinamic = ["printhor-hwa-common/with-trinamic"]
+with-motion-core = ["printhor-hwa-common/with-motion-core"]
+with-motion-broadcast = ["printhor-hwa-common/with-motion-broadcast"]
+with-motion-delta-kinematics = ["printhor-hwa-common/with-motion-delta-kinematics"]
+with-motion-anthropomorphic-kinematics = ["printhor-hwa-common/with-motion-anthropomorphic-kinematics"]
+
+verbose-timings = []
+
+float-point-f32-impl = ["printhor-hwa-common/float-point-f32-impl"]
+fixed-point-i64-impl = ["printhor-hwa-common/fixed-point-i64-impl"]
+float-point-f64-impl = ["printhor-hwa-common/float-point-f64-impl"]
+fixed-point-128-impl = ["printhor-hwa-common/fixed-point-128-impl", "rust_decimal", "rust_decimal_macros"]
+
+[dependencies]
+# No platform: the browser runs the executor (see `src/host.rs`): it polls it when woken and keeps
+# the timers of its time driver
+embassy-executor = { version = "0.10.0", default-features = false, features = [] }
+embassy-sync = { version = "0.8.0", features = [] }
+embassy-time = { version = "0.5.1", default-features = false, features = [] }
+embassy-time-driver = { version = "0.2.2" }
+embassy-time-queue-utils = { version = "0.3.0", features = ["generic-queue-64"] }
+critical-section = { version = "1.2.0", default-features = false, features = [] }
+
+printhor-hwa-common = { version = "0.1.0", default-features = false, features = [], path = "../../printhor-hwa-common" }
+printhor-hwa-utils = { version = "0.1.0", default-features = false, features = [], path = "../../printhor-hwa-utils" }
+async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../../libs/async-gcode", default-features = false, features=["parse-checksum", "parse-trailing-comment", "optional-value", "string-value"] }
+embedded-hal-1 = { package = "embedded-hal", version = "1.0.0", default-features = false, optional = true }
+embedded-hal-0 = { package = "embedded-hal", version = "0.2.7", features = ["unproven" ], optional = true }
+log = { version = "0.4", default-features = false, optional = true }
+
+cfg-if = { version = "1.0.0" }
+const_env = { version = "0.1.5" }
+
+rust_decimal = { optional = true, version = "1.43.0", default-features = false, features = ["maths"] }
+rust_decimal_macros = { optional = true, version = "1.40.0" }
+
+[dev-dependencies]
+futures-test = { version = "0.3.34"}

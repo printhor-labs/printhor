@@ -118,7 +118,11 @@ Tests:
   `PRINTHOR_SIM`, the board console against the native simulator). Usage in the file header;
 - `crates/studio-web/tests/a11y-check.mjs`: every step against WCAG AAA (axe-core and a contrast
   check that covers the schematic), HTML5 validity (the W3C Nu checker) and the issues of Chrome's
-  DevTools (a form field without id or name...). Usage in the file header.
+  DevTools (a form field without id or name...); with `SIM_WASM`, the browser simulator running.
+  Usage in the file header;
+- `crates/studio-web/tests/sim-check.mjs`: the browser simulator end to end (a build through the
+  helper, run, the panel updated, the board console, serial port 1, reset, M500, and the relay of
+  the helper to a TCP, a WebSocket and a serial client). Usage in the file header.
 
 ## Layout
 
@@ -330,11 +334,29 @@ The log appears live in the app, and the ELF goes straight to the "Flash" step. 
 a time; it can be cancelled. Once connected, the app uses the catalog of the helper's checkout, so
 local changes to printhor (new features, parameters) show up without rebuilding the app.
 
-Options: `--port N` (default 7878), `--printhor <dir>` (another checkout), `--sandbox <dir>`,
+**The browser simulator.** The board *Browser simulator* (`printhor-hwi_wasm`) builds the firmware
+for WebAssembly; "Run it in the simulator" on the "Flash" step runs it in the page (a Web Worker),
+and the **Simulator** tab (shown with that board only) has its whole state, updated ten times a
+second: the event flags, the motion (positions, motor steps, end-stops, queue, a top view of the
+head), the tools (the active one, the heaters, the laser/spindle, the coolant, the BLTouch state and
+the PWM outputs), every pin, the serial traffic, the log, serial port 1 and the
+start, reset and stop buttons. The board console talks to its USB port, and M500 keeps the settings
+in the browser. A page cannot listen on a socket, so the helper relays that USB port to the host
+programs, with no socat (the app attaches it by itself while connected):
+
+| Program | Connect to |
+|---------|------------|
+| Pronterface | `127.0.0.1:8899` |
+| Universal G-code Sender | `tcp://127.0.0.1:8899` or `ws://127.0.0.1:8899` |
+| A serial program (Linux, macOS) | the pseudo-terminal the helper prints at start, linked from `<sandbox>/printhor-sim-serial` |
+
+Options: `--port N` (default 7878), `--sim-port N` (the relay of the simulator, default 8899; 0: none),
+`--printhor <dir>` (another checkout), `--sandbox <dir>`,
 `--system-toolchain`, `--setup`, `--usage`, `--clean <parts>`, `--target-dir <dir>`,
 `--allow-origin <origin>` (repeatable), `--token <t>` or `--new-token`.
 
-Security: it listens on `127.0.0.1` only. Every request needs the token (a new one with
+Security: it listens on `127.0.0.1` only (the relay of the simulator too, which refuses the
+WebSockets of other sites: a browser page needs an allowed origin). Every request needs the token (a new one with
 `--new-token`). Browser requests must come from an allowed origin: the development server
 (`http://127.0.0.1:8080`, `http://localhost:8080`) and the hosted PWA (`https://printhor-labs.github.io`)
 by default, others with `--allow-origin`, such as the address of a fork's own GitHub Pages. The `Host` header must name the helper itself (no DNS

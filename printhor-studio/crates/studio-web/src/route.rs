@@ -18,10 +18,13 @@ pub enum Step {
     Verify,
     /// Calibration prints (first layer, flow, pressure advance, retraction...) streamed to the board
     Tests,
+    /// The panel of the browser simulator (the `wasm` board): shown with that board, or while a
+    /// module runs
+    Simulator,
 }
 
 impl Step {
-    pub const ALL: [Step; 9] = [
+    pub const ALL: [Step; 10] = [
         Step::Board,
         Step::Purpose,
         Step::Kinematics,
@@ -31,6 +34,7 @@ impl Step {
         Step::Flash,
         Step::Verify,
         Step::Tests,
+        Step::Simulator,
     ];
 
     /// The steps of the configuration (the first line of the wizard bar); the others come after
@@ -48,6 +52,7 @@ impl Step {
             Step::Flash => t!("Flash"),
             Step::Verify => t!("Verify and adjust"),
             Step::Tests => t!("Calibration tests"),
+            Step::Simulator => t!("Simulator"),
         }
     }
 
@@ -63,6 +68,7 @@ impl Step {
             Step::Flash => "flash",
             Step::Verify => "verify",
             Step::Tests => "tests",
+            Step::Simulator => "simulator",
         }
     }
 
@@ -74,8 +80,9 @@ impl Step {
         Step::ALL.iter().position(|s| s == self).unwrap_or(0)
     }
 
+    /// The step after this one (the simulator panel is not a step of the way: its tab shows)
     pub fn next(&self) -> Option<Step> {
-        Step::ALL.get(self.index() + 1).copied()
+        Step::ALL.get(self.index() + 1).copied().filter(|s| *s != Step::Simulator)
     }
 
     /// What the step needs decided first
@@ -234,6 +241,8 @@ mod tests {
         assert_eq!(Step::Parameters.next(), Some(Step::Review));
         assert_eq!(Step::Flash.next(), Some(Step::Verify));
         assert_eq!(Step::Verify.next(), Some(Step::Tests));
+        assert_eq!(Step::Tests.next(), None);
+        assert_eq!(Route::parse("#/simulator").step, Step::Simulator);
         assert_eq!(Step::ALL.last().and_then(Step::next), None);
     }
 }

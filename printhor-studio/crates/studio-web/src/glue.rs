@@ -4,6 +4,22 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(module = "/js/glue.js")]
 extern "C" {
+    // The browser simulator (see the end of `glue.js`)
+    #[wasm_bindgen(js_name = sim_listen)]
+    fn sim_listen_js(on_event: &Closure<dyn Fn(String, String, f64)>);
+    #[wasm_bindgen(js_name = sim_start)]
+    fn sim_start_js(bytes: &[u8], eeprom_key: &str, log_level: u32);
+    pub fn sim_stop();
+    pub fn sim_restart();
+    pub fn sim_running() -> bool;
+    pub fn sim_send_text(port: u32, text: &str);
+    pub fn sim_set_log_level(level: u32);
+    pub fn sim_forget_eeprom(eeprom_key: &str);
+    pub fn sim_eeprom_size(eeprom_key: &str) -> f64;
+    /// Makes the USB port of the simulator the console's port: its description
+    pub fn sim_use_as_serial_port() -> String;
+    pub fn sim_relay_attach(url: &str);
+    pub fn sim_relay_detach();
     #[wasm_bindgen(catch)]
     async fn fetch_text(url: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = fetch_bytes)]
@@ -406,4 +422,17 @@ pub async fn usb_reboot_bootsel(vendor_id: u16, product_id: u16) -> Result<bool,
         Err(error) if cancelled(&error) => Ok(false),
         Err(error) => Err(message(error)),
     }
+}
+
+/// The events of the browser simulator, for good: (kind, text, number), see `sim_listen` in
+/// `glue.js`
+pub fn sim_listen(on_event: impl Fn(String, String, f64) + 'static) {
+    let closure = Closure::<dyn Fn(String, String, f64)>::new(on_event);
+    sim_listen_js(&closure);
+    closure.forget();
+}
+
+/// Starts a firmware module of the `wasm` board in the simulator (replacing the one running)
+pub fn sim_start(bytes: &[u8], eeprom_key: &str, log_level: u32) {
+    sim_start_js(bytes, eeprom_key, log_level);
 }

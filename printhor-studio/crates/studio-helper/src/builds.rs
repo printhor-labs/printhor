@@ -514,7 +514,9 @@ async fn run(build: Arc<Build>, cargo_program: std::ffi::OsString, plan: Plan, s
             match tokio::fs::read(&path).await {
                 Ok(bytes) => {
                     let short = &build.fingerprint[..build.fingerprint.len().min(8)];
-                    let name = format!("printhor-{}-{short}.elf", plan.spec.profile);
+                    // The browser simulator builds a WebAssembly module
+                    let extension = if plan.target.starts_with("wasm32") { "wasm" } else { "elf" };
+                    let name = format!("printhor-{}-{short}.{extension}", plan.spec.profile);
                     build.finish(BuildState::Succeeded, None, Some((name, bytes)));
                 }
                 Err(e) => {

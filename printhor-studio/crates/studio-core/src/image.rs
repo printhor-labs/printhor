@@ -78,6 +78,8 @@ pub struct SizeReport {
 pub enum FileKind {
     Elf,
     Uf2,
+    /// A WebAssembly module: the firmware of the browser simulator
+    Wasm,
     /// Anything else: taken as a raw binary
     Bin,
 }
@@ -87,6 +89,8 @@ pub fn detect(bytes: &[u8]) -> FileKind {
         FileKind::Elf
     } else if bytes.len() >= 512 && bytes[..8] == UF2_MAGIC_START {
         FileKind::Uf2
+    } else if bytes.starts_with(b"\0asm") {
+        FileKind::Wasm
     } else {
         FileKind::Bin
     }

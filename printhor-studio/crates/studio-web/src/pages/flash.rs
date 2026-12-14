@@ -50,6 +50,18 @@ pub fn FlashPage() -> impl IntoView {
                 let (static_ram, code) = told.unwrap_or_default();
                 Firmware::from_bin(&file.bytes, &board.memory, static_ram).map(|fw| fw.with_code_size(&board.memory, code))
             }
+            // The firmware of the browser simulator: it runs here
+            FileKind::Wasm if board.is_simulator() => {
+                return Some(view! { <crate::sim::RunCard name=file.name.clone() bytes=file.bytes.clone() /> }.into_any());
+            }
+            FileKind::Wasm => {
+                return Some(view! {
+                    <p class="muted">
+                        {t!("This is a module of the browser simulator (WebAssembly): pick the Browser simulator board to run it.")}
+                    </p>
+                }
+                .into_any());
+            }
             FileKind::Uf2 => {
                 return Some(view! {
                     <p class="muted">
@@ -107,7 +119,8 @@ pub fn FlashPage() -> impl IntoView {
     let entries = Signal::derive(move || {
         let mut entries = vec![IndexEntry::new("load", t!("Firmware"), None)];
         if studio.firmware.with(|f| f.is_some()) {
-            entries.push(IndexEntry::new("method-0", t!("Flash it"), None));
+            let label = if studio.is_simulator_board() { t!("Run it") } else { t!("Flash it") };
+            entries.push(IndexEntry::new("method-0", label, None));
         }
         entries.push(IndexEntry::new("console", t!("Board console"), None));
         entries
@@ -242,6 +255,8 @@ fn MethodCard(index: usize, method: FlashMethod, firmware: Firmware) -> impl Int
                         .into_any()
                     }
                     BrowserAction::None => view! { <span></span> }.into_any(),
+                    // A module of the simulator never gets here (see the analysis of the file)
+                    BrowserAction::Simulator => view! { <span></span> }.into_any(),
                 };
                 // A running printhor with the USB reset interface reboots into the UF2 boot loader
                 let reboot = board.usb.filter(|u| uf2 && u.reset_interface && glue::usb_supported()).map(|usb| {
