@@ -38,7 +38,9 @@ The plan, the decisions and the progress are tracked in `../assistant_plan.md` (
 Both are published to GitHub Pages by `.github/workflows/studio-pages.yml` on every change of the
 studio in a release or beta branch, with the same branch scheme as the prebuilt firmwares (see
 [releasing.md](../releasing.md)): the newest branch of each is the highest version in its name.
-`main` and the dev branches publish nothing. Nothing else is hosted: there is no server of ours and no analytics.
+`main` and the dev branches publish nothing. After each deploy, `tools/pages-check.sh` checks that
+the site serves every file as deployed, compressed and not (GitHub Pages once served the files of a
+deploy empty for hours): when it fails, run the workflow again. Nothing else is hosted: there is no server of ours and no analytics.
 Configurations stay in the browser, and the firmware is built on your own computer by the local
 helper (below), which the hosted app reaches at `http://127.0.0.1:7878`. The helper allows the hosted
 app by default; it still needs its token.
@@ -213,9 +215,12 @@ with-hot-end,with-hot-bed,with-fan-layer,with-motion-cartessian-kinematics,...
 ## How the PWA works
 
 - `sw.js` precaches the app shell. The Trunk `post_build` hook (`pwa-precache.sh`) writes the file
-  list and a build version into it. Only the files Trunk names after their contents come from the
-  cache first; the rest (the page, the wasm-bindgen snippets, whose path does not change with their
-  contents, the catalog) comes from the network when online. A build that does not start (a stale
+  list, the integrity of each file (SHA-384) and a build version into it. A version installs only
+  when every file downloads as built: a deploy served broken (empty or truncated files) is never
+  offered as an update, and never reaches the cache. Only the files Trunk names after their
+  contents come from the cache first; the rest (the page, the wasm-bindgen snippets, whose path
+  does not change with their contents, the catalog) comes from the network when online, or from
+  the cache when the network gives an empty file. A build that does not start (a stale
   file of an older worker) recovers by itself: the waiting worker takes over, or the caches are
   dropped and the page reloads once (`index.html`).
 - Updates wait until the user clicks "Reload to update".

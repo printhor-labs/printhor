@@ -2047,6 +2047,23 @@ mod tests {
             .expect_err("None");
     }
 
+    /// `G` and `M` list the codes of [GCodeValue] (its variant names): every one they list is
+    /// parsed, none rejected as not implemented (placeholder variants such as `M0`, `M30` or
+    /// `G38.2` were listed, and the GRBL `$` as `GRBLCmd`)
+    #[futures_test::test]
+    async fn every_code_listed_by_g_and_m_is_parsed() {
+        use strum::VariantNames;
+        let mut rejected = Vec::new();
+        for name in GCodeValue::VARIANTS.iter().filter(|n| n.len() > 1 && (n.starts_with('G') || n.starts_with('M'))) {
+            let line = format!("{}\n", name);
+            let mut parser = GCodeLineParser::new(BufferStream::new(line.as_bytes().to_vec().into()));
+            if parser.next_gcode(CommChannel::Internal).await.is_err() {
+                rejected.push(*name);
+            }
+        }
+        assert!(rejected.is_empty(), "listed by G/M, not implemented: {:?}", rejected);
+    }
+
     /// The words of the G-codes added for Marlin parity: flags without a value and text paths
     #[futures_test::test]
     async fn flags_and_paths_of_homing_volumetric_autotune_and_sd() {

@@ -117,6 +117,22 @@ pub fn active_extruder() -> u8 {
     }
 }
 
+/// Whether `tool` (the `T` of `M221`, `M200` and `M900`, the `D` of `M572`) is an extruder of the
+/// machine. Those settings (the flow, the volumetric extrusion, the pressure advance) are shared
+/// by every extruder: any of them sets them, as Marlin takes the `T` of each one. Not the
+/// laser/spindle tool (`T<NUM_EXTRUDERS>`); `T0` only without an E axis
+#[cfg(feature = "with-motion")]
+fn is_extruder(tool: i32) -> bool {
+    #[cfg(feature = "with-e-axis")]
+    {
+        usize::try_from(tool).is_ok_and(|t| t < hwa::NUM_EXTRUDERS)
+    }
+    #[cfg(not(feature = "with-e-axis"))]
+    {
+        tool == 0
+    }
+}
+
 /// The index of the laser/spindle tool, on an FDM machine with one: the tool after the extruders
 /// (`T1` with a single extruder)
 #[cfg(laser_spindle_tool)]
@@ -760,12 +776,8 @@ impl GCodeProcessor {
         tool_out_of_range: &str,
     ) -> Result<CodeExecutionSuccess, CodeExecutionFailure> {
         let cfg = self.motion_planner.motion_config();
-        // A single extruder (E0)
-        #[cfg(not(multi_extruder))]
-        let out_of_range = tool.is_some_and(|t| !t.is_zero());
         // Every extruder shares the factor: any of them sets it
-        #[cfg(multi_extruder)]
-        let out_of_range = tool.is_some_and(|t| t.to_i32().and_then(|t| usize::try_from(t).ok()).is_none_or(|t| t >= hwa::NUM_EXTRUDERS));
+        let out_of_range = tool.is_some_and(|t| !t.to_i32().is_some_and(is_extruder));
         if out_of_range {
             self.write(channel, tool_out_of_range).await;
             return Ok(CodeExecutionSuccess::OK);
@@ -3093,9 +3105,10 @@ impl GCodeProcessor {
                         .await;
                     return Ok(CodeExecutionSuccess::OK);
                 }
-                // A single extruder (E0): any other one is reported as invalid (as Marlin)
+                // Shared by every extruder: any of the machine sets it, another tool is reported as
+                // invalid (as Marlin)
                 let t = p.t.and_then(|t| t.to_i32()).unwrap_or(0);
-                if t != 0 {
+                if !is_extruder(t) {
                     let mut msg = LineBuf::<{ 27 + I32_LEN + 1 }>::new();
                     msg.push_str("echo:M200 Invalid extruder ");
                     msg.push_i32(t);
@@ -3862,9 +3875,10 @@ impl GCodeProcessor {
                 #[cfg(feature = "with-motion")]
                 {
                     let cfg = self.motion_planner.motion_config();
-                    // A single extruder (E0): any other one is reported as invalid (as Marlin)
+                    // Shared by every extruder: any of the machine sets it, another tool is
+                    // reported as invalid (as Marlin)
                     match _args.t.and_then(|t| t.to_i32()).unwrap_or(0) {
-                        0 => match _args.s.and_then(|v| v.to_i32()) {
+                        t if is_extruder(t) => match _args.s.and_then(|v| v.to_i32()) {
                             Some(v) => cfg.set_flow_rate(clamp_rate(v)),
                             None => {
                                 let mut msg = LineBuf::<{ 14 + 3 + 2 }>::new();
@@ -4044,8 +4058,8 @@ const M115_CAPABILITIES: &[(&str, bool)] = &[
     ("SDCARD", cfg!(feature = "with-sd-card")),
     ("MULTI_VOLUME", false),
     ("REPEAT", false),
-    // No M28
-    ("SD_WRITE", false),
+    // M28/M29 write a file on the card (no binary transfer, no M30 delete)
+    ("SD_WRITE", cfg!(feature = "with-sd-card")),
     // M27 S
     ("AUTOREPORT_SD_STATUS", cfg!(feature = "with-print-job")),
     // M20 L and M33 (and the long names in the paths)
@@ -4432,6 +4446,42 @@ mod line_buf_tests {
                 name
             );
         }
+    }
+
+    /// The settings shared by every extruder (`M221`, `M200`, `M900` `T`, `M572` `D`) take any
+    /// extruder of the machine: `M221 T1` and `M200 T1` of two extruders answered `Invalid
+    /// extruder`. No other tool: a negative one, the one after the extruders (the laser/spindle
+    /// of an FDM machine) or beyond
+    #[cfg(feature = "with-motion")]
+    #[test]
+    fn shared_extruder_settings_take_any_extruder_of_the_machine() {
+        #[cfg(feature = "with-e-axis")]
+        let extruders = hwa::NUM_EXTRUDERS as i32;
+        #[cfg(not(feature = "with-e-axis"))]
+        let extruders = 1;
+        for t in 0..extruders {
+            assert!(is_extruder(t), "T{} of {} extruders", t, extruders);
+        }
+        for t in [-1, i32::MIN, extruders, extruders + 1, 9, i32::MAX] {
+            assert!(!is_extruder(t), "T{} of {} extruders", t, extruders);
+        }
+    }
+
+    /// `T1` is an extruder exactly when the machine has more than one (`NUM_EXTRUDERS` > 1,
+    /// `cfg(multi_extruder)`): the case of `M221 T1` and `M200 T1`
+    #[cfg(feature = "with-motion")]
+    #[test]
+    fn t1_is_an_extruder_only_with_several() {
+        assert_eq!(is_extruder(1), cfg!(multi_extruder));
+    }
+
+    /// `M28`/`M29` write a file on the SD card (`with-sd-card`): `Cap:SD_WRITE` says so, so that
+    /// the hosts and displays offer the upload (it was reported off while they were supported)
+    #[cfg(feature = "marlin-compat")]
+    #[test]
+    fn m115_reports_sd_write_with_the_sd_card() {
+        let sd_write = M115_CAPABILITIES.iter().find(|(name, _)| *name == "SD_WRITE").map(|(_, on)| *on);
+        assert_eq!(sd_write, Some(cfg!(feature = "with-sd-card")));
     }
 
     #[cfg(feature = "with-motion")]

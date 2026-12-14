@@ -789,12 +789,14 @@ pub enum GCodeValue {
     #[default]
     Nop,
 
-    /// `GRBL` compat status
+    /// `GRBL` compat status (named as the host sends it: not a G-code, `G` does not list it)
     #[cfg(feature = "grbl-compat")]
+    #[strum(serialize = "?")]
     Status,
 
-    /// `GRBL` compat cmd
+    /// `GRBL` compat cmd (named as the host sends it: not a G-code, `G` does not list it)
     #[cfg(feature = "grbl-compat")]
+    #[strum(serialize = "$")]
     GRBLCmd,
 
     /// List supported G-Codes
@@ -849,12 +851,6 @@ pub enum GCodeValue {
     G21, // Settings
 
     #[cfg(feature = "with-motion")]
-    G22,
-
-    #[cfg(feature = "with-motion")]
-    G23, // Retraction
-
-    #[cfg(feature = "with-motion")]
     /// Move to Origin (Home)
     G28(EXYZ),
 
@@ -884,24 +880,8 @@ pub enum GCodeValue {
     #[cfg(feature = "with-probe")]
     G32,
 
-    #[strum(serialize = "G38.2")]
-    G38_2,
-
-    #[strum(serialize = "G38.3")]
-    G38_3,
-
-    #[strum(serialize = "G38.4")]
-    G38_4,
-
-    #[strum(serialize = "G38.5")]
-    G38_5,
-
+    /// Cancel canned cycle (there are none)
     G80,
-
-    G81,
-
-    #[cfg(feature = "with-probe")]
-    G82, // Probing
 
     /// Set to Absolute Positioning
     #[cfg(feature = "with-motion")]
@@ -916,25 +896,10 @@ pub enum GCodeValue {
     G92(EXYZ),
 
     #[cfg(feature = "with-motion")]
-    #[strum(serialize = "G92.1")]
-    G92_1,
-
-    #[cfg(feature = "with-motion")]
-    #[strum(serialize = "G92.2")]
-    G92_2, // Positioning
-
-    #[cfg(feature = "with-motion")]
-    G93,
-
-    #[cfg(feature = "with-motion")]
     G94, // Feed rate
 
     /// List supported M-Codes
     M,
-
-    M0,
-
-    M1,
 
     /// Program End
     #[cfg(all(feature = "with-sd-card", feature = "with-print-job"))]
@@ -958,9 +923,6 @@ pub enum GCodeValue {
     /// In Laser Mode: Laser off. Queued with the motion
     M5,
 
-    /// Tool change
-    M6,
-
     /// Mist coolant on. Queued with the motion
     M7,
 
@@ -970,18 +932,9 @@ pub enum GCodeValue {
     /// Coolant off (mist and flood). Queued with the motion
     M9,
 
-    M10,
-
-    M11,
-
-    M13,
-
-    M16, // CNC
-
-    M17,
-
+    /// Disable steppers: parsed as `M84` (its alias), listed by `M`
     #[cfg(feature = "with-motion")]
-    M18, // Stepper motors
+    M18,
 
     /// List SD: (`F"<dir>"` the directory, `L` with the long names). The files of the
     /// subdirectories are listed too, with their path
@@ -1007,8 +960,6 @@ pub enum GCodeValue {
     #[cfg(all(feature = "with-sd-card", feature = "with-print-job"))]
     M25,
 
-    M26,
-
     /// Report SD print status. `S`=auto-report interval in seconds (0 = off)
     #[cfg(all(feature = "with-sd-card", feature = "with-print-job"))]
     M27(S),
@@ -1020,13 +971,6 @@ pub enum GCodeValue {
     /// Stop writing to an SD file (only meaningful while writing: see M28)
     #[cfg(feature = "with-sd-card")]
     M29,
-
-    /// Program Stop
-    M30,
-
-    M31,
-
-    M32,
 
     /// The long path of a file or directory (named by its short or long names)
     #[cfg(feature = "with-sd-card")]
@@ -1089,9 +1033,6 @@ pub enum GCodeValue {
 
     M110(N), // Settings
 
-    /// Debug level
-    M111,
-
     /// Full emergency stop
     M112,
 
@@ -1101,9 +1042,6 @@ pub enum GCodeValue {
 
     /// Get Firmware Version and Capabilities
     M115,
-
-    /// Wait
-    M116,
 
     /// Display message
     M117(Option<alloc::string::String>),
@@ -1131,11 +1069,6 @@ pub enum GCodeValue {
     /// Stow probe
     #[cfg(feature = "with-probe")]
     M402,
-
-    M120,
-
-    #[cfg(feature = "with-motion")]
-    M121, // Endstops get/set
 
     /// Set hot-bed temperature
     #[cfg(feature = "with-hot-bed")]
@@ -1165,8 +1098,6 @@ pub enum GCodeValue {
     #[cfg(feature = "with-motion")]
     M201(EXYZ),
 
-    M202,
-
     /// Set max feed rate per axis (world units/s)
     #[cfg(feature = "with-motion")]
     M203(EXYZ),
@@ -1195,28 +1126,15 @@ pub enum GCodeValue {
     #[cfg(feature = "with-firmware-retraction")]
     M208(SFZ),
 
-    M209,
-
-    M210,
-
     /// Software endstops: `S1`/`S0` enables/disables clipping the moves to the travel of the
     /// axes. Always reports the state and the bounds (Marlin format)
     M211(S),
-
-    M212,
-
-    /// Tool offset: only on an FDM machine with a laser or a spindle (see below)
-    #[cfg(not(laser_spindle_tool))]
-    M218, // Settings
 
     /// Feed rate percentage: set (`S`), back up (`B`), restore (`R`) or report it
     M220(SBR),
 
     /// Flow percentage of the extruder (`T`): set (`S`) or report it
     M221(ST),
-
-    #[cfg(feature = "with-motion")]
-    M290, // Babystepping
 
     /// Set hot-end PID constants (`E`: the extruder, with more than one)
     #[cfg(feature = "with-hot-end")]
@@ -1234,12 +1152,6 @@ pub enum GCodeValue {
     #[cfg(feature = "with-hot-bed")]
     M304(PID),
 
-    M305,
-
-    M350,
-
-    M360, // Settings
-
     /// Wait for moves and finish
     #[cfg(feature = "with-motion")]
     M400,
@@ -1249,24 +1161,9 @@ pub enum GCodeValue {
     #[cfg(feature = "with-e-axis")]
     T(u8),
 
-    M404,
-
-    M407, // Settings
-
     /// Quick stop: discard the queued moves
     #[cfg(feature = "with-motion")]
     M410,
-
-    #[cfg(feature = "with-motion")]
-    M422, // Probe point
-
-    M450,
-
-    M451,
-
-    M452,
-
-    M453, // Modes
 
     /// Store the settings in the EEPROM
     #[cfg(feature = "with-eeprom")]
@@ -1298,25 +1195,9 @@ pub enum GCodeValue {
     #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
     M802,
 
-    M504,
-
-    M505, // EEProm/State
-
-    M510,
-
-    M511,
-
-    M512,
-
-    M513, // Password and locking
-
     /// Abort SD printing
     #[cfg(feature = "with-sd-card")]
     M524,
-
-    M555,
-
-    M563,
 
     /// Pressure advance as RepRapFirmware and Prusa (`S` seconds, as `M900 K`; accepted, without
     /// effect: see the `with-pressure-advance` feature)
@@ -1341,11 +1222,6 @@ pub enum GCodeValue {
     #[cfg(feature = "with-motion")]
     #[strum(serialize = "M862.1")]
     M862_1,
-
-    /// Perform an axis continuity test for position encoder modules.
-    #[cfg(feature = "with-motion")]
-    #[strum(serialize = "M862.2")]
-    M862_2,
 
     /// Perform steps-per-mm calibration for position encoder modules.
     #[cfg(feature = "with-motion")]
@@ -1378,8 +1254,6 @@ pub enum GCodeValue {
     /// drivers
     #[cfg(all(feature = "with-motion", feature = "with-trinamic"))]
     M907(EXYZ),
-
-    M929, // Logging
 
     /// Clear the alarm state after a fault (thermal or emergency stop)
     M999,

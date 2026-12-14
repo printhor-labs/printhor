@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.1.0",
-    "git_rev": "87e3323fd45a33000d23fef24cc99e80feb14cb9",
-    "dirty": true
+    "git_rev": "aa14974a19e733cc9c6f37a22bf62c11107354af",
+    "dirty": false
   },
   "boards": [
     {
@@ -9050,7 +9050,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/processing/gcode_processor.rs",
-          "line": 4077,
+          "line": 4091,
           "cfg": "all(feature = \"with-ps-on\", not(test))",
           "default": "500",
           "docs": "Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before\nconfiguring the drivers (Marlin's `PSU_POWERUP_DELAY`). Overridable at build time"
