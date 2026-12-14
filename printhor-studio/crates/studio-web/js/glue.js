@@ -595,9 +595,18 @@ export function register_service_worker(on_update) {
       setInterval(() => registration.update().catch(() => {}), 60 * 60 * 1000);
     })
     .catch((error) => console.warn("service worker registration failed", error));
+  // The page reloads when a version of this app's worker is replaced (an update applied, here or in
+  // another tab), not when the worker takes control for the first time (its clients.claim() on the
+  // first visit: the page had no worker, or the stable app's over the beta) and the page already
+  // runs this version. The cross-origin isolation of sw.js, once on, will need that first reload too:
+  // its headers only come with the worker's responses
+  const ownWorker = new URL("./sw.js", window.location.href).href;
+  let previous = navigator.serviceWorker.controller;
   let reloading = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!reloading) {
+    const replaced = previous !== null && previous.scriptURL === ownWorker;
+    previous = navigator.serviceWorker.controller;
+    if (replaced && !reloading) {
       reloading = true;
       window.location.reload();
     }
@@ -694,9 +703,10 @@ export function scroll_to(ids, focus, smooth) {
   // A navigation: the element the user touched no longer has to stay in place
   interaction = null;
   const candidates = ids.split(" ").filter((s) => s.length > 0);
-  const scroller = document.getElementById("scroller");
   let tries = 0;
   const attempt = () => {
+    // Looked up at each try: the page may not be built yet (it waits for the texts of its language)
+    const scroller = document.getElementById("scroller");
     if (candidates.length === 0) {
       (scroller || window).scrollTo({ top: 0, behavior: "instant" });
       return;

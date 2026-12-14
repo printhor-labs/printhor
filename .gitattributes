@@ -16,4 +16,5 @@
 *.puml linguist-detectable=false
 # Qfplib-M0 (assembly and its C header), vendored as released: only the optional
 # float-point-f32-qfplib-impl backend links it
-printhor-qfplib/asm/** linguist-vendored
+*.h linguist-detectable=false
+printhor-qfplib/asm/qfplib-m0-full.s linguist-vendored
