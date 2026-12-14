@@ -195,6 +195,10 @@ jobs:
       group: studio-pages
       cancel-in-progress: false
     steps:
+      # tools/pages-check.sh, for the check after the deploy (first: the checkout empties the workspace)
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: tools
       - uses: actions/download-artifact@v8
         with:
           pattern: studio-*
@@ -233,3 +237,8 @@ jobs:
           path: site
       - id: deployment
         uses: actions/deploy-pages@v5
+      # Every file served as deployed, compressed (as browsers ask for it) and not. GitHub Pages served
+      # files of a deploy empty, with a 200 and mostly compressed, for hours (2026-12-13): the app did
+      # not start, and its service worker kept the empty copies. A failure here: deploy again
+      - name: The site serves the files deployed
+        run: tools/pages-check.sh site "${{ steps.deployment.outputs.page_url }}"
