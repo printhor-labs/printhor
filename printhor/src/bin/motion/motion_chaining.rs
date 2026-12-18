@@ -333,10 +333,10 @@ fn jerk_ramp_time(j: Real, a_i: Real, v_i: Real, s: Real, t_j: Real) -> Real {
     if v_i > math::ZERO {
         t = t.min(s / v_i);
     }
-    if a_i > math::ZERO {
-        if let Some(r) = (math::TWO * s / a_i).sqrt() {
-            t = t.min(r);
-        }
+    if a_i > math::ZERO
+        && let Some(r) = (math::TWO * s / a_i).sqrt()
+    {
+        t = t.min(r);
     }
     let (j6, j2, a2) = (j * SIXTH, j * HALF, a_i * HALF);
     for _ in 0..40 {
@@ -347,7 +347,7 @@ fn jerk_ramp_time(j: Real, a_i: Real, v_i: Real, s: Real, t_j: Real) -> Real {
             break;
         }
         let dt = f / df;
-        t = t - dt;
+        t -= dt;
         // Monotone from above: a 1e-6 relative step is converged (the machine precision limit
         // took several more iterations, each one a handful of soft-float calls on a Cortex-M0+)
         if !(dt > t * Real::from_f32(1.0e-6)) {
@@ -571,7 +571,7 @@ fn cubic_root_bounded(k: Real, p: Real, q: Real, t_up: Real) -> Real {
             break;
         }
         let dt = ((kt2 + p) * t - q) / den;
-        t = t - dt;
+        t -= dt;
         // Quadratic convergence: the relative error left after a step is below the square of
         // the relative step (f''/2f' ≤ 1/t here), so a step under √1e-5 leaves it under 1e-5
         if !(dt.abs() > t * Real::from_f32(3.0e-3)) {
@@ -738,7 +738,7 @@ fn ramp_floor(v0: Real, d: Real, a: Real, j: Real) -> Real {
             if !(dr > r * Real::from_f32(1.0e-5)) {
                 break;
             }
-            r = r + dr;
+            r += dr;
         }
         j * r * r
     };
@@ -867,7 +867,7 @@ fn ramp_state_hinted(v0: Real, v1: Real, x: Real, a: Real, j: Real, hint: &mut O
         if !(dt > tau * Real::from_f32(1.0e-5)) {
             break;
         }
-        tau = tau + dt;
+        tau += dt;
         // Quadratic convergence: the relative error left is below ~2 times the square of the
         // relative step (|f''|/2f' ≤ 2/τ here), under 1e-5 for a step under 2e-3
         if !(dt > tau * Real::from_f32(2.0e-3)) {
@@ -1475,12 +1475,12 @@ fn chain_plan(
                     // A ramp in progress at the pinned entry: sample the ramp it belongs to, which
                     // starts `d_back` before the pinned junction (see `pin_ramp`)
                     let mut x0 = math::ZERO;
-                    if ka == 0 {
-                        if let Some((v_virt, d_back)) = pin_ramp(rj, vb) {
-                            va = v_virt;
-                            d += d_back;
-                            x0 = d_back;
-                        }
+                    if ka == 0
+                        && let Some((v_virt, d_back)) = pin_ramp(rj, vb)
+                    {
+                        va = v_virt;
+                        d += d_back;
+                        x0 = d_back;
                     }
                     let (lo, hi) = if vb > va { (va, vb) } else { (vb, va) };
                     let r = ramp_distance(lo, hi, ra, rj);
@@ -1576,10 +1576,10 @@ fn chain_plan(
     }
 
     let keep_prev_until = (1..w).find(|&k| prev_keep[k].is_some());
-    if fallback && (floors > 0 || stuck.is_some()) {
-        if let Some(m) = keep_prev_until {
-            return keep_previous_plan(rb, w, m, prev_keep[m]);
-        }
+    if fallback && (floors > 0 || stuck.is_some())
+        && let Some(m) = keep_prev_until
+    {
+        return keep_previous_plan(rb, w, m, prev_keep[m]);
     }
     for _ in 0..floors {
         count(5);
@@ -1674,8 +1674,8 @@ fn chain_plan(
     if !plan_admissible {
         #[cfg(feature = "debug-motion-planning")]
         hwa::warn!("[motion_chaining] Falling back to zero junction accelerations");
-        for k in 1..w {
-            acc[k] = math::ZERO;
+        for a in acc.iter_mut().take(w).skip(1) {
+            *a = math::ZERO;
         }
     }
 
@@ -1687,11 +1687,9 @@ fn chain_plan(
         let a_o = acc[1];
         if !(acc[0].is_zero() && a_o.is_zero())
             && !segment_admissible(s[0], v[0], v[1], acc[0], a_o, lim[0].0, tol)
-        {
-            if let Some(m) = keep_prev_until {
+            && let Some(m) = keep_prev_until {
                 return keep_previous_plan(rb, w, m, prev_keep[m]);
             }
-        }
     }
 
     // ── Commit the speeds ──────────────────────────────────────────────────────
@@ -2161,7 +2159,7 @@ mod tests {
         j_max: f32,
     ) -> embassy_sync::mutex::Mutex<<Contract as HwiContract>::MotionRingBufferMutexType, RingBuffer> {
         let mut rb = RingBuffer::new();
-        for k in 0..n as usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(n as usize) {
             let mut seg = create_test_segment(displacement, v_max, a_max, j_max);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.proj_prev = Real::from_f32(1.0);
@@ -2174,7 +2172,7 @@ mod tests {
             } else {
                 Real::from_f32(v_max)
             };
-            rb.data[k] = PlanEntry::PlannedMove(
+            *entry = PlanEntry::PlannedMove(
                 seg,
                 Default::default(),
                 Default::default(),
@@ -2348,7 +2346,7 @@ mod tests {
         for case in 0..400 {
             let mut rb = RingBuffer::new();
             let n = 4 + (rnd() * 12.0) as usize;
-            for k in 0..n {
+            for (k, entry) in rb.data.iter_mut().enumerate().take(n) {
                 let len = if rnd() < 0.5 { 0.05 + 0.5 * rnd() } else { 0.5 + 10.0 * rnd() };
                 let mut seg = create_test_segment(len, v_max, a_max, j_max);
                 seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
@@ -2356,7 +2354,7 @@ mod tests {
                 let corner = k > 0 && rnd() < 0.3;
                 seg.proj_prev = if k == 0 || corner { Real::from_f32(0.0) } else { Real::from_f32(1.0) };
                 seg.speed_target_su_s = Real::from_f32(v_max * (0.3 + 0.7 * rnd()));
-                rb.data[k] = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
+                *entry = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
             }
             rb.used = n as u8;
             rb.head = 0;
@@ -2525,8 +2523,8 @@ mod tests {
                     floors += f;
                     infeasible += i;
                 }
-                for k in 1..queue.len() {
-                    if queue[k].proj_prev.is_zero() && queue[k].speed_enter_su_s > rest * Real::from_f32(1.0001) {
+                for seg in queue.iter().skip(1) {
+                    if seg.proj_prev.is_zero() && seg.speed_enter_su_s > rest * Real::from_f32(1.0001) {
                         corners += 1;
                     }
                 }
@@ -2777,8 +2775,8 @@ mod tests {
         let cap = 30.0f32;
         let lens = [5.0f32, 1.0];
         let mut segs: std::vec::Vec<Segment> = std::vec::Vec::new();
-        for k in 0..lens.len() {
-            let mut seg = create_test_segment(lens[k], 117.0, 3600.0, 30000.0);
+        for (k, len) in lens.iter().enumerate() {
+            let mut seg = create_test_segment(*len, 117.0, 3600.0, 30000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.speed_target_su_s = Real::from_f32(117.0);
             seg.proj_prev = Real::from_f32(if k == 0 { 1.0 } else { cap / 117.0 });
@@ -2830,10 +2828,10 @@ mod tests {
                 seg.speed_rest_su_s = Real::from_f32(rest);
                 seg.speed_enter_su_s = seg.speed_rest_su_s;
                 seg.speed_exit_su_s = seg.speed_rest_su_s;
-                if let Some(prev) = queue.last() {
-                    if prev.speed_exit_su_s != seg.speed_enter_su_s {
-                        mixed += 1;
-                    }
+                if let Some(prev) = queue.last()
+                    && prev.speed_exit_su_s != seg.speed_enter_su_s
+                {
+                    mixed += 1;
                 }
                 queue.push(seg);
                 unchained += 1;
@@ -3030,14 +3028,14 @@ mod tests {
         );
         let v_pin = Real::from_f32(20.0);
         let a_pin = Real::from_f32(150.0);
-        for k in 1..=4usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(5).skip(1) {
             let mut seg = create_test_segment(20.0, 50.0, 500.0, 5000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.speed_target_su_s = Real::from_f32(50.0);
             seg.speed_enter_su_s = if k == 1 { v_pin } else { Real::from_f32(0.0) };
             seg.accel_enter_su_s = if k == 1 { a_pin } else { Real::from_f32(0.0) };
             seg.speed_exit_su_s = if k == 4 { Real::from_f32(0.0) } else { Real::from_f32(50.0) };
-            rb.data[k] = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
+            *entry = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
         }
         rb.used = 5;
         rb.head = 0;
@@ -3658,7 +3656,7 @@ mod tests {
             0,
         );
         // Slots 1-4: 4 collinear PlannedMoves
-        for k in 1..=4usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(5).skip(1) {
             let mut seg = create_test_segment(10.0, 50.0, 500.0, 5000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.proj_prev = Real::from_f32(1.0);
@@ -3670,7 +3668,7 @@ mod tests {
             } else {
                 Real::from_f32(50.0)
             };
-            rb.data[k] = PlanEntry::PlannedMove(
+            *entry = PlanEntry::PlannedMove(
                 seg,
                 Default::default(),
                 Default::default(),
@@ -3715,7 +3713,7 @@ mod tests {
             0,
         );
         let min_speed = Real::from_f32(0.5);
-        for k in 1..=4usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(5).skip(1) {
             let mut seg = create_test_segment(50.0, 50.0, 500.0, 5000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.proj_prev = Real::from_f32(1.0);
@@ -3723,7 +3721,7 @@ mod tests {
             seg.speed_target_su_s = Real::from_f32(50.0);
             seg.speed_enter_su_s = min_speed;
             seg.speed_exit_su_s = if k == 4 { min_speed } else { Real::from_f32(50.0) };
-            rb.data[k] = PlanEntry::PlannedMove(
+            *entry = PlanEntry::PlannedMove(
                 seg,
                 Default::default(),
                 Default::default(),
@@ -3799,7 +3797,7 @@ mod tests {
             false,
             0,
         );
-        for k in 1..=4usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(5).skip(1) {
             let mut seg = create_test_segment(50.0, 50.0, 500.0, 5000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.proj_prev = Real::from_f32(1.0);
@@ -3807,7 +3805,7 @@ mod tests {
             seg.speed_target_su_s = Real::from_f32(50.0);
             seg.speed_enter_su_s = Real::from_f32(0.0);
             seg.speed_exit_su_s = if k == 4 { Real::from_f32(0.0) } else { Real::from_f32(50.0) };
-            rb.data[k] = PlanEntry::PlannedMove(
+            *entry = PlanEntry::PlannedMove(
                 seg,
                 Default::default(),
                 Default::default(),

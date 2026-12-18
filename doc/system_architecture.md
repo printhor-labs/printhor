@@ -69,10 +69,10 @@ Every task is an Embassy task on the thread-mode executor. The step ticker is an
 |---|---|---|
 | `task_control` | always | Reads the G-code lines of every channel (USB, UARTs) through a multiplexed input stream, parses and executes them, and answers `ok` / `Error:` |
 | `task_print_job` | `with-print-job` | Streams a G-code file from the SD card (`M23`/`M24`) into the same processor, as a blocking issuer |
-| `task_stepper` | `with-motion` | Executes the planned moves: samples their motion profiles into step windows and feeds the step executor. Disables the steppers and parks the ticker after 10 s without motion |
+| `task_stepper` | `with-motion` | Executes the planned moves: samples their motion profiles into step windows and feeds the step executor. Parks the ticker after 10 s without motion, the motors at rest (see below) |
 | `task_defer` | `with-motion` or a heater | Writes the late `ok` of the commands whose answer was deferred (see [Deferred commands](#deferred-commands)) |
 | `task_temperature` | `with-hot-end` / `with-hot-bed` | Every 500 ms: samples each heater, checks the protections, runs the PID and reports `M303`. Also the hot-end auto fan (FAN1 above 50 °C, `with-fan-extra-1`) |
-| `task_trinamic` | `with-trinamic` | Configures the TMC drivers once powered and checks their health while the machine is idle; owns `TMC_OK` |
+| `task_trinamic` | `with-trinamic` | Configures the TMC drivers once powered and checks their health while the machine is idle; owns `TMC_OK`. A driver found reset when configured (`GSTAT`: after a reset seen by the health check, or a driver lost and back) forgets the homing of its axes and discards the moves queued from it |
 | `task_motion_core` | `with-motion-core` | Runs the motion commands and queues the moves on the motion core (see [Dual core](#dual-core-with-motion-core)) |
 | `task_motion_broadcast` | `with-motion-broadcast` | Sends the motion samples to external devices (e.g. the I2C servo drivers of a robot) |
 | `task_integration` | tests, `integration-test` | Scripted scenarios on the native simulator |
@@ -226,8 +226,14 @@ See [thermal_sensors.md](thermal_sensors.md).
 4. **Completion**. When a move ends the planner frees its slot, publishes the flags and sends the
    deferred `Completed` events.
 
-After 10 s without motion the stepper task disables the steppers and parks the ticker; the next move
-resumes it. The frequencies are a trade-off between the step timing precision and the CPU load:
+After 10 s without motion the stepper task parks the ticker; the next move resumes it. The motors
+rest so that none loses its position: TMC drivers (`with-trinamic`) keep every one powered at their
+standstill current (`IHOLD`, after `TPOWERDOWN`). Other drivers can not lower it: there the idle
+motors are released (to save power and keep them cool), but never while the machine is in use (a
+print job open, printing or paused; a heater on, as while waiting to heat) and never Z while homed:
+a released motor turns freely and, powered again, snaps to a position in phase with its driver, a
+multiple of 4 full steps away if it was turned (a gantry on two Z motors tilts so). `M84`/`M18`
+release every motor and forget the homing. The frequencies are a trade-off between the step timing precision and the CPU load:
 each board documents its measurements (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md` in the board
 directories).
 

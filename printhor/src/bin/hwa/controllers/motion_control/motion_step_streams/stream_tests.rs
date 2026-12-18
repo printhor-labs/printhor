@@ -141,7 +141,7 @@ impl State {
                     && let Some((every, delay)) = self.held_load
                 {
                     self.loads += 1;
-                    if self.loads % every == 0 {
+                    if self.loads.is_multiple_of(every) {
                         load += delay;
                     }
                 }
@@ -381,15 +381,15 @@ fn streams_with<const EDGE: bool>(batches: &[Vec<StepPlan>], cfg: Cfg) -> Run {
                 }
                 stepped
             });
-            let bits = stepped.map_or(0, |channels| channels.bits() as u16) & (0xF << 2);
+            let bits = stepped.map_or(0, |channels| channels.bits_u16()) & (0xF << 2);
             if bits != 0 {
                 ticked.push((now, bits));
                 // A step from the GPIO: a pulse, or an edge (the pin the engine starts from later)
                 if EDGE {
                     let s = engine.hw.s.get_mut();
-                    for m in 0..MOTORS {
+                    for (m, level) in s.level.iter_mut().enumerate().take(MOTORS) {
                         if bits & (1 << (m + 2)) != 0 {
-                            s.level[m] = !s.level[m];
+                            *level = !*level;
                         }
                     }
                 }

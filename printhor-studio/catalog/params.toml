@@ -276,7 +276,7 @@ unit = "mm"
 group = "homing"
 min = 0
 max = 100
-help = "The margin of the probed area to the edges of the bed (the world size box around the world center), as Marlin's PROBING_MARGIN: the mesh covers the bed within this margin as far as the probe can go, centered on the world center (where the probe offset limits one side, the other one gives up as much). Outside the mesh, the height of its nearest edge applies."
+help = "The margin of the probed area to the edges of the bed (the world size box around the world center), as Marlin's PROBING_MARGIN: the mesh covers the bed within this margin as far as the probe can go, centered on the world center (where the probe offset limits one side, the other one gives up as much). Beyond the mesh it is extrapolated: the cells at its edge go on in a straight line."
 
 [params.MESH_LEVELING_FADE_HEIGHT_MM]
 label = "Bed mesh fade height"

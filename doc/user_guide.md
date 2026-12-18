@@ -132,8 +132,12 @@ A typical order for a printer:
    point to the next at that height). With
    `with-mesh-leveling`, `G28` + `G29` probes the bed mesh and `M500` keeps it; start the prints
    with `G28` + `M420 S1` (or a new `G29`). See [MESH_LEVELING.md](MESH_LEVELING.md).
+   Without the mesh (or without a probe) the bed is leveled with its screws: Printhor Studio (Verify
+   and adjust, Leveling) goes to each corner for the paper test and tells how much to turn each knob.
 6. **Input shaping** (`with-input-shaping`). `M593 F<Hz> D<damping>` with the resonance of the frame.
-   See [INPUT_SHAPING.md](INPUT_SHAPING.md).
+   Without an accelerometer, the **Ringing** test of Printhor Studio (Calibration tests) gives it from
+   the ripples of its walls; it prints on a firmware without the feature too. See
+   [INPUT_SHAPING.md](INPUT_SHAPING.md).
 7. **Pressure advance** (`with-pressure-advance`). Print a test pattern and set `M900 K<seconds>`.
    See [PRESSURE_ADVANCE.md](PRESSURE_ADVANCE.md).
 8. **Laser engraving** (`with-laser-or-spindle`). Engrave with `M4` (dynamic power: the power follows the speed,
@@ -189,12 +193,14 @@ of that command not queued yet are discarded; the lines sent after the stop run 
 travel of its axis (unplugged, or wired to another input), or the back-off of an X/Y homing did not
 release it (as GRBL's pull-off check): the switch is stuck or miswired, or the head rests on another
 switch of the same input (a machine with both switches of an axis on one pin, at the far end).
-Homing there would take the wrong end for the home, so it stops. Move the head off the switch
-(or fix it), then `M999` and `G28`.
+Homing there would take the wrong end for the home, so it stops. `M999`, then move the head off the
+switch (by hand with the motors off, or `G92` with any position and a move away: the position is
+unknown, so the moves are refused until then) or fix it, and `G28`.
 
 **Moves fail with `HomingRequired`** (or `echo: Resumed. Homing (G28) is required`). The position is
-unknown: after boot, `M112`, `M999` or a lost power. Home with `G28` (or set the position with `G92`
-when you know it).
+unknown: after boot, `M112`, `M999`, a lost power, `M84`/`M18` or `M81` (the motors released: the axes
+move by hand). Home with `G28` (or set the position with `G92` when you know it). `M114 H` says which
+axes are homed (`echo:Homed axes: X Y Z`), and `G28 O` homes only when needed.
 
 **`echo: TMC drivers not configured: ...`** (or `Error:TMC drivers not configured` after `M80`). The
 TMC drivers do not answer: usually the motor power (VM)

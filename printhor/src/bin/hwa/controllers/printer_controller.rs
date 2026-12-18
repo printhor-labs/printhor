@@ -36,15 +36,15 @@ pub enum PrinterControllerStatus {
 /// Variants:
 ///
 /// - `AlreadyPrinting`:
-///     Occurs when attempting to start a new print job while another job is already in progress.
-///     To start a new job, the ongoing job must be stopped first.
+///   Occurs when attempting to start a new print job while another job is already in progress.
+///   To start a new job, the ongoing job must be stopped first.
 ///
 /// - `NotPrinting`:
-///     Occurs when attempting to stop a print job when no job is currently running. This generally happens when the printer is in a `Ready` state.
+///   Occurs when attempting to stop a print job when no job is currently running. This generally happens when the printer is in a `Ready` state.
 ///
 /// - `NoEffect`:
-///     Occurs when the requested operation has no effect.
-///     For example, trying to start a job that is already started, or stop a job that is already stopped.
+///   Occurs when the requested operation has no effect.
+///   For example, trying to start a job that is already started, or stop a job that is already stopped.
 #[derive(Debug)]
 pub enum PrinterControllerError {
     /// Attempted to start a new print job while another is already in progress.
@@ -97,16 +97,16 @@ static SELECTION: critical_section::Mutex<core::cell::Cell<u32>> =
 /// Fields:
 ///
 /// - `channel`:
-///     A reference to the signal channel for sending and receiving `PrinterControllerEvent` events.
-///     This channel is used to communicate event changes within the printer controller.
+///   A reference to the signal channel for sending and receiving `PrinterControllerEvent` events.
+///   This channel is used to communicate event changes within the printer controller.
 ///
 /// - `event_bus`:
-///     A reference to the event bus that facilitates communication between different components or modules that need to respond to printer events.
-///     This is typically used for broadcasting events to various parts of the system.
+///   A reference to the event bus that facilitates communication between different components or modules that need to respond to printer events.
+///   This is typically used for broadcasting events to various parts of the system.
 ///
 /// - `status`:
-///     A reference to the status configuration that keeps track of the current state of the printer.
-///     The status can be one of `PrinterControllerStatus::Ready`, `PrinterControllerStatus::Printing`, or `PrinterControllerStatus::Paused`.
+///   A reference to the status configuration that keeps track of the current state of the printer.
+///   The status can be one of `PrinterControllerStatus::Ready`, `PrinterControllerStatus::Printing`, or `PrinterControllerStatus::Paused`.
 pub struct PrinterController {
     /// The signal channel for handling printer controller events.
     channel: &'static PrinterControllerSignalType,

@@ -72,11 +72,10 @@ pub enum SettingsScope {
     Changed,
 }
 
-/// Formats a number for G-code: no exponent, at most 4 decimals, no trailing zeros
+/// Formats a number for G-code (and the parameter overrides): no exponent, at most 4 decimals, no
+/// trailing zeros
 pub fn gcode_number(value: f64) -> String {
-    let text = format!("{value:.4}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".to_string() } else { text.to_string() }
+    crate::format::trimmed(value, 4)
 }
 
 /// The settings script of a build
@@ -223,8 +222,7 @@ mod tests {
     /// The PID of each heater of the build: the extra hot-ends follow the first one unless set
     #[test]
     fn the_pids() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let catalog = crate::test_support::real_catalog();
         let mut spec = BuildSpec::new("mks_robin_nano_v3_1", "mks_robin_nano_fdm");
         let script = settings_gcode(&spec.resolve(&catalog).unwrap(), SettingsScope::All);
         assert!(script.contains("M301 P21.73 I1.54 D76.55 ; hot-end PID\n") && script.contains("M304 P462.1 I85.47 D624.59 ;"), "{script}");
@@ -248,8 +246,7 @@ mod tests {
     /// The volumetric flow limit: `M200 L` (the mode and the diameter kept), with a volumetric build
     #[test]
     fn the_flow_limit() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let catalog = crate::test_support::real_catalog();
         let mut spec = BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
         spec.set_purpose(&catalog, crate::machine::Purpose::Fdm);
         let r = spec.resolve(&catalog).unwrap();

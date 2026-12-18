@@ -88,8 +88,8 @@ impl Position {
     }
 
     pub fn new_with_world_projection(world_position: &TVector<Real>) -> Self {
-        let position = Self::new().complete_and_project(world_position);
-        position
+
+        Self::new().complete_and_project(world_position)
     }
 
     pub fn upsert(&mut self, new: &Position) {
@@ -189,6 +189,12 @@ impl Position {
             position.update_from_space_coordinates(&self.space_pos);
         }
         position
+    }
+}
+
+impl Default for Position {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -347,10 +353,29 @@ impl MotionStatus {
         self.cfg.apply_mut(|m| m.retracted = retracted);
     }
 
+    /// The Z lift of the firmware retraction in effect (world units, `M207 Z`): the planned
+    /// position includes it, the Z of the G-code does not. Zero while not retracted
+    pub fn get_lift(&self) -> Real {
+        #[cfg(feature = "with-firmware-retraction")]
+        return self.cfg.apply(|m| m.retracted.map_or(hwa::math::ZERO, |r| r.z_hop));
+        #[cfg(not(feature = "with-firmware-retraction"))]
+        hwa::math::ZERO
+    }
+
+    /// Nothing left to lower by the recover (G11), the filament still retracted: the nozzle is
+    /// where it is known to be (homed, stopped), not a lift above the Z of the G-code
+    pub fn forget_lift(&self) {
+        #[cfg(feature = "with-firmware-retraction")]
+        self.cfg.apply_mut(|m| m.forget_lift());
+    }
+
     /// Marks the position as unknown, so that homing is required before any move. The firmware
-    /// retraction is kept, as Marlin: the filament is still retracted (only G10/G11 change it)
+    /// retraction is kept, as Marlin: the filament is still retracted (only G10/G11 change it).
+    /// Not its Z lift, which goes with the position (see [Self::forget_lift])
     pub fn invalidate_position(&self) {
         self.cfg.apply_mut(|m| {
+            #[cfg(feature = "with-firmware-retraction")]
+            m.forget_lift();
             m.last_planned_position.is_set = false;
             m.current_position.is_set = false;
             m.homed_axes = CoordSel::empty();
@@ -362,6 +387,8 @@ impl MotionStatus {
     /// required before any move
     pub fn set_position_unknown(&self) {
         self.cfg.apply_mut(|m| {
+            #[cfg(feature = "with-firmware-retraction")]
+            m.forget_lift();
             m.last_planned_position.is_set = false;
             m.current_position.is_set = false;
         });
@@ -406,7 +433,8 @@ impl Clone for MotionStatus {
 pub struct Retracted {
     /// The filament length retracted (world units)
     pub length: Real,
-    /// The Z lift (world units)
+    /// The Z lift (world units) the nozzle is above the Z of the G-code: every absolute Z
+    /// commanded meanwhile keeps it (see `MotionQueue::lift_z`), the recover takes it back
     pub z_hop: Real,
 }
 
@@ -463,5 +491,19 @@ impl MotionStatusContent {
             #[cfg(feature = "with-laser-or-spindle")]
             laser: false,
         }
+    }
+
+    /// See [MotionStatus::forget_lift]
+    #[cfg(feature = "with-firmware-retraction")]
+    fn forget_lift(&mut self) {
+        if let Some(r) = self.retracted.as_mut() {
+            r.z_hop = hwa::math::ZERO;
+        }
+    }
+}
+
+impl Default for MotionStatusContent {
+    fn default() -> Self {
+        Self::new()
     }
 }

@@ -53,7 +53,7 @@ const _: () = assert!(
 fn hot_end_fan_power(temp: f32, heating: bool, shutdown: bool, last: u8, on_temp: f32, power: u8) -> u8 {
     if shutdown {
         100
-    } else if heating || !(temp < on_temp) {
+    } else if heating || temp >= on_temp || temp.is_nan() {
         if last == 0 { 100 } else { power }
     } else {
         0
@@ -99,15 +99,19 @@ pub async fn task_temperature(processor: processing::GCodeProcessor) {
         #[cfg(test)]
         if crate::tasks::task_integration::INTEGRATION_STATUS.signaled() {
             hwa::info!("[task_temperature] Ending gracefully");
-            return ();
+            return ;
         }
 
         #[allow(unused_mut)]
         let mut fault: Option<(&'static str, hwa::controllers::HeaterFault)> = None;
+        // Whether a heater is on: the machine is in use (see [processing::HEATERS_ON])
+        #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
+        let mut heaters_on = false;
 
         #[cfg(feature = "with-hot-end")]
         {
-            let (f, running) = control_heater(&processor, &processor.hot_end, &event_bus, "").await;
+            let (f, running, on) = control_heater(&processor, &processor.hot_end, &event_bus, "").await;
+            heaters_on |= on;
             fault = fault.or(f.map(|f| ("0", f)));
             autotune_channel = autotune_channel.or(running);
         }
@@ -115,14 +119,16 @@ pub async fn task_temperature(processor: processing::GCodeProcessor) {
         // The hot-ends of the other extruders (Marlin's heater ids 1, 2...)
         #[cfg(all(feature = "with-hot-end", multi_extruder))]
         for (heater, id) in processor.extra_hot_ends.iter().zip(["1", "2", "3", "4", "5", "6", "7"]) {
-            let (f, running) = control_heater(&processor, heater, &event_bus, "").await;
+            let (f, running, on) = control_heater(&processor, heater, &event_bus, "").await;
+            heaters_on |= on;
             fault = fault.or(f.map(|f| (id, f)));
             autotune_channel = autotune_channel.or(running);
         }
 
         #[cfg(feature = "with-hot-bed")]
         {
-            let (f, running) = control_heater(&processor, &processor.hot_bed, &event_bus, "bed").await;
+            let (f, running, on) = control_heater(&processor, &processor.hot_bed, &event_bus, "bed").await;
+            heaters_on |= on;
             fault = fault.or(f.map(|f| ("-1", f)));
             autotune_channel = autotune_channel.or(running);
         }
@@ -130,10 +136,14 @@ pub async fn task_temperature(processor: processing::GCodeProcessor) {
         // The chamber (Marlin's heater id -2, `DEFAULT_chamberKp`)
         #[cfg(feature = "with-chamber")]
         {
-            let (f, running) = control_heater(&processor, &processor.chamber, &event_bus, "chamber").await;
+            let (f, running, on) = control_heater(&processor, &processor.chamber, &event_bus, "chamber").await;
+            heaters_on |= on;
             fault = fault.or(f.map(|f| ("-2", f)));
             autotune_channel = autotune_channel.or(running);
         }
+
+        #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
+        processing::HEATERS_ON.store(heaters_on, core::sync::atomic::Ordering::Relaxed);
 
         // The hot-end fan. Its power is the floor of the extra fan: `M106 P1` sets it higher, not
         // lower (see `FAN_EXTRA1_AUTO_POWER`). Applied every period, also over a manual setting
@@ -162,13 +172,13 @@ pub async fn task_temperature(processor: processing::GCodeProcessor) {
 
         // While autotuning, the temperatures (as Marlin, the host gets no response meanwhile)
         #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
-        if let Some(channel) = autotune_channel {
-            if periods % AUTOTUNE_REPORT_PERIODS == 0 {
-                let mut report = processing::LineBuf::<{ processing::M105_CAPACITY }>::new();
-                processor.push_temperatures(&mut report).await;
-                report.push_str("\n");
-                processor.write(channel, report.as_str()).await;
-            }
+        if let Some(channel) = autotune_channel
+            && periods.is_multiple_of(AUTOTUNE_REPORT_PERIODS)
+        {
+            let mut report = processing::LineBuf::<{ processing::M105_CAPACITY }>::new();
+            processor.push_temperatures(&mut report).await;
+            report.push_str("\n");
+            processor.write(channel, report.as_str()).await;
         }
 
         if let Some((heater_id, f)) = fault {
@@ -185,7 +195,8 @@ pub async fn task_temperature(processor: processing::GCodeProcessor) {
 
 /// One control period of a heater: samples it, checks its safety and updates its PID (see
 /// [hwa::controllers::HeaterController::update]), then reports its autotune (`defaults`: see
-/// [report_autotune]). Returns its fault, if any, and the channel of its autotune while it runs.
+/// [report_autotune]). Returns its fault, if any, the channel of its autotune while it runs, and
+/// whether it is on (a target, or an autotune).
 /// One code for both heaters: compiled once when they are of the same type (most boards)
 #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
 #[inline(never)]
@@ -196,7 +207,7 @@ async fn control_heater<HA, HP>(
     >,
     event_bus: &hwa::types::EventBus,
     defaults: &str,
-) -> (Option<hwa::controllers::HeaterFault>, Option<hwa::CommChannel>)
+) -> (Option<hwa::controllers::HeaterFault>, Option<hwa::CommChannel>, bool)
 where
     HA: hwa::AsyncMutexStrategy + 'static,
     HA::Resource: hwa::traits::UnifiedAdc16 + 'static,
@@ -209,11 +220,12 @@ where
     let fault = h.update(event_bus).await;
     let events = h.take_autotune_events();
     let running = h.autotune_channel();
+    let on = h.get_target_temp() > 0.0 || h.is_autotuning();
     drop(h);
     if let Some(end) = report_autotune(processor, defaults, events, running).await {
         heater.lock().await.complete_autotune(&end).await;
     }
-    (fault, running)
+    (fault, running, on)
 }
 
 /// Reports the autotune events of a heater (see [hwa::controllers::HeaterController::take_autotune_events])

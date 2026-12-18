@@ -206,7 +206,7 @@ pub(crate) fn error_code(failure: &CodeExecutionFailure) -> u8 {
 pub(crate) fn equivalent(gc: &GCodeCmd) -> Option<GCodeCmd> {
     let value = match &gc.value {
         #[cfg(all(feature = "with-motion", feature = "with-homing"))]
-        GCodeValue::GRBLCmd(GrblCmd::Home) => GCodeValue::G28(crate::processing::EXYZ::new()),
+        GCodeValue::GRBLCmd(GrblCmd::Home) => GCodeValue::G28(crate::processing::OEXYZ::new()),
         GCodeValue::GRBLCmd(GrblCmd::Unlock) => GCodeValue::M999,
         _ => return None,
     };

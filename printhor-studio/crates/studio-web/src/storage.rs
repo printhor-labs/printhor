@@ -2,6 +2,7 @@
 //! (`localStorage`: small JSON documents). Every access tolerates a storage that is missing or
 //! refuses (private windows): the app then works without persistence.
 
+use leptos::prelude::WithUntracked;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use studio_core::BuildSpec;
@@ -17,6 +18,12 @@ pub fn is_beta() -> bool {
 /// stable workspace (and the stable keys stay as they always were)
 pub fn key(name: &'static str) -> Cow<'static, str> {
     if is_beta() { Cow::Owned(format!("beta.{name}")) } else { Cow::Borrowed(name) }
+}
+
+/// The machine of the configuration being edited, for the progress of its calibration (see
+/// `BuildSpec::machine_key`): empty without one
+pub fn machine_key(studio: crate::app::Studio) -> String {
+    studio.spec.with_untracked(|s| s.as_ref().map(BuildSpec::machine_key).unwrap_or_default())
 }
 
 const CURRENT: &str = "printhor-studio.current";
@@ -229,6 +236,10 @@ pub struct PrintTests {
     /// a laser)
     #[serde(default)]
     pub print_cut: Option<studio_core::print_cut::CutSetup>,
+    /// What was measured on the ringing test: kept until the firmware has the input shaping to apply
+    /// it
+    #[serde(default)]
+    pub ringing: Option<studio_core::print_tests::RingingMeasure>,
 }
 
 /// The settings of the calibration tests, by machine (the name of its configuration)

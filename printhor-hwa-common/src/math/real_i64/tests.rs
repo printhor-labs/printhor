@@ -172,7 +172,7 @@ fn the_circular_functions_are_accurate() {
         let x = r(v);
         let fx = x.to_f64();
         // The reduction by a rounded 2π loses 0.04 units per turn
-        let tol = 2.0 + fx.abs() / 6.28 * 0.05;
+        let tol = 2.0 + fx.abs() / core::f64::consts::TAU * 0.05;
         assert_ulps("sin", x.sin(), fx.sin(), tol);
         assert_ulps("cos", x.cos(), fx.cos(), tol);
         let (s, c) = x.sin_cos();

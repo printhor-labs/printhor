@@ -182,6 +182,27 @@ peak of the vibration spectrum (Klipper's `TEST_RESONANCES`); without one, from 
 the distance $\lambda$ between ripples printed at speed $v$ gives the damped frequency
 $f_d = v / \lambda$.
 
+**Without an accelerometer**: the **Ringing** test of Printhor Studio (Calibration tests). It prints
+L-shaped walls, one inside the other, each at a speed (60, 80 and 100 mm/s), with the shapers off
+(`M593 F0`, restored at the end), on any firmware, with `with-input-shaping` or without it. What makes
+the frame ring is not an acceleration, as in other ringing towers: printhor limits the jerk, and a
+smooth ramp hardly excites anything. It is the one change of velocity that has no ramp, the jump a
+junction allows (`M205 X`, raised for the print): each side of the L bends once by a few degrees,
+$\theta = 2\arcsin(\Delta v / 2v)$ for a kick of $\Delta v$ = 20 mm/s, and goes on straight at the
+same speed, where the ripples show. The kick is across the side, so **the side along X shows the
+ringing of Y, and the side along Y that of X**. With $n$ ripples (crest to crest) in $d$ mm:
+
+$$
+f_d = \frac{n\,v}{d}, \qquad f = \frac{f_d}{\sqrt{1 - \zeta^2}}
+$$
+
+The ripples of the three walls must give the same frequency: a pattern whose spacing is the same at
+every speed comes from the belts, the pulleys or the motors. The amplitude of the first ripple is
+about $\Delta v / \omega$ (0.08 mm at 40 Hz, 0.035 mm at 90 Hz) before the damping. The studio applies
+the result on the board (`M593`, `M500`) or, when its firmware has no input shaping, adds the feature to
+the configuration with the values measured. On the model of `s_plot` (25 to 90 Hz, $\zeta$ 0.05 to 0.1)
+the ripples counted this way give the frequency of the frame within 2 %.
+
 `s_plot` does it on its model of the frame (`S_PLOT_VIBRATION=<Hz>,<damping>`, 40 Hz and 0.15 by
 default) from the run without input shaping, as one would on the ghosting of a print: wherever an
 axis cruises undisturbed (no acceleration, no velocity jump since the last change) the head

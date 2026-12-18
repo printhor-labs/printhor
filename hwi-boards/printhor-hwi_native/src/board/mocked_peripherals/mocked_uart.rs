@@ -35,7 +35,7 @@ pub async fn task_mocked_uart() {
             Err(_) => {
                 if TERMINATION.signaled() {
                     hwa::info!("[task_mocked_uart] Ending gracefully");
-                    return ();
+                    return ;
                 }
             }
             Ok(Ok(_)) => {
@@ -48,7 +48,7 @@ pub async fn task_mocked_uart() {
                     error_reading = true;
                     if TERMINATION.signaled() {
                         hwa::info!("[task_mocked_uart] Ending gracefully");
-                        return ();
+                        return ;
                     }
                 }
                 else {

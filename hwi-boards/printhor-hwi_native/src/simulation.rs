@@ -9,7 +9,10 @@
 //!   travel (the end of the frame), whatever the firmware believes (e.g. after a G92): the
 //!   carriage is against the frame, steps are lost. The end-stop of an axis is at step 0, or at
 //!   the end of its travel for the axes homed towards their maximum (`HOMING_TO_MAX` of the board
-//!   contract): its pin is active there. The end-stops are head axes, also on Core-XY.
+//!   contract): its pin is active there. The end-stops are head axes, also on Core-XY. With a
+//!   probe that triggers below the nozzle tip (a negative Z probe offset), Z step 0 is where the
+//!   probe triggers on the bed and the nozzle goes on down to the bed ([configure_probe_below]):
+//!   the probe stops nothing.
 //! - **Motors**: the steps of the motors pulsed at the same time (the same tick of the step
 //!   executor) are applied together ([step_motors]): on Core-XY a move of the head along X or Y
 //!   pulses both motors, and stepping them one after the other would pass through a diagonal
@@ -258,6 +261,9 @@ struct Machine {
     bed: Option<BedSurface>,
     /// The end-stops pressed wherever the head is (see [configure_stuck_end_stop])
     stuck: [bool; NUM_AXES],
+    /// How far below the trigger of the probe the bed is (Z steps, see [configure_probe_below]).
+    /// `None`: the probe offset of the board contract
+    probe_below: Option<i64>,
 }
 
 /// The height of the bed (Z steps) under the head at X, Y (steps from the end-stops)
@@ -289,6 +295,7 @@ impl Machine {
             extruders: [0; MAX_EXTRUDERS],
             bed: None,
             stuck: [false; NUM_AXES],
+            probe_below: None,
         }
     }
 
@@ -378,6 +385,35 @@ fn default_travel() -> [i64; NUM_AXES] {
     }
 }
 
+/// How far below the trigger of the probe the bed is (Z steps): the probe of the board triggers
+/// that far below the nozzle tip (`-DEFAULT_PROBE_OFFSET_FU` Z). 0 without a probe, or with one
+/// that triggers at the nozzle tip or above it (the bed is where it triggers)
+fn default_probe_below() -> i64 {
+    cfg_if::cfg_if! {
+        if #[cfg(all(feature = "with-probe", feature = "with-motion", feature = "with-z-axis", not(any(
+            feature = "with-motion-delta-kinematics",
+            feature = "with-motion-anthropomorphic-kinematics"))))] {
+            use printhor_hwa_common::HwiContract;
+            use printhor_hwa_common::math::CoordSel;
+            type C = crate::board::Contract;
+            let below = C::DEFAULT_PROBE_OFFSET_FU.get_coord(CoordSel::Z).map_or(0.0, |z| -z.to_f64());
+            let units = C::DEFAULT_UNITS_PER_WU.get_coord(CoordSel::Z).map_or(0.0, |v| v.to_f64());
+            let micro_steps = C::DEFAULT_MICRO_STEPS_PER_AXIS.get_coord(CoordSel::Z).map_or(0.0, f64::from);
+            (below.max(0.0) * units * micro_steps).round() as i64
+        }
+        else {
+            0
+        }
+    }
+}
+
+/// The lowest position of each axis of the head, in the units of [motors_to_head]: step 0 (the
+/// end-stop), but Z with a probe that triggers below the nozzle tip: the bed, that far below
+/// where the probe triggers
+fn head_minimums(m: &Machine) -> [i64; NUM_AXES] {
+    [0, 0, -m.probe_below.unwrap_or_else(default_probe_below)]
+}
+
 /// The limits of the head, in the units of [motors_to_head]
 fn head_limits(m: &Machine) -> [i64; NUM_AXES] {
     let travel = m.travel.unwrap_or_else(default_travel);
@@ -443,6 +479,13 @@ fn end_stop_at_max(axis: Axis) -> bool {
     }
 }
 
+/// Sets how far below the trigger of the probe the bed is (Z steps): the nozzle goes down to it,
+/// the probe (stowed, or pushed up) stops nothing. Its end-stop stays at Z step 0, where the probe
+/// triggers on the bed. `None` restores the probe offset of the board contract
+pub fn configure_probe_below(steps: Option<i64>) {
+    machine().probe_below = steps;
+}
+
 /// Sets the surface of the bed (a bed that is not flat, for the bed leveling): the Z end-stop (the
 /// probe) triggers where the head is at it or below, under the head (the probe offset is part of
 /// the surface). It must be at Z 0 or above (the end of the Z travel). `None`: flat, at Z 0
@@ -501,11 +544,12 @@ pub(crate) fn step(motor: Axis) {
 pub(crate) fn step_motors(motors: &[Axis]) {
     let mut m = machine();
     let limits = head_limits(&m);
+    let minimums = head_minimums(&m);
     let within = |motors: &[i64; NUM_AXES]| {
         motors_to_head(*motors)
             .iter()
-            .zip(limits.iter())
-            .all(|(v, max)| *v >= 0 && v <= max)
+            .zip(limits.iter().zip(minimums.iter()))
+            .all(|(v, (max, min))| v >= min && v <= max)
     };
     let delta = |m: &Machine, motor: Axis| if m.forward[motor as usize] { 1 } else { -1 };
     let mut next = m.motors;
@@ -652,6 +696,33 @@ mod tests {
         }
         assert_eq!(head_position(), [3, 0, 0]);
         assert_eq!(motor_position(), [3, 0, 0]);
+        reset_to_defaults();
+    }
+
+    /// A probe that triggers below the nozzle tip: the nozzle goes on down to the bed, below where
+    /// the probe triggers (its end-stop, at step 0, active there), and stops at the bed
+    #[test]
+    #[cfg(feature = "with-z-axis")]
+    fn the_nozzle_goes_below_the_trigger_of_the_probe_down_to_the_bed() {
+        let _guard = SIM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        configure_travel(Some([10, 10, 10]));
+        configure_head([5, 5, 1]);
+        configure_probe_below(Some(3));
+        set_direction(Axis::Z, false);
+        step(Axis::Z);
+        assert_eq!(head_position()[2], 0);
+        assert!(end_stop_active(Axis::Z));
+        for _ in 0..5 {
+            step(Axis::Z);
+        }
+        assert_eq!(head_position()[2], -3, "the nozzle stops at the bed, 3 steps below the trigger");
+        assert!(end_stop_active(Axis::Z));
+        set_direction(Axis::Z, true);
+        for _ in 0..4 {
+            step(Axis::Z);
+        }
+        assert_eq!(head_position()[2], 1);
+        assert!(!end_stop_active(Axis::Z));
         reset_to_defaults();
     }
 

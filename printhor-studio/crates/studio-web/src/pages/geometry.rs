@@ -4,12 +4,12 @@
 //! first four are the firmware parameters themselves (see `studio_core::geometry`).
 
 use leptos::prelude::*;
-use studio_core::geometry::{self, GeometryLayout};
+use studio_core::format::trimmed;
+use studio_core::geometry::{self, GeometryLayout, XYZ};
 use studio_core::spec::parse_number;
 
 use crate::app::{Studio, use_studio};
-
-const XYZ: [&str; 3] = ["x", "y", "z"];
+use crate::ui::{CellInput, hot_handlers, info_button, matrix, matrix_input};
 
 /// An editable row: which field of the layout, its input name and texts
 #[derive(Clone, Copy, PartialEq)]
@@ -110,12 +110,6 @@ impl Field {
     }
 }
 
-fn fmt(v: f64) -> String {
-    let text = format!("{v:.3}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".into() } else { text.into() }
-}
-
 /// (the layout, the one of the board defaults, the axes of the build)
 fn layouts(studio: Studio) -> Option<(GeometryLayout, GeometryLayout, [bool; 3])> {
     studio.with_resolved(|r| (r.geometry_layout(), r.default_geometry_layout(), r.xyz()))
@@ -170,16 +164,7 @@ pub fn GeometryEditor() -> impl IntoView {
             " "
             {t!("A name ending in _WU is in World Units: a magnitude of the machine, not tied to any point (the world size, the offset to origin). One ending in _FU is in Frame Units: a coordinate relative to the logical origin X0 Y0 Z0, which the home offset places from the world origin (the world center, the probe offset, the Z probe point). Both in mm.")}
         </div>
-        <div class="matrix-wrap">
-            <div class="matrix" style=format!("--mx-n: {n}")>
-                <div class="mx-row mx-header">
-                    <div class="mx-label"></div>
-                    {header}
-                    <div></div>
-                </div>
-                {rows}
-            </div>
-        </div>
+        {matrix(n, header, rows)}
     }
 }
 
@@ -191,18 +176,13 @@ fn FieldRow(field: Field, columns: Vec<usize>) -> impl IntoView {
     let name = field.input();
     let current = move || layouts(studio);
     let changed = move || current().is_some_and(|(l, d, a)| (0..3).any(|i| a[i] && (field.get(&l)[i] - field.get(&d)[i]).abs() > 1e-9));
-    let enter = move || studio.hot.set(Some(name.to_string()));
-    let leave = move || {
-        if studio.hot.with_untracked(|h| h.as_deref() == Some(name)) {
-            studio.hot.set(None);
-        }
-    };
+    let (enter, leave) = hot_handlers(studio, name.to_string());
     let sides = field.sides();
     let cells = columns
         .iter()
         .map(|&i| {
-            let value = move || current().map(|(l, _, _)| fmt(field.get(&l)[i])).unwrap_or_default();
-            let default = move || current().map(|(_, d, _)| fmt(field.get(&d)[i])).unwrap_or_default();
+            let value = move || current().map(|(l, _, _)| trimmed(field.get(&l)[i], 3)).unwrap_or_default();
+            let default = move || current().map(|(_, d, _)| trimmed(field.get(&d)[i], 3)).unwrap_or_default();
             let cell_changed = move || current().is_some_and(|(l, d, _)| (field.get(&l)[i] - field.get(&d)[i]).abs() > 1e-9);
             let side = sides[i].clone();
             let title = move || t!("{axis}: default {default} mm", axis = XYZ[i].to_uppercase(), default = default());
@@ -214,27 +194,20 @@ fn FieldRow(field: Field, columns: Vec<usize>) -> impl IntoView {
                 }
                 .into_any();
             }
-            view! {
-                <div class=format!("mx-cell col-{}", XYZ[i]) class:changed=cell_changed class:invalid=move || error.get().is_some()>
-                    <input
-                        id=format!("param-{name}-{}", XYZ[i])
-                        type="text"
-                        inputmode="decimal"
-                        aria-label=format!("{} {}", field.label(), XYZ[i].to_uppercase())
-                        title=title
-                        prop:value=value
-                        on:change=move |ev| {
-                            let text = event_target_value(&ev);
-                            match apply(studio, field, i, &text) {
-                                Ok(()) => error.set(None),
-                                Err(e) => error.set(Some(e)),
-                            }
-                        }
-                    />
-                    {side.map(|s| view! { <span class="mx-side">{s}</span> })}
-                </div>
-            }
-            .into_any()
+            let cell = CellInput {
+                id: format!("param-{name}-{}", XYZ[i]),
+                label: format!("{} {}", field.label(), XYZ[i].to_uppercase()),
+                title,
+                placeholder: None,
+                value,
+                changed: cell_changed,
+                invalid: move || error.get().is_some(),
+            };
+            let set = move |text: String| match apply(studio, field, i, &text) {
+                Ok(()) => error.set(None),
+                Err(e) => error.set(Some(e)),
+            };
+            matrix_input(XYZ[i].to_string(), cell, set, side.map(|s| view! { <span class="mx-side">{s}</span> })).into_any()
         })
         .collect_view();
     let badge = if !field.is_param() {
@@ -250,9 +223,9 @@ fn FieldRow(field: Field, columns: Vec<usize>) -> impl IntoView {
             class="mx-row"
             class:changed=changed
             id=format!("param-{name}")
-            on:mouseenter=move |_| enter()
+            on:mouseenter={ let enter = enter.clone(); move |_| enter() }
             on:focusin=move |_| enter()
-            on:mouseleave=move |_| leave()
+            on:mouseleave={ let leave = leave.clone(); move |_| leave() }
             on:focusout=move |_| leave()
         >
             <div class="mx-label">
@@ -261,14 +234,7 @@ fn FieldRow(field: Field, columns: Vec<usize>) -> impl IntoView {
                         <span class="p-name">{field.label()}</span>
                         <span class="unit-chip">"mm"</span>
                         {badge}
-                        <button
-                            class="info-btn"
-                            title=t!("Explain")
-                            aria-expanded=move || open.get().to_string()
-                            on:click=move |_| open.update(|o| *o = !*o)
-                        >
-                            "i"
-                        </button>
+                        {info_button(open)}
                     </span>
                     {env}
                 </div>

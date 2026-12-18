@@ -330,7 +330,7 @@ pub async fn task_control(
                 #[cfg(test)]
                 if crate::tasks::task_integration::INTEGRATION_STATUS.signaled() {
                     hwa::info!("[task_control] Ending gracefully");
-                    return ();
+                    return ;
                 }
             }
             Ok((Err(processing::GCodeLineParserError::ParseError(_ln, _why)), channel))
@@ -601,15 +601,15 @@ async fn manage_timeout<M>(
             // Heap-free (truncated when too long)
             use core::fmt::Write;
             let mut z3 = processing::LineBuf::<192>::new();
-            let _ = write!(z3, "echo: EventBus status: {:?}\n", subscriber.get_status().await);
+            let _ = writeln!(z3, "echo: EventBus status: {:?}", subscriber.get_status().await);
             processor
                 .write(hwa::CommChannel::Internal, z3.as_str())
                 .await;
 
             let mut z = processing::LineBuf::<192>::new();
-            let _ = write!(
+            let _ = writeln!(
                 z,
-                "echo: Will reset channel: {:?} state was: {}\n",
+                "echo: Will reset channel: {:?} state was: {}",
                 comm_channel,
                 parser_state_name(current_parser_state)
             );
@@ -879,10 +879,10 @@ pub async fn execute(
         // then echoed as any `M118`
         processing::GCodeValue::M118(Some(msg)) if processing::EchoWords::parse(msg).is_cancel() => {
             processor.stop_print().await;
-            processor.execute(channel, &gc, false).await
+            processor.execute(channel, gc, false).await
         }
         // Otherwise... delegate
-        _ => processor.execute(channel, &gc, false).await,
+        _ => processor.execute(channel, gc, false).await,
     }
 }
 

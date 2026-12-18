@@ -419,6 +419,12 @@ impl ShaperHistory {
     }
 }
 
+impl Default for ShaperHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Shapes the X and Y steps of the stepper task (see the module documentation)
 pub struct InputShaper {
     shapers: [Shaper; 2],

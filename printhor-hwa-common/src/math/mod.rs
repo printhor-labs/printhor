@@ -130,7 +130,7 @@ pub fn solve_cubic(a: Real, b: Real, c: Real, d: Real) -> Option<Real> {
             if !(lambda > estimate) {
                 break;
             }
-            lambda = lambda * HALF;
+            lambda *= HALF;
         }
     }
     let a_l = a * lambda;

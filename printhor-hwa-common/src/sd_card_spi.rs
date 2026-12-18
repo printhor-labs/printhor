@@ -1347,7 +1347,7 @@ mod card_tests {
         assert!(card.log.contains(&(CMD17, 4 * 512)));
         assert!(!card.commands().contains(&CMD58), "an SD1 card has no OCR to read");
         // ACMD41 without HCS (an SD1 card does not know it)
-        assert!(card.log.iter().any(|entry| *entry == (0x80 | ACMD41, 0)));
+        assert!(card.log.contains(&(0x80 | ACMD41, 0)));
     }
 
     /// A read with a CRC error fails, and is noted: the card is identified again at the next

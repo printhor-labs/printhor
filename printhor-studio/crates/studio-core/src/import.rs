@@ -17,7 +17,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::{Catalog, FIRMWARE_CRATE, ParamKind, ParamValue, PeripheralUse, ResourceKind};
-use crate::geometry::{HOMING_POINT, WORLD_SIZE};
+use crate::format::trimmed;
+use crate::geometry::{HOMING_POINT, WORLD_SIZE, XYZ};
 use crate::machine::{Kinematics, Purpose, kinematics_support, profile_for, purpose_support};
 use crate::spec::{BuildSpec, ResolvedSpec, check_value, parse_number};
 
@@ -255,7 +256,7 @@ impl Machine {
     }
 
     fn set_num(&mut self, param: &'static str, axis: Option<&'static str>, value: f64, from: impl Into<String>) {
-        self.set(param, axis, number(value), from);
+        self.set(param, axis, trimmed(value, 6), from);
     }
 
     fn feature(&mut self, feature: &'static str, on: bool, from: impl Into<String>) {
@@ -278,13 +279,6 @@ impl Machine {
             self.set_num(param, None, value, from);
         }
     }
-}
-
-/// A value for a parameter: no exponent, at most 6 decimals, no trailing zeros
-fn number(v: f64) -> String {
-    let text = format!("{v:.6}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".into() } else { text.into() }
 }
 
 fn bool_text(v: bool) -> &'static str {
@@ -874,23 +868,23 @@ mod klipper {
         // [printer]: the dynamics
         let p = "printer";
         if let Some(v) = ini.num(p, "max_velocity") {
-            let f = from(p, "max_velocity", &number(v));
+            let f = from(p, "max_velocity", &trimmed(v, 6));
             m.set_num("DEFAULT_MAX_SPEED_PS", Some("x"), v, f.clone());
             m.set_num("DEFAULT_MAX_SPEED_PS", Some("y"), v, f);
         }
         if let Some(v) = ini.num(p, "max_accel") {
-            let f = from(p, "max_accel", &number(v));
+            let f = from(p, "max_accel", &trimmed(v, 6));
             m.set_num("DEFAULT_MAX_ACCEL_PS", Some("x"), v, f.clone());
             m.set_num("DEFAULT_MAX_ACCEL_PS", Some("y"), v, f);
         }
         if let Some(v) = ini.num(p, "max_z_velocity") {
-            m.set_num("DEFAULT_MAX_SPEED_PS", Some("z"), v, from(p, "max_z_velocity", &number(v)));
+            m.set_num("DEFAULT_MAX_SPEED_PS", Some("z"), v, from(p, "max_z_velocity", &trimmed(v, 6)));
         }
         if let Some(v) = ini.num(p, "max_z_accel") {
-            m.set_num("DEFAULT_MAX_ACCEL_PS", Some("z"), v, from(p, "max_z_accel", &number(v)));
+            m.set_num("DEFAULT_MAX_ACCEL_PS", Some("z"), v, from(p, "max_z_accel", &trimmed(v, 6)));
         }
         if let Some(v) = ini.num(p, "square_corner_velocity") {
-            m.set_num("DEFAULT_CORNER_SPEED_CHANGE_PS", None, v, from(p, "square_corner_velocity", &number(v)));
+            m.set_num("DEFAULT_CORNER_SPEED_CHANGE_PS", None, v, from(p, "square_corner_velocity", &trimmed(v, 6)));
         }
 
         // The probe first: Z may home on it, and the Z probe point depends on its offset
@@ -901,13 +895,13 @@ mod klipper {
             for (i, (key, axis)) in [("x_offset", "x"), ("y_offset", "y")].into_iter().enumerate() {
                 if let Some(v) = ini.num(s, key) {
                     probe_offset[i] = v;
-                    m.set_num("DEFAULT_PROBE_OFFSET_FU", Some(axis), v, from(s, key, &number(v)));
+                    m.set_num("DEFAULT_PROBE_OFFSET_FU", Some(axis), v, from(s, key, &trimmed(v, 6)));
                 }
             }
             // Klipper: the height of the nozzle when the probe triggers; printhor (as Marlin's
             // NOZZLE_TO_PROBE_OFFSET): where the probe triggers from the nozzle
             if let Some(v) = ini.num(s, "z_offset") {
-                m.set_num("DEFAULT_PROBE_OFFSET_FU", Some("z"), -v, from(s, "z_offset", &number(v)));
+                m.set_num("DEFAULT_PROBE_OFFSET_FU", Some("z"), -v, from(s, "z_offset", &trimmed(v, 6)));
             }
             if s == "bltouch" {
                 if let Some(pin) = ini.get(s, "control_pin") {
@@ -935,19 +929,19 @@ mod klipper {
             }
             let s = section;
             if let Some(v) = ini.num(s, "microsteps") {
-                m.set_num("DEFAULT_MICRO_STEPS_PER_AXIS", Some(axis), v, from(s, "microsteps", &number(v)));
+                m.set_num("DEFAULT_MICRO_STEPS_PER_AXIS", Some(axis), v, from(s, "microsteps", &trimmed(v, 6)));
             }
             if let Some(rd) = ini.num(s, "rotation_distance").filter(|v| *v > 0.0) {
                 let steps = ini.num(s, "full_steps_per_rotation").unwrap_or(200.0);
                 let gear = ini.get(s, "gear_ratio").and_then(gear_ratio).unwrap_or(1.0);
-                let mut f = format!("[{s}] rotation_distance: {}", number(rd));
+                let mut f = format!("[{s}] rotation_distance: {}", trimmed(rd, 6));
                 if let Some(g) = ini.get(s, "gear_ratio") {
                     f.push_str(&format!(", gear_ratio: {g}"));
                 }
-                f.push_str(&format!(", full_steps_per_rotation: {}", number(steps)));
+                f.push_str(&format!(", full_steps_per_rotation: {}", trimmed(steps, 6)));
                 m.set_num("DEFAULT_UNITS_PER_WU", Some(axis), steps * gear / rd, f);
             } else if let (Some(sd), Some(ms)) = (ini.num(s, "step_distance"), ini.num(s, "microsteps")) {
-                m.set_num("DEFAULT_UNITS_PER_WU", Some(axis), 1.0 / (sd * ms), from(s, "step_distance", &number(sd)));
+                m.set_num("DEFAULT_UNITS_PER_WU", Some(axis), 1.0 / (sd * ms), from(s, "step_distance", &trimmed(sd, 6)));
             }
             if let Some(pin) = ini.get(s, "step_pin") {
                 pin_use(&mut m, PinFunction::Step(axis), s, "step_pin", pin);
@@ -962,7 +956,7 @@ mod klipper {
             if axis == "e" {
                 continue;
             }
-            let i = ["x", "y", "z"].iter().position(|a| *a == axis).unwrap_or(0);
+            let i = XYZ.iter().position(|a| *a == axis).unwrap_or(0);
             // The end-stop
             let endstop = ini.get(s, "endstop_pin").unwrap_or_default().trim().to_string();
             if endstop.contains("virtual_endstop") {
@@ -991,8 +985,8 @@ mod klipper {
                 _ => false,
             });
             match axis {
-                "x" => m.set("X_HOME_TO_MAX", None, bool_text(to_max), from(s, "position_endstop", &at.map(number).unwrap_or_default())),
-                "y" => m.set("Y_HOME_TO_MAX", None, bool_text(to_max), from(s, "position_endstop", &at.map(number).unwrap_or_default())),
+                "x" => m.set("X_HOME_TO_MAX", None, bool_text(to_max), from(s, "position_endstop", &at.map(|v| trimmed(v, 6)).unwrap_or_default())),
+                "y" => m.set("Y_HOME_TO_MAX", None, bool_text(to_max), from(s, "position_endstop", &at.map(|v| trimmed(v, 6)).unwrap_or_default())),
                 _ if to_max => m.note(crate::t!("Z homes towards its maximum: printhor homes Z towards the bed.")),
                 _ => {}
             }
@@ -1001,7 +995,7 @@ mod klipper {
             let size = if to_max { at.or(max) } else { max };
             if let Some(size) = size {
                 let key = if to_max && at.is_some() { "position_endstop" } else { "position_max" };
-                m.set_num(WORLD_SIZE, Some(["x", "y", "z"][i]), size, from(s, key, &number(size)));
+                m.set_num(WORLD_SIZE, Some(XYZ[i]), size, from(s, key, &trimmed(size, 6)));
             }
             // The homing point: where the end-stop at the minimum is (Klipper's position_endstop),
             // the minimum of the travel for an axis homed towards the maximum
@@ -1011,22 +1005,22 @@ mod klipper {
                 ));
             } else {
                 let (point, key) = if to_max { (min, "position_min") } else { at.map_or((min, "position_min"), |a| (a, "position_endstop")) };
-                m.set_num(HOMING_POINT, Some(["x", "y", "z"][i]), point, from(s, key, &number(point)));
+                m.set_num(HOMING_POINT, Some(XYZ[i]), point, from(s, key, &trimmed(point, 6)));
                 if !to_max && min < point {
                     m.note(crate::t!(
                         "[{section}] travels {mm} mm below its end-stop (position_min): printhor's travel starts at the end-stop.",
                         section = s,
-                        mm = number(point - min)
+                        mm = trimmed(point - min, 6)
                     ));
                 }
             }
             if let Some(v) = ini.num(s, "homing_speed") {
-                m.set_num("HOMING_FEED_RATE_PS", Some(["x", "y", "z"][i]), v, from(s, "homing_speed", &number(v)));
+                m.set_num("HOMING_FEED_RATE_PS", Some(XYZ[i]), v, from(s, "homing_speed", &trimmed(v, 6)));
             }
             if let Some(v) = ini.num(s, "homing_retract_dist") {
                 let param = if axis == "z" { "HOMING_Z_BUMP_MM" } else { "HOMING_XY_BUMP_MM" };
                 if axis != "y" || !m.settings.iter().any(|x| x.param == param) {
-                    m.set_num(param, None, v, from(s, "homing_retract_dist", &number(v)));
+                    m.set_num(param, None, v, from(s, "homing_retract_dist", &trimmed(v, 6)));
                 }
             }
         }
@@ -1055,20 +1049,20 @@ mod klipper {
         let e = "extruder";
         if ini.has(e) {
             if let Some(v) = ini.num(e, "filament_diameter") {
-                m.set_num("DEFAULT_FILAMENT_DIAMETER_MM", None, v, from(e, "filament_diameter", &number(v)));
+                m.set_num("DEFAULT_FILAMENT_DIAMETER_MM", None, v, from(e, "filament_diameter", &trimmed(v, 6)));
             }
             // Klipper has no volumetric extrusion (M200): its G-code is in filament lengths
             m.feature("with-volumetric-extrusion", false, crate::t!("Klipper has no volumetric extrusion (M200)"));
             if let Some(v) = ini.num(e, "max_extrude_only_velocity") {
-                m.set_num("DEFAULT_MAX_SPEED_PS", Some("e"), v, from(e, "max_extrude_only_velocity", &number(v)));
+                m.set_num("DEFAULT_MAX_SPEED_PS", Some("e"), v, from(e, "max_extrude_only_velocity", &trimmed(v, 6)));
             }
             if let Some(v) = ini.num(e, "max_extrude_only_accel") {
-                m.set_num("DEFAULT_MAX_ACCEL_PS", Some("e"), v, from(e, "max_extrude_only_accel", &number(v)));
+                m.set_num("DEFAULT_MAX_ACCEL_PS", Some("e"), v, from(e, "max_extrude_only_accel", &trimmed(v, 6)));
             }
             match ini.num(e, "pressure_advance").filter(|v| *v > 0.0) {
                 Some(v) => {
-                    m.feature("with-pressure-advance", true, from(e, "pressure_advance", &number(v)));
-                    m.set_num("DEFAULT_PRESSURE_ADVANCE_K", None, v, from(e, "pressure_advance", &number(v)));
+                    m.feature("with-pressure-advance", true, from(e, "pressure_advance", &trimmed(v, 6)));
+                    m.set_num("DEFAULT_PRESSURE_ADVANCE_K", None, v, from(e, "pressure_advance", &trimmed(v, 6)));
                 }
                 None => m.feature("with-pressure-advance", false, crate::t!("no pressure_advance in [extruder]")),
             }
@@ -1081,7 +1075,7 @@ mod klipper {
                     true => heater(&mut m, &ini, &s, Heater::ExtraHotEnd(n)),
                     false => {
                         if let Some(v) = ini.num(&s, "max_temp") {
-                            m.max_temp(Heater::HotEnd, v, from(&s, "max_temp", &number(v)));
+                            m.max_temp(Heater::HotEnd, v, from(&s, "max_temp", &trimmed(v, 6)));
                         }
                     }
                 }
@@ -1138,7 +1132,7 @@ mod klipper {
                 }
             }
             if let Some(v) = ini.num(sz, "z_hop") {
-                m.set_num("HOMING_Z_RAISE_MM", None, v, from(sz, "z_hop", &number(v)));
+                m.set_num("HOMING_Z_RAISE_MM", None, v, from(sz, "z_hop", &trimmed(v, 6)));
             }
         }
         if ini.has("homing_override") {
@@ -1157,11 +1151,11 @@ mod klipper {
             {
                 let key = format!("shaper_freq_{axis}");
                 if let Some(v) = ini.num(is, &key) {
-                    m.set_num(freq_param, None, v, from(is, &key, &number(v)));
+                    m.set_num(freq_param, None, v, from(is, &key, &trimmed(v, 6)));
                 }
                 let key = format!("damping_ratio_{axis}");
                 match ini.num(is, &key) {
-                    Some(v) => m.set_num(damping_param, None, v, from(is, &key, &number(v))),
+                    Some(v) => m.set_num(damping_param, None, v, from(is, &key, &trimmed(v, 6))),
                     // The damping the frequency was tuned with
                     None => m.set_num(damping_param, None, 0.1, crate::t!("[input_shaper] (Klipper's default damping, 0.1)")),
                 }
@@ -1223,7 +1217,7 @@ mod klipper {
         // The link with the host: the baud rate of printhor's console. Klipper's default (250000)
         // where `serial` is a serial port: a native USB of Klipper (`usb-Klipper_…`) has none
         if let Some(baud) = ini.num("mcu", "baud") {
-            m.host_baud = Some((baud.round() as u32, from("mcu", "baud", &number(baud))));
+            m.host_baud = Some((baud.round() as u32, from("mcu", "baud", &trimmed(baud, 6))));
         } else if ini.get("mcu", "serial").is_some_and(|path| !path.contains("usb-Klipper")) {
             m.host_baud = Some((250000, crate::t!("[mcu] serial, at Klipper's default baud: 250000")));
         }
@@ -1240,11 +1234,11 @@ mod klipper {
                 }
             }
             match ini.num("bed_mesh", "fade_end") {
-                Some(v) => m.set_num("MESH_LEVELING_FADE_HEIGHT_MM", None, v.max(0.0), from("bed_mesh", "fade_end", &number(v))),
+                Some(v) => m.set_num("MESH_LEVELING_FADE_HEIGHT_MM", None, v.max(0.0), from("bed_mesh", "fade_end", &trimmed(v, 6))),
                 None => m.set_num("MESH_LEVELING_FADE_HEIGHT_MM", None, 0.0, crate::t!("[bed_mesh] without fade_end: no fade (Klipper's default)")),
             }
             if ini.get("bed_mesh", "mesh_min").is_some() || ini.get("bed_mesh", "mesh_max").is_some() {
-                m.note(crate::t!("[bed_mesh] mesh_min/mesh_max: not imported, printhor probes the bed within MESH_LEVELING_INSET_MM where the probe can go, through the point where the probe homes Z (its zero_reference_position)."));
+                m.note(crate::t!("[bed_mesh] mesh_min/mesh_max: not imported, printhor probes the bed centered, within MESH_LEVELING_INSET_MM where the probe can go, through the point where the probe homes Z (its zero_reference_position)."));
             }
         }
         // The firmware retraction (with-firmware-retraction): Klipper's defaults where not given
@@ -1257,13 +1251,13 @@ mod klipper {
                 ("unretract_speed", "DEFAULT_RECOVER_SPEED_PS", 10.0),
             ] {
                 match ini.num("firmware_retraction", key) {
-                    Some(v) => m.set_num(param, None, v, from("firmware_retraction", key, &number(v))),
+                    Some(v) => m.set_num(param, None, v, from("firmware_retraction", key, &trimmed(v, 6))),
                     None => m.set_num(param, None, default, crate::t!("[firmware_retraction] {key}: Klipper's default", key = key)),
                 }
             }
             // Kalico's Z lift (Klipper has none)
             if let Some(v) = ini.num("firmware_retraction", "z_hop_height") {
-                m.set_num("DEFAULT_RETRACT_Z_HOP_MM", None, v.abs(), from("firmware_retraction", "z_hop_height", &number(v)));
+                m.set_num("DEFAULT_RETRACT_Z_HOP_MM", None, v.abs(), from("firmware_retraction", "z_hop_height", &trimmed(v, 6)));
             }
         }
 
@@ -1308,11 +1302,11 @@ mod klipper {
             }
         }
         if let Some(v) = ini.num(s, "pullup_resistor") {
-            m.set_num(pull_up_param, None, v, from(s, "pullup_resistor", &number(v)));
+            m.set_num(pull_up_param, None, v, from(s, "pullup_resistor", &trimmed(v, 6)));
         }
         // Klipper shuts down beyond it, as printhor (which takes targets up to 15 °C below)
         if let Some(v) = ini.num(s, "max_temp") {
-            m.max_temp(which, v, from(s, "max_temp", &number(v)));
+            m.max_temp(which, v, from(s, "max_temp", &trimmed(v, 6)));
         }
         // The PID, a parameter of each heater (Klipper's units are Marlin's)
         if ini.get(s, "control").is_some_and(|c| c.trim() == "pid")
@@ -1323,7 +1317,7 @@ mod klipper {
                 Some("KI") => "pid_ki",
                 _ => "pid_kd",
             };
-            which.set_pid(m, [p, i, d], |param, v| from(s, keys(param), &number(v)));
+            which.set_pid(m, [p, i, d], |param, v| from(s, keys(param), &trimmed(v, 6)));
         }
         let Some(kind) = ini.get(s, "sensor_type").map(str::trim) else { return };
         let known = KLIPPER_THERMISTORS.iter().find(|(name, _)| name.eq_ignore_ascii_case(kind)).map(|(_, t)| *t);
@@ -1409,7 +1403,7 @@ mod klipper {
             }
             let run = options.get("run_current").and_then(|v| parse_number(v));
             if let Some(a) = run {
-                m.set("TRINAMIC_RUN_CURRENT_MA", Some(axis), format!("{:.0}", a * 1000.0), from(name, "run_current", &number(a)));
+                m.set("TRINAMIC_RUN_CURRENT_MA", Some(axis), format!("{:.0}", a * 1000.0), from(name, "run_current", &trimmed(a, 6)));
             }
             if let (Some(run), Some(hold)) = (run, options.get("hold_current").and_then(|v| parse_number(v)))
                 && run > 0.0
@@ -1417,7 +1411,7 @@ mod klipper {
                 holds.push(hold / run);
             }
             if let Some(v) = options.get("sense_resistor").and_then(|v| parse_number(v)) {
-                senses.push((v, from(name, "sense_resistor", &number(v))));
+                senses.push((v, from(name, "sense_resistor", &trimmed(v, 6))));
             }
             let i = options.get("interpolate").map(|v| v.trim().eq_ignore_ascii_case("true")).unwrap_or(true);
             interpolate.push((i, format!("[{name}] interpolate: {i}")));
@@ -1937,8 +1931,6 @@ mod marlin {
         }
     }
 
-    const AXES: [&str; 3] = ["x", "y", "z"];
-
     pub(super) fn machine(catalog: &Catalog, files: &[SourceFile]) -> Machine {
         let mut d = Defines::default();
         // Configuration.h first: Configuration_adv.h reads its options
@@ -2029,7 +2021,7 @@ mod marlin {
                         "DEFAULT_UNITS_PER_WU",
                         Some(axis_static(axis)),
                         per_mm / ms,
-                        format!("{} \u{f7} {}", defv(&d, "DEFAULT_AXIS_STEPS_PER_UNIT"), number(ms)),
+                        format!("{} \u{f7} {}", defv(&d, "DEFAULT_AXIS_STEPS_PER_UNIT"), trimmed(ms, 6)),
                     );
                 }
             }
@@ -2059,7 +2051,7 @@ mod marlin {
                 "DEFAULT_CORNER_SPEED_CHANGE_PS",
                 None,
                 (v * 100.0).round() / 100.0,
-                format!("{}, DEFAULT_ACCELERATION {}", defv(&d, "JUNCTION_DEVIATION_MM"), number(accel)),
+                format!("{}, DEFAULT_ACCELERATION {}", defv(&d, "JUNCTION_DEVIATION_MM"), trimmed(accel, 6)),
             );
         }
 
@@ -2095,7 +2087,7 @@ mod marlin {
                     m.note(crate::t!("{kind}: printhor's probe is a BLTouch (a servo deploys it); its offsets are imported.", kind = kind));
                 }
                 if let Some(offset) = d.array("NOZZLE_TO_PROBE_OFFSET") {
-                    for (i, axis) in AXES.iter().enumerate() {
+                    for (i, axis) in XYZ.iter().enumerate() {
                         if let Some(Some(v)) = offset.get(i).copied() {
                             m.set_num("DEFAULT_PROBE_OFFSET_FU", Some(axis_static(axis)), v, defv(&d, "NOZZLE_TO_PROBE_OFFSET"));
                         }
@@ -2124,7 +2116,7 @@ mod marlin {
                 Some(Pull::None)
             }
         };
-        for (i, axis) in AXES.iter().enumerate() {
+        for (i, axis) in XYZ.iter().enumerate() {
             let a = axis.to_uppercase();
             let dir = d.num(&format!("{a}_HOME_DIR")).unwrap_or(-1.0);
             let to_max = dir > 0.0;
@@ -2184,7 +2176,7 @@ mod marlin {
         }
         // Homing speeds (mm/min)
         if let Some(rates) = d.array("HOMING_FEEDRATE_MM_M") {
-            for (i, axis) in AXES.iter().enumerate() {
+            for (i, axis) in XYZ.iter().enumerate() {
                 if let Some(Some(v)) = rates.get(i).copied() {
                     m.set_num("HOMING_FEED_RATE_PS", Some(axis_static(axis)), v / 60.0, defv(&d, "HOMING_FEEDRATE_MM_M"));
                 }
@@ -3108,11 +3100,7 @@ pub fn check_pins(catalog: &Catalog, resolved: &ResolvedSpec, machine: &Machine)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn real_catalog() -> Catalog {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog")
-    }
+    use crate::test_support::real_catalog;
 
     /// A Klipper configuration of a Two Trees Sapphire Pro on its MKS Robin Nano 1.2 (Core-XY,
     /// BLTouch on the Z end-stop, TMC2209 X Y E and a TMC2208 Z wired to free pins)

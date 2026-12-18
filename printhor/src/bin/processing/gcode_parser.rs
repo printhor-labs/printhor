@@ -6,6 +6,10 @@ use crate::processing::EFSXYZ;
 use crate::processing::EXYZ;
 #[allow(unused)]
 use crate::processing::FXYZ;
+#[cfg(feature = "with-motion")]
+use crate::processing::H;
+#[cfg(feature = "with-motion")]
+use crate::processing::OEXYZ;
 #[allow(unused)]
 use crate::processing::GCodeCmd;
 #[allow(unused)]
@@ -209,14 +213,14 @@ where
                                     } else {
                                         raw_gcode_spec.replace(RawGCodeSpec::from(ch, frx));
 
-                                        let has_text_argument = match (ch, frx) {
+                                        let has_text_argument = matches!(
+                                            (ch, frx),
                                             ('m', Some((23, 0)))
-                                            | ('m', Some((28, 0)))
-                                            | ('m', Some((33, 0)))
-                                            | ('m', Some((117, 0)))
-                                            | ('m', Some((118, 0))) => true,
-                                            _ => false,
-                                        };
+                                                | ('m', Some((28, 0)))
+                                                | ('m', Some((33, 0)))
+                                                | ('m', Some((117, 0)))
+                                                | ('m', Some((118, 0)))
+                                        );
                                         // We need to start building the current GCodeCmd that is being parsed
                                         match init_current(ch, frx) {
                                             None => {
@@ -439,7 +443,7 @@ fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
         #[cfg(feature = "with-motion")]
         ('g', Some((21, 0))) => Some(GCodeValue::G21),
         #[cfg(feature = "with-motion")]
-        ('g', Some((28, 0))) => Some(GCodeValue::G28(EXYZ::new())),
+        ('g', Some((28, 0))) => Some(GCodeValue::G28(OEXYZ::new())),
         #[cfg(feature = "with-motion")]
         ('g', Some((29, 0))) => Some(GCodeValue::G29),
         #[cfg(feature = "with-motion")]
@@ -522,7 +526,7 @@ fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
         ('m', Some((109, 0))) => Some(GCodeValue::M109(HotEndSR::new())),
         ('m', Some((110, 0))) => Some(GCodeValue::M110(N::new())),
         #[cfg(feature = "with-motion")]
-        ('m', Some((114, 0))) => Some(GCodeValue::M114),
+        ('m', Some((114, 0))) => Some(GCodeValue::M114(H::new())),
         ('m', Some((112, 0))) => Some(GCodeValue::M112),
         ('m', Some((115, 0))) => Some(GCodeValue::M115),
         ('m', Some((117, 0))) => Some(GCodeValue::M117(None)),
@@ -863,63 +867,67 @@ fn update_current(
                 p.u.replace(frx.map_or(hwa::math::ONE, helpers::to_fixed));
             }
         }
-        // The axes to home: their words are flags (`G28 X Y`), also with a value (ignored, as Marlin)
+        // The axes to home: their words are flags (`G28 X Y`), also with a value (ignored, as Marlin).
+        // `O`: only when the position is not known
         #[cfg(feature = "with-motion")]
         #[allow(unused_variables)] // No axes enabled: every word is ignored
-        GCodeValue::G28(coord) => match (ch, frx) {
+        GCodeValue::G28(words) => match (ch, frx) {
+            ('o', _) => {
+                words.o = true;
+            }
             #[cfg(feature = "with-e-axis")]
             ('e', val) => {
-                coord.e.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.e.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             //
             #[cfg(feature = "with-x-axis")]
             ('x', val) => {
-                coord.x.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.x.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-y-axis")]
             ('y', val) => {
-                coord.y.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.y.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-z-axis")]
             ('z', val) => {
-                coord.z.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.z.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             //
             #[cfg(feature = "with-a-axis")]
             ('a', val) => {
-                coord.a.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.a.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-b-axis")]
             ('b', val) => {
-                coord.b.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.b.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-c-axis")]
             ('c', val) => {
-                coord.c.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.c.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-i-axis")]
             ('i', val) => {
-                coord.i.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.i.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-j-axis")]
             ('j', val) => {
-                coord.j.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.j.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-k-axis")]
             ('k', val) => {
-                coord.k.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.k.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-u-axis")]
             ('u', val) => {
-                coord.u.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.u.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-v-axis")]
             ('v', val) => {
-                coord.v.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.v.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-w-axis")]
             ('w', val) => {
-                coord.w.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.w.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             _ => {}
         },
@@ -1013,11 +1021,8 @@ fn update_current(
                 file.replace(mstr);
             }
         }
-        GCodeValue::M37(coord) => match (ch, frx) {
-            ('s', Some(val)) => {
-                coord.s.replace(helpers::to_fixed(val));
-            }
-            _ => {}
+        GCodeValue::M37(coord) => if let ('s', Some(val)) = (ch, frx) {
+            coord.s.replace(helpers::to_fixed(val));
         },
         #[cfg(feature = "with-hot-end")]
         GCodeValue::M104(coord) => match (ch, frx) {
@@ -1048,17 +1053,11 @@ fn update_current(
             }
         }
         #[cfg(feature = "with-hot-bed")]
-        GCodeValue::M140(coord) => match (ch, frx) {
-            ('s', Some(val)) => {
-                coord.s.replace(helpers::to_fixed(val));
-            }
-            _ => {}
+        GCodeValue::M140(coord) => if let ('s', Some(val)) = (ch, frx) {
+            coord.s.replace(helpers::to_fixed(val));
         },
-        GCodeValue::M211(coord) => match (ch, frx) {
-            ('s', Some(val)) => {
-                coord.s.replace(helpers::to_fixed(val));
-            }
-            _ => {}
+        GCodeValue::M211(coord) => if let ('s', Some(val)) = (ch, frx) {
+            coord.s.replace(helpers::to_fixed(val));
         },
         GCodeValue::M220(args) => match (ch, frx) {
             ('s', Some(val)) => {
@@ -1082,17 +1081,18 @@ fn update_current(
             }
             _ => {}
         },
-        GCodeValue::M110(coord) => match (ch, frx) {
-            ('n', Some(val)) => {
-                coord.n.replace(helpers::to_fixed(val));
-            }
-            _ => {}
+        GCodeValue::M110(coord) => if let ('n', Some(val)) = (ch, frx) {
+            coord.n.replace(helpers::to_fixed(val));
         },
-        GCodeValue::M503(param) => match (ch, frx) {
-            ('s', Some(val)) => {
-                param.s.replace(helpers::to_fixed(val));
+        // `H` (printhor), a flag: then the axes homed. Marlin's words (`D`, `E`, `R`) are ignored
+        #[cfg(feature = "with-motion")]
+        GCodeValue::M114(words) => {
+            if ch == 'h' {
+                words.h = true;
             }
-            _ => {}
+        }
+        GCodeValue::M503(param) => if let ('s', Some(val)) = (ch, frx) {
+            param.s.replace(helpers::to_fixed(val));
         },
         #[cfg(feature = "with-motion")]
         GCodeValue::M800(param) => match (ch, frx) {
@@ -1603,10 +1603,7 @@ mod tests {
         type Item = Result<u8, async_gcode::Error>;
 
         async fn next(&mut self) -> Option<Self::Item> {
-            match self.buff.pop_front() {
-                None => None,
-                Some(_b) => Some(Ok(_b)),
-            }
+            self.buff.pop_front().map(Ok)
         }
 
         async fn recovery_check(&mut self) {}
@@ -2061,9 +2058,10 @@ mod tests {
             None,
             Some((0, 0)),
             Some((1, 0)),
-            Some((862_2, 1)),
-            Some((38_02, 2)),
-            Some((29_10, 2)),
+            // The code and its decimals: 862.2 as (8622, 1), 38.02 as (3802, 2)
+            Some((862 * 10 + 2, 1)),
+            Some((38 * 100 + 2, 2)),
+            Some((29 * 100 + 10, 2)),
             Some((-5, 0)),
             Some((-15, 1)),
             Some((i32::MAX, 0)),
@@ -2077,7 +2075,7 @@ mod tests {
                 assert_eq!(format!("{:?}", raw), expected);
             }
         }
-        assert_eq!(RawGCodeSpec::from('m', Some((862_2, 1))).name().as_str(), "M862.2");
+        assert_eq!(RawGCodeSpec::from('m', Some((862 * 10 + 2, 1))).name().as_str(), "M862.2");
         // The longest name fits (a [GCodeName] truncates)
         assert_eq!(
             RawGCodeSpec::from('g', Some((i32::MIN, 0))).name().as_str(),
@@ -2163,11 +2161,36 @@ mod tests {
         #[cfg(all(feature = "with-motion", feature = "with-x-axis", feature = "with-y-axis", feature = "with-z-axis"))]
         {
             match parse("G28 X Y\n").await {
-                GCodeValue::G28(axes) => assert!(axes.x == zero && axes.y == zero && axes.z.is_none()),
+                GCodeValue::G28(g) => assert!(!g.o && g.axes.x == zero && g.axes.y == zero && g.axes.z.is_none()),
                 other => panic!("{:?}", other),
             }
             match parse("G28 Z5\n").await {
-                GCodeValue::G28(axes) => assert!(axes.x.is_none() && axes.z.is_some()),
+                GCodeValue::G28(g) => assert!(g.axes.x.is_none() && g.axes.z.is_some()),
+                other => panic!("{:?}", other),
+            }
+            // `O` (Marlin's): only when the position is not known, alone or with axes
+            match parse("G28 O\n").await {
+                GCodeValue::G28(g) => assert!(g.o && g.axes.x.is_none() && g.axes.y.is_none() && g.axes.z.is_none()),
+                other => panic!("{:?}", other),
+            }
+            match parse("G28 O Z\n").await {
+                GCodeValue::G28(g) => assert!(g.o && g.axes.x.is_none() && g.axes.z == zero),
+                other => panic!("{:?}", other),
+            }
+        }
+        // M114: the position, as Marlin's; `H` (printhor) asks for the axes homed too
+        #[cfg(feature = "with-motion")]
+        {
+            match parse("M114\n").await {
+                GCodeValue::M114(m) => assert!(!m.h),
+                other => panic!("{:?}", other),
+            }
+            match parse("M114 H\n").await {
+                GCodeValue::M114(m) => assert!(m.h),
+                other => panic!("{:?}", other),
+            }
+            match parse("M114 D\n").await {
+                GCodeValue::M114(m) => assert!(!m.h),
                 other => panic!("{:?}", other),
             }
         }
@@ -2469,7 +2492,7 @@ mod tests {
             ('m', Some((109, 0))) => Some(GCodeValue::M109(S::new())),
             ('m', Some((110, 0))) => Some(GCodeValue::M110(N::new())),
             #[cfg(feature = "with-motion")]
-            ('m', Some((114, 0))) => Some(GCodeValue::M114),
+            ('m', Some((114, 0))) => Some(GCodeValue::M114(H::new())),
             ('m', Some((115, 0))) => Some(GCodeValue::M115),
             ('m', Some((117, 0))) => Some(GCodeValue::M117(None)),
             ('m', Some((118, 0))) => Some(GCodeValue::M118(None)),
@@ -2544,7 +2567,7 @@ mod tests {
         );
         assert_eq!(
             parser.next_gcode(CommChannel::Internal).await,
-            Ok(GCodeCmd::new(8, None, GCodeValue::G28(EXYZ::new())))
+            Ok(GCodeCmd::new(8, None, GCodeValue::G28(OEXYZ::new())))
         );
         assert_eq!(
             parser.next_gcode(CommChannel::Internal).await,
@@ -2733,7 +2756,8 @@ mod tests {
     async fn the_words_of_the_extra_axes() {
         let real = |v: f32| Some(hwa::math::Real::from_f32(v));
         match parse_one(b"G28 A B C I J K U V W\n").await {
-            Ok(GCodeValue::G28(c)) => {
+            Ok(GCodeValue::G28(g)) => {
+                let c = g.axes;
                 assert_eq!([c.a, c.b, c.c, c.i, c.j, c.k, c.u, c.v, c.w], [Some(hwa::math::ZERO); 9])
             }
             other => panic!("unexpected {:?}", other),

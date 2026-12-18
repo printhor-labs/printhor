@@ -66,7 +66,7 @@ impl Plant {
             model,
             block: model.ambient,
             sensor: model.ambient,
-            history: core::iter::repeat(0.0).take(delay).collect(),
+            history: std::iter::repeat_n(0.0, delay).collect(),
             seed: 0x1234_5678,
         }
     }

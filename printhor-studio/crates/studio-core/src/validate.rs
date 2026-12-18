@@ -733,8 +733,7 @@ mod tests {
     /// on the MKS Robin Nano V3.1
     #[test]
     fn extruders_of_the_board() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
+        let catalog = crate::test_support::real_catalog();
         let mut spec = BuildSpec::new("mks_robin_nano_v3_1", "mks_robin_nano_fdm");
         let errors = |spec: &BuildSpec| codes(&validate(&catalog, spec), Severity::Error);
         assert!(errors(&spec).is_empty(), "{:?}", errors(&spec));
@@ -752,8 +751,7 @@ mod tests {
     /// limits a fast extruder
     #[test]
     fn step_engine_clock_and_max_step_rate() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
+        let catalog = crate::test_support::real_catalog();
         let engine = catalog.board("skr_mini_e3_v3").and_then(|b| b.step_engine).expect("the step engine of the SKR");
         assert!(engine.takes(40_000) && engine.takes(50_000) && engine.takes(62_500) && engine.takes(100_000));
         assert!(!engine.takes(80_000) && !engine.takes(0));
@@ -801,8 +799,7 @@ mod tests {
     /// itself in `M801` (2026-12-14): 125 kHz, MAX_STEP_RATE 120000, no motion-in-ram
     #[test]
     fn the_limits_measured_on_the_board() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
+        let catalog = crate::test_support::real_catalog();
         let mut spec = BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
         spec.extra_features = ["with-motion", "with-motion-stepper", "with-x-axis", "with-y-axis", "with-z-axis", "with-e-axis", "with-trinamic"]
             .into_iter()

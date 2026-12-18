@@ -15,10 +15,10 @@ use studio_core::validate::{self, Severity};
 use studio_core::{BuildSpec, Catalog};
 
 use crate::pages::{
-    BoardPage, FeaturesPage, FlashPage, KinematicsPage, ParamsPage, PurposePage, ReviewPage, TestsPage, VerifyPage,
+    BoardPage, FeaturesPage, FlashPage, KinematicsPage, ParamsPage, PurposePage, ReviewPage, RouteLink, TestsPage, VerifyPage,
 };
 use crate::route::{Need, Route, Step};
-use crate::console::Console;
+use crate::console::{Console, ConsolePanel, ConsoleToggle};
 use crate::helper::{self, Helper};
 use crate::importer::ImportButton;
 use crate::prebuilt::{LoadedPrebuilt, PrebuiltButton};
@@ -86,6 +86,14 @@ pub struct Studio {
     /// The 3D schematic shows in the header (the button at the right of the preferences; shown by
     /// default, remembered)
     pub schematic_shown: RwSignal<bool>,
+    /// The board console shows in the sidebar at the right of the page (computers: its button in
+    /// the header; hidden by default, remembered)
+    pub console_shown: RwSignal<bool>,
+    /// A phone: the page, the 3D schematic and the console on tabs (known once, at start: a narrow
+    /// window of a computer keeps the layout of a computer)
+    pub phone: bool,
+    /// The tab shown on a phone
+    pub phone_tab: RwSignal<PhoneTab>,
     /// The prints of the calibration tests whose eye is pressed (beside their titles): drawn in the
     /// schematic while their page is open (by key: the test, and its single result or its row)
     pub shown_tests: RwSignal<std::collections::BTreeSet<String>>,
@@ -112,6 +120,14 @@ pub fn use_studio() -> Studio {
 }
 
 impl Studio {
+    /// Shows the board console: its sidebar on a computer, its tab on a phone
+    pub fn show_console(&self) {
+        match self.phone {
+            true => self.phone_tab.set(PhoneTab::Console),
+            false => self.console_shown.set(true),
+        }
+    }
+
     /// Runs `f` on the resolved configuration (tracks the catalog and the specification)
     pub fn with_resolved<R>(&self, f: impl FnOnce(&ResolvedSpec) -> R) -> Option<R> {
         let catalog = self.catalog.get()?;
@@ -127,6 +143,18 @@ impl Studio {
                 f(spec);
             }
         });
+    }
+
+    /// Changes the configuration with the catalog at hand: the values set against the defaults of
+    /// the build (`BuildSpec::set_value`)
+    pub fn update_spec_with_catalog(&self, f: impl FnOnce(&mut BuildSpec, &Catalog)) {
+        let Some(catalog) = self.catalog.get_untracked() else { return };
+        self.update_spec(|s| f(s, &catalog));
+    }
+
+    /// Whether the build has a feature (tracks the configuration)
+    pub fn has_feature(&self, feature: &str) -> bool {
+        self.with_resolved(|r| r.has_feature(feature)).unwrap_or(false)
     }
 
     /// The estimated flash/RAM of the configuration (tracks it), `None` without measurements
@@ -326,6 +354,17 @@ impl Studio {
         );
     }
 
+    /// Copies a text to the clipboard, and says how it went (a notice)
+    pub fn copy_and_notify(&self, text: String) {
+        let studio = *self;
+        spawn_local(async move {
+            match glue::copy(&text).await {
+                Ok(()) => studio.notify(t!("Copied to the clipboard")),
+                Err(error) => studio.notify(t!("Copy failed: {error}", error = error)),
+            }
+        });
+    }
+
     /// Adapts the configuration being edited to a catalog whose profiles changed (see
     /// `BuildSpec::adapt_to`), and says so
     pub fn adapt_spec(&self, catalog: &Catalog) {
@@ -360,7 +399,7 @@ impl Studio {
         self.prebuilt.set(None);
         self.built.set(None);
         self.helper.build.set(None);
-        self.helper.log.set(Vec::new());
+        self.helper.log.clear();
         self.helper.refusal.set(None);
         self.helper.picotool_run.set(None);
         self.helper.probe_run.set(None);
@@ -513,6 +552,9 @@ pub fn App() -> impl IntoView {
             Some(glue::local_number(&storage::key(SCHEMATIC_H_KEY))).filter(|h| h.is_finite() && *h > glue::root_px("--schematic-h")),
         ),
         schematic_shown: RwSignal::new(glue::local_flag(&storage::key(SCHEMATIC_SHOWN_KEY), true)),
+        console_shown: RwSignal::new(glue::local_flag(&storage::key(CONSOLE_SHOWN_KEY), false)),
+        phone: glue::is_phone(),
+        phone_tab: RwSignal::new(PhoneTab::Page),
         shown_tests: RwSignal::new(Default::default()),
         previews: RwSignal::new(Vec::new()),
         firmware: RwSignal::new(None),
@@ -607,6 +649,7 @@ pub fn App() -> impl IntoView {
     Effect::new(move |_| studio.synced.with(storage::store_synced));
     Effect::new(move |_| glue::set_local_number(&storage::key(SCHEMATIC_H_KEY), studio.schematic_h.get().unwrap_or(f64::NAN)));
     Effect::new(move |_| glue::set_local_flag(&storage::key(SCHEMATIC_SHOWN_KEY), studio.schematic_shown.get()));
+    Effect::new(move |_| glue::set_local_flag(&storage::key(CONSOLE_SHOWN_KEY), studio.console_shown.get()));
 
     // Toggling or editing something never moves it on screen (content added above it is compensated)
     glue::keep_interactions_in_place();
@@ -632,18 +675,16 @@ pub fn App() -> impl IntoView {
     // helper's catalog replaces the bundled one, since every page reads the catalog reactively
     let catalog_loaded = Memo::new(move |_| studio.catalog.with(|c| c.is_some()));
 
-    // Phones: the page and the 3D schematic on two tabs, swiped between (see `PhoneTabs`). Whether
-    // it is a phone is known once: a narrow window of a computer keeps the schematic in the header
-    let phone = glue::is_phone();
-    let show_3d = RwSignal::new(false);
-    if phone {
-        glue::on_swipe(move |direction| show_3d.set(direction > 0));
+    // Phones: the page, the 3D schematic and the console on tabs, swiped between (see `PhoneTabs`)
+    let phone_tab = studio.phone_tab;
+    if studio.phone {
+        glue::on_swipe(move |direction| phone_tab.update(|tab| *tab = tab.next(direction)));
         // A route (a part of the schematic, a link, the back button) shows the page it leads to
         Effect::new(move |seen: Option<()>| {
             studio.route.track();
             studio.scroll_seq.track();
             if seen.is_some() {
-                show_3d.set(false);
+                phone_tab.set(PhoneTab::Page);
             }
         });
     }
@@ -693,25 +734,36 @@ pub fn App() -> impl IntoView {
                 Step::Simulator => view! { <crate::sim::SimulatorPage /> }.into_any(),
             }
         };
-        if phone {
+        if studio.phone {
             // The tabs side by side, the one shown in the window: they slide (following the finger
-            // while swiped). The other one is inert (no focus, no screen reader)
+            // while swiped). The others are inert (no focus, no screen reader)
+            let pane = move |tab: PhoneTab, content: AnyView| {
+                view! {
+                    <div
+                        class=format!("pane pane-{}", tab.id())
+                        id=format!("pane-{}", tab.id())
+                        role="tabpanel"
+                        aria-labelledby=format!("tab-{}", tab.id())
+                        inert=move || phone_tab.get() != tab
+                    >
+                        {content}
+                    </div>
+                }
+            };
+            let page = view! {
+                <Header />
+                <main id="scroller">
+                    <div class="page">{page}</div>
+                </main>
+            };
             return view! {
-                <div class="app phone" data-tab=move || if show_3d.get() { "1" } else { "0" } data-tabs="2">
-                    <PhoneTabs show_3d=show_3d />
+                <div class="app phone" data-tab=move || phone_tab.get().index().to_string() data-tabs=PhoneTab::ALL.len().to_string()>
+                    <PhoneTabs />
                     <div class="pager">
                         <div class="pager-track">
-                            <div class="pane pane-config" id="pane-config" role="tabpanel" aria-labelledby="tab-config" inert=move || show_3d.get()>
-                                <Header schematic=false />
-                                <main id="scroller">
-                                    <div class="page">{page}</div>
-                                </main>
-                            </div>
-                            <div class="pane pane-3d" id="pane-3d" role="tabpanel" aria-labelledby="tab-3d" inert=move || !show_3d.get()>
-                                <div class="schematic-frame">
-                                    <Schematic />
-                                </div>
-                            </div>
+                            {pane(PhoneTab::Page, page.into_any())}
+                            {pane(PhoneTab::Schematic, view! { <div class="schematic-frame"><Schematic /></div> }.into_any())}
+                            {pane(PhoneTab::Console, view! { <ConsolePanel /> }.into_any())}
                         </div>
                     </div>
                     <AppFooter />
@@ -720,12 +772,22 @@ pub fn App() -> impl IntoView {
             }
             .into_any();
         }
+        // The console beside the page, in the row of the page (the header and the footer span both)
         view! {
-            <div class="app" style=move || studio.schematic_h.get().map(|h| format!("--schematic-h: {h:.0}px")).unwrap_or_default()>
+            <div
+                class="app"
+                class:console-open=move || studio.console_shown.get()
+                style=move || studio.schematic_h.get().map(|h| format!("--schematic-h: {h:.0}px")).unwrap_or_default()
+            >
                 <Header />
                 <main id="scroller">
                     <div class="page">{page}</div>
                 </main>
+                <Show when=move || studio.console_shown.get()>
+                    <aside class="console-sidebar" id="console-sidebar" aria-label=t!("Board console")>
+                        <ConsolePanel closable=true />
+                    </aside>
+                </Show>
                 <AppFooter />
                 <Notice />
             </div>
@@ -761,44 +823,82 @@ fn Notice() -> impl IntoView {
 /// Phones: the tabs of the page and of the 3D schematic, also swiped between anywhere on the screen
 /// (see `glue::on_swipe`). The bar under them follows the swipe
 #[component]
-fn PhoneTabs(show_3d: RwSignal<bool>) -> impl IntoView {
-    let tab = move |is_3d: bool, id: &'static str, panel: &'static str, label: String, icon: AnyView| {
+fn PhoneTabs() -> impl IntoView {
+    let studio = use_studio();
+    let tab = move |tab: PhoneTab| {
         view! {
             <button
                 type="button"
                 role="tab"
                 class="phone-tab"
-                id=id
-                aria-controls=panel
-                aria-selected=move || (show_3d.get() == is_3d).to_string()
-                on:click=move |_| show_3d.set(is_3d)
+                id=format!("tab-{}", tab.id())
+                aria-controls=format!("pane-{}", tab.id())
+                aria-selected=move || (studio.phone_tab.get() == tab).to_string()
+                on:click=move |_| studio.phone_tab.set(tab)
             >
-                {icon}
-                <span>{label}</span>
+                <svg class="phone-tab-icon" viewBox="0 0 24 24" aria-hidden="true" inner_html=tab.icon()></svg>
+                <span>{tab.label()}</span>
             </button>
         }
     };
-    let sliders = view! {
-        <svg class="phone-tab-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 7h16M4 12h16M4 17h16" />
-            <circle cx="9" cy="7" r="2.2" />
-            <circle cx="16" cy="12" r="2.2" />
-            <circle cx="7" cy="17" r="2.2" />
-        </svg>
-    }
-    .into_any();
-    let cube = view! {
-        <svg class="phone-tab-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7Z M3.5 7 12 11.5 20.5 7 M12 11.5v10" />
-        </svg>
-    }
-    .into_any();
     view! {
         <div class="phone-tabs" role="tablist" aria-label=t!("Views")>
-            {tab(false, "tab-config", "pane-config", t!("Configuration"), sliders)}
-            {tab(true, "tab-3d", "pane-3d", t!("3D view"), cube)}
+            {PhoneTab::ALL.map(tab).collect_view()}
             <span class="phone-tab-indicator" aria-hidden="true"></span>
         </div>
+    }
+}
+
+/// The tabs of a phone, in their order
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneTab {
+    /// The page of the route (the configuration, flashing, checks)
+    Page,
+    /// The 3D schematic (the header's on a computer)
+    Schematic,
+    /// The board console (the sidebar's on a computer)
+    Console,
+}
+
+impl PhoneTab {
+    pub const ALL: [PhoneTab; 3] = [PhoneTab::Page, PhoneTab::Schematic, PhoneTab::Console];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The suffix of its ids (`tab-<id>`, `pane-<id>`) and of the class of its pane
+    fn id(self) -> &'static str {
+        match self {
+            PhoneTab::Page => "config",
+            PhoneTab::Schematic => "3d",
+            PhoneTab::Console => "console",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            PhoneTab::Page => t!("Configuration"),
+            PhoneTab::Schematic => t!("3D view"),
+            PhoneTab::Console => t!("Console"),
+        }
+    }
+
+    /// Its icon (the inside of a 24×24 SVG): sliders, a cube, a terminal
+    fn icon(self) -> &'static str {
+        match self {
+            PhoneTab::Page => {
+                r#"<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2.2"/><circle cx="16" cy="12" r="2.2"/><circle cx="7" cy="17" r="2.2"/>"#
+            }
+            PhoneTab::Schematic => r#"<path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7Z M3.5 7 12 11.5 20.5 7 M12 11.5v10"/>"#,
+            PhoneTab::Console => r#"<path d="M3.5 5h17v14h-17Z M7 9.5l3 2.5-3 2.5 M12.5 15h4.5"/>"#,
+        }
+    }
+
+    /// The tab a swipe leads to (`direction`: 1 the next, -1 the previous), this one past the ends
+    fn next(self, direction: i32) -> PhoneTab {
+        let at = (self.index() as i32 + direction.signum()).clamp(0, Self::ALL.len() as i32 - 1);
+        Self::ALL[at as usize]
     }
 }
 
@@ -818,16 +918,7 @@ fn Blocked(step: Step) -> impl IntoView {
         <div class="panel blocked">
             <div class="panel-body">
                 <p>{t!("{step} comes after choosing {missing}.", step = step.label(), missing = missing)}</p>
-                <a
-                    class="btn btn-primary"
-                    href=Route::step(target).href()
-                    on:click=move |ev| {
-                        ev.prevent_default();
-                        studio.navigate(Route::step(target));
-                    }
-                >
-                    {t!("Go to {step}", step = target.label())}
-                </a>
+                <RouteLink route=Route::step(target) class="btn btn-primary">{t!("Go to {step}", step = target.label())}</RouteLink>
             </div>
         </div>
     }
@@ -837,15 +928,18 @@ fn Blocked(step: Step) -> impl IntoView {
 const SCHEMATIC_H_KEY: &str = "printhor-studio.schematic-h";
 /// Where whether the schematic shows in the header is kept
 const SCHEMATIC_SHOWN_KEY: &str = "printhor-studio.schematic-shown";
+const CONSOLE_SHOWN_KEY: &str = "printhor-studio.console-shown";
 
 /// The header: never scrolls away. `schematic`: with the 3D schematic (on phones it has a tab)
 #[component]
-fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
+fn Header() -> impl IntoView {
     let studio = use_studio();
     let (update_ready, can_install, online) = (studio.update_ready, studio.can_install, studio.online);
     let current = Memo::new(move |_| studio.route.with(|r| r.step));
-    // The schematic of the header: on computers (phones have a tab), unless it was hidden
-    let shown = move || schematic && studio.schematic_shown.get();
+    // The schematic and the console are beside the page on a computer (a phone has tabs for them)
+    let computer = !studio.phone;
+    // The schematic of the header, unless it was hidden
+    let shown = move || computer && studio.schematic_shown.get();
 
     let step_link = move |step: Step| {
             let enabled = move || studio.step_enabled(step);
@@ -903,14 +997,7 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
             <div class="topbar-main">
                 // The brand, then the preferences (language, advanced view, install) at its right
                 <div class="brand-row">
-                    <a
-                        class="brand"
-                        href="#/board"
-                        on:click=move |ev| {
-                            ev.prevent_default();
-                            studio.navigate(Route::step(Step::Board));
-                        }
-                    >
+                    <RouteLink route=Route::step(Step::Board) class="brand">
                         <img src="icons/printhor-icon.svg" alt="" width="44" height="44" />
                         <span>
                             <span class="brand-name">
@@ -919,7 +1006,7 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                             </span>
                             <span class="brand-source">{move || source_line(studio)}</span>
                         </span>
-                    </a>
+                    </RouteLink>
                     <div class="topbar-actions">
                         <LangPicker />
                         <AdvancedToggle />
@@ -937,7 +1024,7 @@ fn Header(#[prop(default = true)] schematic: bool) -> impl IntoView {
                                 {t!("Install app")}
                             </button>
                         </Show>
-                        {schematic.then(|| view! { <SchematicToggle /> })}
+                        {computer.then(|| view! { <SchematicToggle /> <ConsoleToggle /> })}
                         <Show when=move || !online.get()>
                             <span class="badge badge-warn" title=t!("Configuring and flashing still work offline")>
                                 {t!("Offline")}
@@ -1088,13 +1175,13 @@ fn SchematicToggle() -> impl IntoView {
     view! {
         <button
             type="button"
-            class="btn btn-small schematic-toggle"
+            class="btn btn-small header-toggle schematic-toggle"
             class:active=move || shown.get()
             aria-pressed=move || shown.get().to_string()
             title=move || if shown.get() { t!("Hide the 3D schematic") } else { t!("Show the 3D schematic") }
             on:click=move |_| shown.update(|s| *s = !*s)
         >
-            <svg class="schematic-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <svg class="header-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7Z M3.5 7 12 11.5 20.5 7 M12 11.5v10" />
             </svg>
             "3D"
@@ -1107,31 +1194,22 @@ fn SchematicToggle() -> impl IntoView {
 fn Summary() -> impl IntoView {
     let studio = use_studio();
     let chip = move |text: String, route: Route, class: &'static str| {
-        let target = route.clone();
         let title = text.clone();
-        view! {
-            <a
-                class=format!("chip {class}")
-                title=title
-                href=route.href()
-                on:click=move |ev| {
-                    ev.prevent_default();
-                    studio.navigate(target.clone());
-                }
-            >
-                {text}
-            </a>
-        }
-        .into_any()
+        view! { <RouteLink route=route class=format!("chip {class}") title=title>{text}</RouteLink> }.into_any()
     };
     // `Flash 58 % · RAM 42 %` (the sizes in its tooltip), a warning color when it is tight
     let size_chip = move |e: &Estimate| {
         let warn = !footprint::issues(e).iter().all(|i| i.severity == Severity::Info);
         let about = if e.exact { "" } else { "\u{2248} " };
-        let route = Route::section(Step::Review, "footprint");
-        let target = route.clone();
+        let text = t!(
+            "{about}Flash {flash} % \u{b7} RAM {ram} %",
+            about = about,
+            flash = format!("{:.0}", e.flash_ratio() * 100.0),
+            ram = format!("{:.0}", e.ram_ratio() * 100.0)
+        );
         view! {
-            <a
+            <RouteLink
+                route=Route::section(Step::Review, "footprint")
                 class=if warn { "chip chip-footprint chip-warn" } else { "chip chip-footprint" }
                 title=t!(
                     "{about}{flash} of flash, {ram} of static RAM",
@@ -1139,19 +1217,9 @@ fn Summary() -> impl IntoView {
                     flash = footprint::kb(e.flash as i64),
                     ram = footprint::kb(e.ram as i64)
                 )
-                href=route.href()
-                on:click=move |ev| {
-                    ev.prevent_default();
-                    studio.navigate(target.clone());
-                }
             >
-                {t!(
-                    "{about}Flash {flash} % \u{b7} RAM {ram} %",
-                    about = about,
-                    flash = format!("{:.0}", e.flash_ratio() * 100.0),
-                    ram = format!("{:.0}", e.ram_ratio() * 100.0)
-                )}
-            </a>
+                {text}
+            </RouteLink>
         }
         .into_any()
     };
@@ -1233,15 +1301,7 @@ pub fn CodeBlock(
     #[prop(optional, into)] file_name: Option<String>,
 ) -> impl IntoView {
     let studio = use_studio();
-    let copy = move |_| {
-        let content = text.get_untracked();
-        spawn_local(async move {
-            match glue::copy(&content).await {
-                Ok(()) => studio.notify(t!("Copied to the clipboard")),
-                Err(error) => studio.notify(t!("Copy failed: {error}", error = error)),
-            }
-        });
-    };
+    let copy = move |_| studio.copy_and_notify(text.get_untracked());
     let download = file_name.clone().map(|name| {
         view! {
             <button class="btn btn-small" on:click=move |_| glue::download_text(&name, &text.get_untracked())>

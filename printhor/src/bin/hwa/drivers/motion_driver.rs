@@ -305,6 +305,29 @@ impl MotionDriver {
         #[allow(unused_mut)]
         let mut target = target;
 
+        // 0. The probe out of the way before any move: its alarm released, then stowed (see
+        // `ProbeTrait::probe_pin_up`: a BLTouch ignores the stow while in alarm). Left deployed or
+        // in alarm (a supply switched on after the stow of the boot, a failed probing), the moves
+        // of the homing would drag it over the bed or push it into it. From rest: the moves planned
+        // before the homing end first. A stop meanwhile (M410, M112) ends the homing there
+        #[cfg(feature = "with-probe")]
+        {
+            use crate::tasks::task_stepper::{aborted_since, aborts};
+            let aborts = aborts();
+            hwa::controllers::motion_control::STEP_DRIVER.flush().await;
+            #[cfg(feature = "trace-commands")]
+            hwa::info!("[trace-commands] [Homing] Probe alarm released and stowed");
+            self.probe_controller
+                .lock()
+                .await
+                .probe_pin_up(PROBE_SETTLE_US)
+                .await;
+            if aborted_since(aborts) {
+                hwa::error!("[Homing] Stopped before it moved");
+                return Err(displacement);
+            }
+        }
+
         // 1. Raise Z before homing X and Y: relative when its position is unknown, otherwise up
         // to the clearance (never lower)
         #[cfg(feature = "with-z-axis")]
@@ -504,14 +527,12 @@ impl MotionDriver {
                 return false;
             }
             #[cfg(any(feature = "with-x-axis", feature = "with-y-axis"))]
-            if back_off {
-                if let TouchTarget::Axis { coord, .. } = target {
-                    if self.step_actuator().end_stop_triggered(coord) {
+            if back_off
+                && let TouchTarget::Axis { coord, .. } = target
+                    && self.step_actuator().end_stop_triggered(coord) {
                         hwa::error!("[Homing] {:?} end-stop still pressed after the back-off", coord);
                         return false;
                     }
-                }
-            }
         }
         true
     }
@@ -841,7 +862,7 @@ impl MotionDriver {
         let steps_to_advance: TVector<u32> = (vdir * module * steps_per_mm)
             .abs()
             .round()
-            .map_values(|_, v| v.to_i32().and_then(|vi| Some(vi as u32)));
+            .map_values(|_, v| v.to_i32().map(|vi| vi as u32));
         // Multi-axis moves (e.g. X and Y together) step every axis proportionally: the axis with
         // the most steps sets the pace, so all of them start and end together (straight line)
         let mut n_major: u32 = 0;
@@ -922,15 +943,12 @@ impl MotionDriver {
             hwa::warn!("[motion_driver] Move interrupted (motion aborted)");
         }
 
-        match position {
-            Some(mut _p) => {
-                // Steps advanced per motor, in the direction of each motor, as world units of belt
-                let motors = vdir.sign()
-                    * steps_advanced.map_values(|_, c| Some(Real::from_lit(c.into(), 0)))
-                    / steps_per_mm;
-                *_p += Self::motor_to_world_displacement(&motors);
-            }
-            None => {}
+        if let Some(mut _p) = position {
+            // Steps advanced per motor, in the direction of each motor, as world units of belt
+            let motors = vdir.sign()
+                * steps_advanced.map_values(|_, c| Some(Real::from_lit(c.into(), 0)))
+                / steps_per_mm;
+            *_p += Self::motor_to_world_displacement(&motors);
         }
 
         // When checking end-stops, reaching the full travel means the end-stop was not found

@@ -15,18 +15,21 @@
 //!   of the board contract): its pin is active there and beyond. X and Y have a second switch on
 //!   the same pin (as GRBL wires them) at the other end, pressed only beyond it: a move to that
 //!   bound (within the soft end-stops) leaves it free, so that a homing from there still finds its
-//!   own end-stop. Z has none at the top: its end-stop is the bed under the probe. The end-stops
-//!   are head axes, also on Core-XY.
+//!   own end-stop. Z has none at the top: its end-stop is the bed under the probe. With a probe
+//!   that triggers below the nozzle tip (a negative Z probe offset), Z step 0 is where the probe
+//!   triggers on the bed and the travel of Z goes on down to the bed ([configure_probe_below]):
+//!   the probe stops nothing. The end-stops are head axes, also on Core-XY.
 //! - **Motors**: the steps of the motors pulsed at the same time (the same tick of the step
 //!   executor) are applied together ([step_motors]): on Core-XY a move of the head along X or Y
 //!   pulses both motors, and stepping them one after the other would pass through a diagonal
 //!   half-step position (e.g. beyond the end-stop of the other axis, where it is) that the head
 //!   never takes.
 //! - **Hard limits**: a step that would take the head more than one step beyond its travel (the
-//!   world bounds) is lost, and reported ([hard_limit]): the firmware of the browser simulator
-//!   raises an alarm for it, as GRBL does with its hard limits. The step beyond the bound only
-//!   presses the end-stop. The homing and the probing never lose one: they stop at the end-stop,
-//!   which is at a bound.
+//!   world bounds) is lost, counted ([take_lost_steps]) and reported ([hard_limit]): the firmware
+//!   of the browser simulator raises an alarm for it, as GRBL does with its hard limits, and keeps
+//!   its position less the steps lost (exact: the head did not slip). The step beyond the bound
+//!   only presses the end-stop. The homing and the probing never lose one: they stop at the
+//!   end-stop, which is at a bound.
 //! - **Heaters**: a first order thermal model per heater, driven by the PWM duty the firmware
 //!   applies, and read through the thermistor (β equation) as an ADC sample.
 //! - **Probe**: a BLTouch, driven by the servo pulses of its PWM channel ([PROBE_PWM_CHANNEL]):
@@ -275,6 +278,11 @@ struct Machine {
     probe: ProbeState,
     /// The width of the last servo pulse of the probe (µs, 0: no signal)
     probe_pulse_us: u32,
+    /// The steps lost against the frame by each motor, signed, since the last [take_lost_steps]
+    lost: [i64; NUM_AXES],
+    /// How far below the trigger of the probe the bed is (Z steps, see [configure_probe_below]).
+    /// `None`: the probe offset of the board contract
+    probe_below: Option<i64>,
 }
 
 /// The height of the bed (Z steps) under the head at X, Y (steps from the end-stops)
@@ -307,6 +315,8 @@ impl Machine {
             bed: None,
             probe: ProbeState::Stowed,
             probe_pulse_us: 0,
+            lost: [0; NUM_AXES],
+            probe_below: None,
         }
     }
 
@@ -316,6 +326,7 @@ impl Machine {
         self.extruders = [0; MAX_EXTRUDERS];
         self.probe = ProbeState::Stowed;
         self.probe_pulse_us = 0;
+        self.lost = [0; NUM_AXES];
         for (h, profile) in self.heaters.iter_mut().zip(self.profiles.iter()) {
             *h = HeaterState::new(*profile);
         }
@@ -408,9 +419,46 @@ pub const OVER_TRAVEL: [i64; NUM_AXES] = [1, 1, 1];
 pub const OVER_TRAVEL: [i64; NUM_AXES] = [2, 2, 1];
 
 /// Whether the head position `head` (in the units of [motors_to_head]) is within the reach of the
-/// head: its travel and the over-travel beyond each bound ([OVER_TRAVEL])
-fn within_reach(head: &[i64; NUM_AXES], limits: &[i64; NUM_AXES]) -> bool {
-    (0..NUM_AXES).all(|i| head[i] >= -OVER_TRAVEL[i] && head[i] <= limits[i].saturating_add(OVER_TRAVEL[i]))
+/// head: its travel (from `minimums` to `limits`) and the over-travel beyond each bound
+/// ([OVER_TRAVEL])
+fn within_reach(head: &[i64; NUM_AXES], limits: &[i64; NUM_AXES], minimums: &[i64; NUM_AXES]) -> bool {
+    (0..NUM_AXES).all(|i| head[i] >= minimums[i] - OVER_TRAVEL[i] && head[i] <= limits[i].saturating_add(OVER_TRAVEL[i]))
+}
+
+/// How far below the trigger of the probe the bed is (Z steps): the probe of the board triggers
+/// that far below the nozzle tip (`-DEFAULT_PROBE_OFFSET_FU` Z). 0 without a probe, or with one
+/// that triggers at the nozzle tip or above it (the bed is where it triggers)
+fn default_probe_below() -> i64 {
+    cfg_if::cfg_if! {
+        if #[cfg(all(feature = "with-probe", feature = "with-motion", feature = "with-z-axis", not(any(
+            feature = "with-motion-delta-kinematics",
+            feature = "with-motion-anthropomorphic-kinematics"))))] {
+            use printhor_hwa_common::HwiContract;
+            use printhor_hwa_common::math::CoordSel;
+            type C = crate::board::Contract;
+            let below = C::DEFAULT_PROBE_OFFSET_FU.get_coord(CoordSel::Z).map_or(0.0, |z| -z.to_f64());
+            let units = C::DEFAULT_UNITS_PER_WU.get_coord(CoordSel::Z).map_or(0.0, |v| v.to_f64());
+            let micro_steps = C::DEFAULT_MICRO_STEPS_PER_AXIS.get_coord(CoordSel::Z).map_or(0.0, f64::from);
+            (below.max(0.0) * units * micro_steps).round() as i64
+        }
+        else {
+            0
+        }
+    }
+}
+
+/// The lowest position of each axis of the head, in the units of [motors_to_head]: step 0 (the
+/// end-stop), but Z with a probe that triggers below the nozzle tip: the bed, that far below
+/// where the probe triggers
+fn head_minimums(m: &Machine) -> [i64; NUM_AXES] {
+    [0, 0, -m.probe_below.unwrap_or_else(default_probe_below)]
+}
+
+/// Sets how far below the trigger of the probe the bed is (Z steps): the nozzle goes down to it,
+/// the probe (stowed, or pushed up) stops nothing. Its end-stop stays at Z step 0, where the probe
+/// triggers on the bed. `None` restores the probe offset of the board contract
+pub fn configure_probe_below(steps: Option<i64>) {
+    machine().probe_below = steps;
 }
 
 /// The limits of the head, in the units of [motors_to_head]
@@ -530,7 +578,8 @@ pub fn at_limits() -> [[bool; 2]; NUM_AXES] {
     let m = machine();
     let head = motors_to_head(m.motors);
     let limits = head_limits(&m);
-    core::array::from_fn(|i| [head[i] <= 0, limits[i] != i64::MAX && head[i] >= limits[i]])
+    let minimums = head_minimums(&m);
+    core::array::from_fn(|i| [head[i] <= minimums[i], limits[i] != i64::MAX && head[i] >= limits[i]])
 }
 
 //#region Hard limits
@@ -553,12 +602,19 @@ pub async fn hard_limit() -> HardLimit {
     HARD_LIMIT.wait().await
 }
 
+/// The steps lost against the frame by each motor (signed: towards positive when forward) since
+/// the last call, which clears them: what the firmware believes it stepped and the head did not
+/// take ([hard_limit] reports each one)
+pub fn take_lost_steps() -> [i64; NUM_AXES] {
+    core::mem::take(&mut machine().lost)
+}
+
 /// Reports a step lost: the bound that the head position `motors` (beyond its travel) exceeds
-fn lose_step(motors: &[i64; NUM_AXES], limits: &[i64; NUM_AXES]) {
+fn lose_step(motors: &[i64; NUM_AXES], limits: &[i64; NUM_AXES], minimums: &[i64; NUM_AXES]) {
     let head = motors_to_head(*motors);
     let axes = [Axis::X, Axis::Y, Axis::Z];
-    if let Some(i) =
-        (0..NUM_AXES).find(|i| head[*i] < -OVER_TRAVEL[*i] || head[*i] > limits[*i].saturating_add(OVER_TRAVEL[*i]))
+    if let Some(i) = (0..NUM_AXES)
+        .find(|i| head[*i] < minimums[*i] - OVER_TRAVEL[*i] || head[*i] > limits[*i].saturating_add(OVER_TRAVEL[*i]))
     {
         HARD_LIMIT.signal(HardLimit { axis: axes[i], at_max: head[i] > limits[i] });
     }
@@ -584,7 +640,8 @@ pub(crate) fn step(motor: Axis) {
 pub(crate) fn step_motors(motors: &[Axis]) {
     let mut m = machine();
     let limits = head_limits(&m);
-    let within = |motors: &[i64; NUM_AXES]| within_reach(&motors_to_head(*motors), &limits);
+    let minimums = head_minimums(&m);
+    let within = |motors: &[i64; NUM_AXES]| within_reach(&motors_to_head(*motors), &limits, &minimums);
     let delta = |m: &Machine, motor: Axis| if m.forward[motor as usize] { 1 } else { -1 };
     let mut next = m.motors;
     for motor in motors {
@@ -596,11 +653,13 @@ pub(crate) fn step_motors(motors: &[Axis]) {
     }
     for motor in motors {
         let mut next = m.motors;
-        next[*motor as usize] += delta(&m, *motor);
+        let step = delta(&m, *motor);
+        next[*motor as usize] += step;
         if within(&next) {
             m.motors = next;
         } else {
-            lose_step(&next, &limits);
+            m.lost[*motor as usize] += step;
+            lose_step(&next, &limits, &minimums);
         }
     }
 }
@@ -800,9 +859,16 @@ mod tests {
         assert_eq!(head_position(), [0, -1, 10]);
         assert!(end_stop_active(Axis::Y));
         assert_eq!(HARD_LIMIT.try_take(), None);
+        assert_eq!(take_lost_steps(), [0, 0, 0]);
         step_motors(pulses);
         assert_eq!(head_position(), [0, -1, 10]);
         assert_eq!(HARD_LIMIT.try_take(), Some(HardLimit { axis: Axis::Y, at_max: false }));
+        // Counted per motor: on Core-XY both, each beyond the reach on its own
+        #[cfg(feature = "with-motion-core-xy-kinematics")]
+        assert_eq!(take_lost_steps(), [-1, 1, 0]);
+        #[cfg(not(feature = "with-motion-core-xy-kinematics"))]
+        assert_eq!(take_lost_steps(), [0, -1, 0]);
+        assert_eq!(take_lost_steps(), [0, 0, 0]);
         reset_to_defaults();
     }
 
@@ -828,10 +894,12 @@ mod tests {
         assert!(end_stop_active(Axis::X));
         assert_eq!(at_limits()[0], [false, true]);
         assert_eq!(HARD_LIMIT.try_take(), None);
-        // Two: lost
+        // Two: lost (and counted)
+        step(Axis::X);
         step(Axis::X);
         assert_eq!(head_position()[0], 4);
         assert_eq!(HARD_LIMIT.try_take(), Some(HardLimit { axis: Axis::X, at_max: true }));
+        assert_eq!(take_lost_steps(), [2, 0, 0]);
         // Back within the travel: free again
         set_direction(Axis::X, false);
         step(Axis::X);
@@ -847,6 +915,35 @@ mod tests {
         step(Axis::Y);
         assert_eq!(head_position()[1], -1);
         assert_eq!(HARD_LIMIT.try_take(), Some(HardLimit { axis: Axis::Y, at_max: false }));
+        assert_eq!(take_lost_steps(), [0, -1, 0]);
+        reset_to_defaults();
+    }
+
+    /// A probe that triggers below the nozzle tip: the nozzle goes on down to the bed, below where
+    /// the probe triggers (its end-stop, at step 0, active there): no step lost, no hard limit. The
+    /// bed is the bound: one step into it is the over-travel, two are a hard limit
+    #[test]
+    fn the_nozzle_goes_below_the_trigger_of_the_probe_down_to_the_bed() {
+        let _guard = SIM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        configure_travel(Some([10, 10, 10]));
+        configure_head([5, 5, 1]);
+        configure_probe_below(Some(3));
+        HARD_LIMIT.reset();
+        set_direction(Axis::Z, false);
+        for _ in 0..4 {
+            step(Axis::Z);
+        }
+        assert_eq!(head_position()[2], -3, "at the bed, 3 steps below the trigger of the probe");
+        assert!(end_stop_active(Axis::Z));
+        assert_eq!(at_limits()[2], [true, false]);
+        assert_eq!(HARD_LIMIT.try_take(), None);
+        assert_eq!(take_lost_steps(), [0; NUM_AXES]);
+        step(Axis::Z);
+        assert_eq!(head_position()[2], -4);
+        assert_eq!(HARD_LIMIT.try_take(), None);
+        step(Axis::Z);
+        assert_eq!(head_position()[2], -4);
+        assert_eq!(HARD_LIMIT.try_take(), Some(HardLimit { axis: Axis::Z, at_max: false }));
         reset_to_defaults();
     }
 

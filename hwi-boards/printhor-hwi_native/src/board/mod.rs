@@ -1,7 +1,6 @@
 ///  Native board implementation. For debugging/simulation purposes
 use printhor_hwa_common as hwa;
 use hwa::HwiContext;
-use sysinfo;
 
 pub mod device;
 
@@ -119,20 +118,18 @@ impl hwa::HwiContract for Contract {
 
                     fn project_to_space(&self, world_pos: &hwa::math::TVector<hwa::math::Real>) -> Result<hwa::math::TVector<hwa::math::Real>, ()> {
                         use hwa::kinematics::WorldToSpaceTransformer;
-                        let traslated_world_pos = world_pos.clone() + ANTHROPOMORFIC_WORLD_CENTER_FU;
+                        let traslated_world_pos = *world_pos + ANTHROPOMORFIC_WORLD_CENTER_FU;
                         ANTHROPOMORFIC_TRANSFORMER.project_to_space(&traslated_world_pos)
                     }
 
                     fn project_to_world(&self, space_pos: &hwa::math::TVector<hwa::math::Real>) -> Result<hwa::math::TVector<hwa::math::Real>, ()> {
                         use hwa::kinematics::WorldToSpaceTransformer;
-                        ANTHROPOMORFIC_TRANSFORMER.project_to_world(space_pos).and_then(|pos|
-                            Ok(pos - ANTHROPOMORFIC_WORLD_CENTER_FU)
-                        )
+                        ANTHROPOMORFIC_TRANSFORMER.project_to_world(space_pos).map(|pos| pos - ANTHROPOMORFIC_WORLD_CENTER_FU)
                     }
 
                     fn clamp_to_workspace(&self, world_pos: &hwa::math::TVector<hwa::math::Real>) -> hwa::math::TVector<hwa::math::Real> {
                         use hwa::kinematics::WorldToSpaceTransformer;
-                        let traslated_world_pos = world_pos.clone() + ANTHROPOMORFIC_WORLD_CENTER_FU;
+                        let traslated_world_pos = *world_pos + ANTHROPOMORFIC_WORLD_CENTER_FU;
                         let clamped = ANTHROPOMORFIC_TRANSFORMER.clamp_to_workspace(&traslated_world_pos);
                         if clamped == traslated_world_pos {
                             // Reachable: return the input untouched ((x + c) − c ≠ x in floating point)
@@ -910,7 +907,7 @@ impl hwa::HwiContract for Contract {
             #[cfg(feature = "with-motion-broadcast")]
             high_priority_core: hwa::NoDevice,
             #[cfg(feature = "with-motion-core")]
-            motion_core: (),
+            motion_core: hwa::NoDevice,
         }
     }
 
@@ -993,7 +990,7 @@ impl hwa::HwiContract for Contract {
 
     /// No core to hand over: a thread plays it
     #[cfg(feature = "with-motion-core")]
-    type MotionCore = ();
+    type MotionCore = hwa::NoDevice;
 
     /// The motion core of the dual core boards (RP2040's core 1): a thread with its own executor,
     /// so that the motion tasks run concurrently with the rest, as on the board. The step ticker

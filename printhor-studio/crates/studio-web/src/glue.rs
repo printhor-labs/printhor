@@ -11,7 +11,6 @@ extern "C" {
     fn sim_start_js(bytes: &[u8], eeprom_key: &str, log_level: u32);
     pub fn sim_stop();
     pub fn sim_restart();
-    pub fn sim_running() -> bool;
     pub fn sim_send_text(port: u32, text: &str);
     pub fn sim_set_log_level(level: u32);
     pub fn sim_forget_eeprom(eeprom_key: &str);
@@ -40,7 +39,6 @@ extern "C" {
     fn watch_install(on_available: &Closure<dyn Fn(bool)>);
     #[wasm_bindgen(catch)]
     async fn prompt_install() -> Result<JsValue, JsValue>;
-    pub fn is_standalone() -> bool;
     #[wasm_bindgen(catch)]
     async fn persist_storage() -> Result<JsValue, JsValue>;
     fn watch_online(on_change: &Closure<dyn Fn(bool)>) -> bool;
@@ -55,7 +53,6 @@ extern "C" {
     pub fn capture_pointer(element: &web_sys::Element, pointer_id: i32);
     pub fn local_flag(key: &str, fallback: bool) -> bool;
     pub fn set_local_flag(key: &str, value: bool);
-    pub fn is_narrow() -> bool;
     /// The page runs on a phone (see `glue.js`): the phone layout
     pub fn is_phone() -> bool;
     fn watch_swipe(on_swipe: &Closure<dyn Fn(i32)>);

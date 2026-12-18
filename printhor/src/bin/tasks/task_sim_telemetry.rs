@@ -14,7 +14,7 @@
 //!
 //! It also raises the hard limits of the simulated machine: a step lost against its frame (the head
 //! beyond the world bounds, see `printhor_hwi_wasm::simulation::hard_limit`) halts the firmware
-//! (an alarm, as GRBL's hard limits): never on a real board
+//! (an alarm, as GRBL's hard limits), keeping the position: never on a real board
 use crate::hwa;
 use crate::processing::GCodeProcessor;
 #[allow(unused)]
@@ -47,15 +47,24 @@ pub async fn task_sim_telemetry(processor: GCodeProcessor) {
 
 /// A step lost against the frame of the simulated machine: the firmware halts (the alarm of the
 /// GRBL hard limits: `ALARM:1` with the GRBL replies, the emergency stop of Marlin otherwise),
-/// unless it is homing (whose touches stop at the end-stops: never one) or halted already. The
-/// position is lost: homed again after `M999` (`$X`)
+/// unless it is homing (whose touches stop at the end-stops: never one) or halted already.
+///
+/// The halt marks the position unknown (a real machine may slip when it stops at once), but the
+/// simulator knows where its head is: the position is kept, less the steps lost (see
+/// [keep_position]). `M999` (`$X`) then unlocks a machine that can move off the limit, as GRBL does
 #[cfg(feature = "with-motion")]
 async fn hard_limit(processor: &GCodeProcessor, limit: printhor_hwi_wasm::simulation::HardLimit) {
     use printhor_hwi_wasm::simulation::Axis;
     let flags = processor.event_bus.get_status().await;
     if flags.intersects(hwa::EventFlags::SYS_ALARM | hwa::EventFlags::HOMING) {
+        // Halted already, with the position settled, or homing, which sets it again: the steps lost
+        // are not those of a position to keep
+        let _ = printhor_hwi_wasm::simulation::take_lost_steps();
         return;
     }
+    let status = processor.motion_planner.motion_status();
+    let known = status.get_current_position().is_set;
+    let homed = status.homed_axes();
     let axis = match limit.axis {
         Axis::X => "X",
         Axis::Y => "Y",
@@ -63,14 +72,50 @@ async fn hard_limit(processor: &GCodeProcessor, limit: printhor_hwi_wasm::simula
     };
     let bound = if limit.at_max { "maximum" } else { "minimum" };
     let reason = format!("Hard limit: {} beyond its {} (simulator)", axis, bound);
+    processor.halt(&reason).await;
+    if known {
+        keep_position(processor, homed);
+    }
     #[cfg(not(grbl_replies))]
-    processor.emergency_stop(&reason).await;
+    {
+        // The messages of `GCodeProcessor::emergency_stop`
+        processor.write_all("Error:").await;
+        processor.write_all(&reason).await;
+        processor.write_all("\nError:Printer halted. kill() called!\n").await;
+    }
     #[cfg(grbl_replies)]
     {
-        processor.halt(&reason).await;
         processor.write_all("ALARM:1\n[MSG:").await;
         processor.write_all(&reason).await;
         processor.write_all(". '$X' to unlock]\n").await;
+    }
+}
+
+/// The position where the motion stopped (the halt marked it unknown), kept with the axes homed
+/// before (`homed`): where the firmware believes the motors are, less the steps the simulator lost
+/// against the frame (whole steps: the position stays exact). The halt waited for the motion to
+/// stop, so no step is lost after it
+#[cfg(feature = "with-motion")]
+fn keep_position(processor: &GCodeProcessor, homed: hwa::math::CoordSel) {
+    use hwa::math::{CoordSel, Real};
+    let lost = printhor_hwi_wasm::simulation::take_lost_steps();
+    let status = processor.motion_planner.motion_status();
+    let steps_per_su = processor.motion_planner.motion_config().get_steps_per_space_unit_as_vector();
+    let mut position = status.get_current_position();
+    let mut space = position.space_pos;
+    // The motors of the simulator are the space axes (on Core-XY, A and B are X and Y)
+    for (coord, lost) in [CoordSel::X, CoordSel::Y, CoordSel::Z].into_iter().zip(lost) {
+        if let (Some(at), Some(spu)) = (space.get_coord(coord), steps_per_su.get_coord(coord)) {
+            if lost != 0 && !spu.is_zero() {
+                space.set_coord(coord, Some(at - Real::from_lit(lost, 0) / spu));
+            }
+        }
+    }
+    position.update_from_space_coordinates(&space);
+    if position.is_set {
+        status.update_current_position(0, &position);
+        status.update_last_planned_position(0, &position);
+        status.set_homed_axes(homed);
     }
 }
 

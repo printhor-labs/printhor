@@ -708,7 +708,7 @@ impl<H: StepEngineHw> StepEngine<H> {
             return true;
         };
         self.open_if_none();
-        let steps = (channels.bits() as u16) & MOTOR_BITS;
+        let steps = (channels.bits_u16()) & MOTOR_BITS;
         if steps == 0 {
             self.quiet_tick(timer, outputs);
             return false;
@@ -913,8 +913,8 @@ impl<H: StepEngineHw> StepEngine<H> {
     #[inline]
     fn set_directions(period: &mut Period, forward: hwa::CoordSel, mask: hwa::CoordSel) {
         let inverted = <hwa::Contract as hwa::HwiContract>::STEPPER_DIR_INVERTED.intersection(mask);
-        let mask = (mask.bits() as u16) & MOTOR_BITS;
-        let high = (forward.symmetric_difference(inverted).bits() as u16) & mask;
+        let mask = (mask.bits_u16()) & MOTOR_BITS;
+        let high = (forward.symmetric_difference(inverted).bits_u16()) & mask;
         period.dir_high = (period.dir_high & !mask) | high;
         period.dir_mask |= mask;
     }
@@ -1060,7 +1060,7 @@ cfg_if::cfg_if! {
             "step-engine-dma: the step ticker only runs the watched plans (TICKER_STOPS_WHEN_IDLE)"
         );
         const _: () = assert!(
-            hwa::CoordSel::all_axis().bits() as u16 & !MOTOR_BITS == 0,
+            hwa::CoordSel::all_axis().bits_u16() & !MOTOR_BITS == 0,
             "step-engine-dma: the step engine drives the motors of E, X, Y and Z only"
         );
         #[cfg(multi_extruder)]

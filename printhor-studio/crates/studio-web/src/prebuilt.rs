@@ -5,7 +5,6 @@
 //! step shows its settings), and its BIN image is ready on the Flash step (placed at the
 //! application base of the board, its static RAM as its build description tells it).
 
-use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use std::sync::Arc;
@@ -13,7 +12,9 @@ use studio_core::machine::Purpose;
 use studio_core::prebuilt::{Channel, PrebuiltEntry, PrebuiltFilter, PrebuiltIndex, parse_info, spec_from_info};
 
 use crate::app::{LoadedFile, Studio, use_studio};
+use crate::pages::RouteLink;
 use crate::route::{Route, Step};
+use crate::ui::{ActButton, HeaderDialogButton, Modal};
 use crate::{glue, storage};
 
 /// The prebuilt firmware loaded, and what loading it found
@@ -53,25 +54,15 @@ enum IndexState {
 /// The header button (beside "Start over") and its dialog
 #[component]
 pub fn PrebuiltButton() -> impl IntoView {
-    let open = RwSignal::new(false);
     view! {
-        <button
-            class="btn btn-small prebuilt-open"
+        <HeaderDialogButton
             id="prebuilt-open"
+            class="btn btn-small prebuilt-open"
             title=t!("Pick a firmware already built by the project: its settings fill every step")
-            on:click=move |_| open.set(true)
-        >
-            // A narrow header shows the short label, to keep the three buttons on one line
-            <span class="label-long">{t!("\u{2b07} Use a prebuilt firmware")}</span>
-            <span class="label-short">{t!("\u{2b07} Prebuilt")}</span>
-        </button>
-        // In the body, not in the header: its stacking context (and, on a phone, the transform of the
-        // pager it is in) would put the dialog under the footer bar
-        <Show when=move || open.get()>
-            <Portal>
-                <PrebuiltDialog open=open />
-            </Portal>
-        </Show>
+            long=t!("\u{2b07} Use a prebuilt firmware")
+            short=t!("\u{2b07} Prebuilt")
+            dialog=|open| view! { <PrebuiltDialog open=open /> }
+        />
     }
 }
 
@@ -333,66 +324,45 @@ fn PrebuiltDialog(open: RwSignal<bool>) -> impl IntoView {
     let retry = fetch_index.clone();
 
     view! {
-        <div class="modal-backdrop" on:click=move |_| close()>
-            <div
-                class="modal panel"
-                id="prebuilt-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="prebuilt-title"
-                tabindex="-1"
-                on:click=|ev| ev.stop_propagation()
-                on:keydown=move |ev| {
-                    if ev.key() == "Escape" {
-                        close();
+        <Modal name="prebuilt" title=t!("Use a prebuilt firmware") class="modal panel" on_close=move |_| close()>
+            <p class="muted small">
+                {t!("Firmwares built by the project for known machines. Loading one replaces the configuration being \
+                 edited with the one it was built with, and leaves its firmware ready on the Flash step.")}
+            </p>
+            {move || match state.get() {
+                IndexState::Loading => view! { <p class="muted loading">{t!("Looking for builds\u{2026}")}</p> }.into_any(),
+                IndexState::Failed(e) => {
+                    let retry = retry.clone();
+                    view! {
+                        <p class="field-error small">{t!("Could not read the list of builds: {error}", error = e)}</p>
+                        <button class="btn btn-small" on:click=move |_| retry()>{t!("Try again")}</button>
                     }
+                    .into_any()
                 }
-            >
-                <div class="panel-head modal-head">
-                    <h2 id="prebuilt-title">{t!("Use a prebuilt firmware")}</h2>
-                    <button class="btn btn-small" aria-label=t!("Close") on:click=move |_| close()>"\u{2715}"</button>
-                </div>
-                <div class="panel-body">
-                    <p class="muted small">
-                        {t!("Firmwares built by the project for known machines. Loading one replaces the configuration being \
-                         edited with the one it was built with, and leaves its firmware ready on the Flash step.")}
-                    </p>
-                    {move || match state.get() {
-                        IndexState::Loading => view! { <p class="muted loading">{t!("Looking for builds\u{2026}")}</p> }.into_any(),
-                        IndexState::Failed(e) => {
-                            let retry = retry.clone();
-                            view! {
-                                <p class="field-error small">{t!("Could not read the list of builds: {error}", error = e)}</p>
-                                <button class="btn btn-small" on:click=move |_| retry()>{t!("Try again")}</button>
-                            }
-                            .into_any()
-                        }
-                        IndexState::Ready(index) if index.builds.is_empty() => {
-                            view! { <p class="muted">{t!("No firmware has been published yet.")}</p> }.into_any()
-                        }
-                        IndexState::Ready(_) => view! { {form} {details} }.into_any(),
-                    }}
-                    {move || error.get().map(|e| view! { <p class="field-error small">{e}</p> })}
-                    <div class="row-actions modal-actions">
-                        <button
-                            class="btn btn-primary"
-                            id="prebuilt-load"
-                            disabled=move || !can_load()
-                            title=move || match () {
-                                _ if busy.get() => Some(t!("Wait: the firmware is loading.")),
-                                _ if can_load() => None,
-                                _ if selected().is_none() => Some(t!("Pick a published build first: no build matches the choices above.")),
-                                _ => Some(t!("This version of the studio does not know the board of that build.")),
-                            }
-                            on:click=load
-                        >
-                            {move || if busy.get() { t!("Loading\u{2026}") } else { t!("Load this firmware") }}
-                        </button>
-                        <button class="btn" on:click=move |_| close()>{t!("Cancel")}</button>
-                    </div>
-                </div>
+                IndexState::Ready(index) if index.builds.is_empty() => {
+                    view! { <p class="muted">{t!("No firmware has been published yet.")}</p> }.into_any()
+                }
+                IndexState::Ready(_) => view! { {form} {details} }.into_any(),
+            }}
+            {move || error.get().map(|e| view! { <p class="field-error small">{e}</p> })}
+            <div class="row-actions modal-actions">
+                <ActButton
+                    class="btn btn-primary"
+                    id="prebuilt-load"
+                    label=t!("Load this firmware")
+                    busy_label=t!("Loading\u{2026}")
+                    busy=busy
+                    blocked=Signal::derive(move || match () {
+                        _ if busy.get() => Some(t!("Wait: the firmware is loading.")),
+                        _ if can_load() => None,
+                        _ if selected().is_none() => Some(t!("Pick a published build first: no build matches the choices above.")),
+                        _ => Some(t!("This version of the studio does not know the board of that build.")),
+                    })
+                    on_click=load
+                />
+                <button class="btn" on:click=move |_| close()>{t!("Cancel")}</button>
             </div>
-        </div>
+        </Modal>
     }
 }
 
@@ -453,7 +423,7 @@ async fn load_prebuilt(studio: Studio, base: &str, entry: PrebuiltEntry) -> Resu
     let file_name = format!("{}.bin", entry.name);
     // As a build: the configuration, its firmware, nothing of an earlier build
     studio.helper.build.set(None);
-    studio.helper.log.set(Vec::new());
+    studio.helper.log.clear();
     studio.helper.refusal.set(None);
     studio.prebuilt.set(Some(LoadedPrebuilt {
         entry: entry.clone(),
@@ -506,16 +476,7 @@ pub fn PrebuiltResult() -> impl IntoView {
                         {t!("Firmware")} " " <code>{file_name}</code> " \u{b7} " {t!("loaded for flashing")}
                     </p>
                     <div class="row-actions">
-                        <a
-                            class="btn btn-primary"
-                            href=Route::step(Step::Flash).href()
-                            on:click=move |ev| {
-                                ev.prevent_default();
-                                studio.navigate(Route::step(Step::Flash));
-                            }
-                        >
-                            {t!("Continue to Flash")}
-                        </a>
+                        <RouteLink route=Route::step(Step::Flash) class="btn btn-primary">{t!("Continue to Flash")}</RouteLink>
                         <a class="btn" href=bin_url target="_blank" rel="noopener">{t!("BIN image")}</a>
                         <a class="btn" href=txt_url target="_blank" rel="noopener">{t!("Build description")}</a>
                     </div>

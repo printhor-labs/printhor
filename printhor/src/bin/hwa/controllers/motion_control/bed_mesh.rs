@@ -12,15 +12,17 @@
 //!   exactly zero at the probe point, whatever the probe read there in `G29`. The heights are kept
 //!   as measured (`real`, above the bed plane of the homing), the correction is their difference
 //!   to the probe point.
-//! - Between the points of the grid, bilinear; outside the probed area, the height of the nearest
-//!   edge (Klipper's behaviour; Marlin extrapolates).
+//! - Between the points of the grid, bilinear; outside the probed area, extrapolated: the cell at
+//!   the edge goes on as it is, linear along X and along Y (Marlin's `EXTRAPOLATE_BEYOND_GRID`), so
+//!   a tilted bed is followed up to its edges, beyond what the probe can reach.
 //! - It fades out with the height (`M420 Z`, Marlin's `ENABLE_LEVELING_FADE_HEIGHT`): the whole
 //!   correction at Z0, none at the fade height and above, so that the part ends flat. `0`: no fade.
 //! - A move along XY is a straight line in the motors: its Z correction goes linearly from one end
 //!   to the other. Where the bed is not a plane (a warped bed) that line would leave the mesh, so
-//!   the moves are split at the lines of the grid they cross (see [BedMesh::splits]), only as much
-//!   as needed to keep the nozzle within [SPLIT_TOLERANCE_MM] of the mesh. A flat or tilted bed (a
-//!   plane) needs no split.
+//!   the moves are split at the lines of the grid they cross, and within a cell where the mesh bends
+//!   along them (a diagonal across a twisted cell, see [BedMesh::splits]), only as much as needed to
+//!   keep the nozzle within [SPLIT_TOLERANCE_MM] of the mesh, as faded at their height. A flat or
+//!   tilted bed (a plane) needs no split, nor any bed at the fade height and above.
 //!
 //! The mesh is a global state (the projections are free functions of the positions), behind a
 //! critical section: only scalars are copied out of it.
@@ -48,7 +50,7 @@ const MESH_LEVELING_POINTS_Y: u8 = 3;
 
 /// The margin (mm) of the probed area to the edges of the world size box around the world center
 /// (the bed), as Marlin's `PROBING_MARGIN`: the probe also stays within what the nozzle can reach
-/// (its offset, `M851`, see [grid])
+/// (its offset, `M851`), and the area stays centered on the bed (see [grid])
 #[const_env::env_item("MESH_LEVELING_INSET_MM")]
 const MESH_LEVELING_INSET_MM: f32 = 10.0;
 
@@ -79,11 +81,39 @@ pub const POINTS_Y: usize = points(MESH_LEVELING_POINTS_Y);
 /// The mesh of the build: [POINTS_X] × [POINTS_Y]
 pub type Mesh = BedMesh<POINTS_X, POINTS_Y>;
 
-/// Where a move is split (fractions of its length, increasing): at most one per line of the grid
-pub type Splits = heapless::Vec<Real, { POINTS_X + POINTS_Y }>;
+/// The pieces a move takes within a cell at most (see [BedMesh::splits]). Along a move a cell
+/// bends as a parabola: its chord bulges at most a quarter of the cell twist (`h00 + h11 - h10 -
+/// h01`, across its diagonal), and that bulge shrinks with the square of the length of the
+/// piece. So 4 pieces keep the nozzle within a bulge of up to 16 times [SPLIT_TOLERANCE_MM] (a
+/// twist of 0.64 mm per cell, faded); beyond, within a sixteenth of it
+const CELL_PIECES: usize = 4;
 
-/// The candidate breakpoints of a move: its ends and the lines of the grid it crosses
-type Breakpoints = heapless::Vec<Real, { POINTS_X + POINTS_Y + 2 }>;
+/// Where a move is split (fractions of its length, increasing): at the lines of the grid it
+/// crosses, and within the cells where it bends (see [BedMesh::splits])
+pub type Splits = heapless::Vec<Real, { (POINTS_X + POINTS_Y + 1) * CELL_PIECES }>;
+
+/// The lines of the grid a move crosses, and its ends
+type Crossings = heapless::Vec<Real, { POINTS_X + POINTS_Y + 2 }>;
+
+/// The candidate breakpoints of a move: its ends, the lines of the grid it crosses and the even
+/// pieces of the cells that bend along it
+type Breakpoints = heapless::Vec<Real, { (POINTS_X + POINTS_Y + 1) * CELL_PIECES + 1 }>;
+
+/// The largest deviation on a piece of a move within a cell, from the deviations `d0` at its start,
+/// `dm` at its middle and `d1` at its end: between the mesh, a parabola there, and a line (the
+/// chord of the move). As `d(s) = d0·(1 − s) + d1·s − a·s·(1 − s)`, `s` from 0 to 1, with `a = 2·(d0
+/// + d1) − 4·dm`: its vertex when within the piece
+fn peak(d0: Real, dm: Real, d1: Real) -> Real {
+    let mut peak = d0.abs().max(dm.abs()).max(d1.abs());
+    let a = (d0 + d1) * math::TWO - dm * math::FOUR;
+    // The vertex `s = ½ + (d0 − d1) / 2a` is within the piece when |d0 − d1| < |a| (also the bound
+    // of the division)
+    if (d0 - d1).abs() < a.abs() {
+        let s = math::HALF + (d0 - d1) / (a * math::TWO);
+        peak = peak.max((d0 * (math::ONE - s) + d1 * s - a * s * (math::ONE - s)).abs());
+    }
+    peak
+}
 
 /// The grid `G29` probes (see [grid]): the X of its columns and the Y of its rows (logical X, Y of
 /// the probe, not of the nozzle; increasing), and which of its points is the probe point
@@ -97,13 +127,15 @@ pub struct Grid<const NX: usize, const NY: usize> {
 
 /// The grid of `G29`, of the probe (logical X, Y of the probe, not of the nozzle):
 ///
-/// * Its area: the bed within the margin ([MESH_LEVELING_INSET_MM], Marlin's `PROBING_MARGIN`)
-///   where the probe can go, each side as far as it can (as Marlin's bilinear `G29`). The bed is the
-///   world size box (`size`) around the world center (`center`: `DEFAULT_WORLD_CENTER_FU`, frame
+/// * Its area: centered on the bed, within the margin ([MESH_LEVELING_INSET_MM], Marlin's
+///   `PROBING_MARGIN`) and where the probe can go: each side as far from the center as the nearer
+///   one can go (the side the probe can not get to limits the other one too). The bed is the world
+///   size box (`size`) around the world center (`center`: `DEFAULT_WORLD_CENTER_FU`, frame
 ///   coordinates; `S/2` on an FDM whose bed has its corner at X0 Y0, 110 × 110 for a 220 mm bed; `0`
 ///   on a CNC whose origin is the middle of the table). The nozzle stays within the travel
 ///   (`travel_lo .. travel_hi`, which may extend off the bed, up to the end-stops), so the probe
-///   within it shifted by its offset (`probe_offset`, `M851`).
+///   within it shifted by its offset (`probe_offset`, `M851`). Beyond the area the mesh is
+///   extrapolated (see [BedMesh::height]).
 /// * Its points: evenly spaced over the area, but the one nearest to the probe point
 ///   (`probe_point`: where the probe touched the bed when the homing found Z0, see
 ///   `MotionConfig::get_logical_z_probe_point`), which is moved onto it. The probe point is always a
@@ -112,8 +144,8 @@ pub struct Grid<const NX: usize, const NY: usize> {
 ///   probe point at the center of an odd grid moves nothing). A probe point within the margin
 ///   extends the area up to it.
 ///
-/// `None` when the probe can not reach the bed within the margin, or the probe point is out of
-/// its reach
+/// `None` when the probe can not reach the center of the bed within the margin, or the probe point
+/// is out of its reach
 pub fn grid<const NX: usize, const NY: usize>(
     travel: ([Real; 2], [Real; 2]),
     center: [Real; 2],
@@ -140,12 +172,13 @@ fn grid_within<const NX: usize, const NY: usize>(
         if !hwa::drivers::motion_driver::probe_reaches(point - probe_offset[k], Some(travel_lo[k]), Some(travel_hi[k])) {
             return None;
         }
-        // The bed within the margin, where the probe reaches
-        let half = size[k] / math::TWO;
-        let (low, high) = ((center[k] - half + inset).max(low), (center[k] + half - inset).min(high));
-        if !(high - low).is_defined_positive() {
+        // Centered on the bed: as far from its center on both sides as the margin and the reach of
+        // the probe let the nearer side go
+        let half = (size[k] / math::TWO - inset).min(center[k] - low).min(high - center[k]);
+        if !half.is_defined_positive() {
             return None;
         }
+        let (low, high) = (center[k] - half, center[k] + half);
         // Up to the probe point, if it is within the margin
         *r = (low.min(point), high.max(point));
     }
@@ -380,20 +413,21 @@ impl<const NX: usize, const NY: usize> BedMesh<NX, NY> {
     }
 
     /// The cell `v` is in (the index of its first line) and where in it (0 to 1). Outside the
-    /// grid, the edge
+    /// grid, the cell at the edge, beyond it: below 0 before the first line, above 1 after the last
+    /// one (extrapolated)
     fn cell(v: Real, lines: &[Real]) -> (usize, Real) {
         let last = lines.len().saturating_sub(2);
         let i = lines.iter().skip(1).take(last).take_while(|line| **line <= v).count();
         match (lines.get(i), lines.get(i + 1)) {
-            (Some(a), Some(b)) if (*b - *a).is_defined_positive() => {
-                (i, ((v - *a) / (*b - *a)).max(math::ZERO).min(math::ONE))
-            }
+            (Some(a), Some(b)) if (*b - *a).is_defined_positive() => (i, (v - *a) / (*b - *a)),
             _ => (i, math::ZERO),
         }
     }
 
     /// The height of the bed at `x`, `y` as measured (`real`): bilinear between the four points
-    /// around it, the nearest edge outside the grid
+    /// around it. Outside the grid, extrapolated: the cell at the edge goes on as it is (linear
+    /// along X and along Y, as Marlin's `EXTRAPOLATE_BEYOND_GRID`), so a plane is followed exactly
+    /// up to the edges of the bed, where the probe can not go
     pub fn height(&self, x: Real, y: Real) -> Real {
         let (i, tx) = Self::cell(x, &self.lines_x);
         let (j, ty) = Self::cell(y, &self.lines_y);
@@ -455,21 +489,34 @@ impl<const NX: usize, const NY: usize> BedMesh<NX, NY> {
     }
 }
 
+impl<const NX: usize, const NY: usize> Default for BedMesh<NX, NY> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Mesh {
-    /// Where the move from `from` to `to` (X, Y) is split so that the nozzle stays within
-    /// [SPLIT_TOLERANCE_MM] of the mesh: none when the correction is linear along it (a plane, or
-    /// within one cell along a line of the grid), else at some of the lines of the grid it crosses
-    /// (the bilinear mesh bends there). The candidates are kept greedily: each piece is as long as
-    /// its chord stays within the tolerance at the crossings and at the middle of the cells
-    /// between them (where a bilinear cell bulges most along a line)
-    pub fn splits(&self, from: [Real; 2], to: [Real; 2]) -> Splits {
+    /// Where the move from `from` to `to` (X, Y), from the logical height `z[0]` to `z[1]`, is split
+    /// so that the nozzle stays within [SPLIT_TOLERANCE_MM] of the mesh, as faded at that height (the
+    /// share of the lower end: the larger). None when the correction is linear along it (a plane, or
+    /// within one cell along a line of the grid), nor at the fade height and above (no correction).
+    /// Else at some of the candidates: the lines of the grid it crosses (the bilinear mesh bends
+    /// there), and within the cells between them where the mesh bends along it (a parabola: a
+    /// diagonal across a twisted cell), the even pieces that keep its bulge within the tolerance (up
+    /// to [CELL_PIECES]). They are kept greedily: each piece is as long as its chord stays within
+    /// the tolerance all along it (the peak of its deviation from the parabola of each cell it
+    /// spans, see [peak])
+    pub fn splits(&self, from: [Real; 2], to: [Real; 2], z: [Real; 2]) -> Splits {
         let mut out = Splits::new();
-        if !self.is_active() {
+        let share = self.fade(z[0].min(z[1]));
+        if !self.is_active() || !share.is_defined_positive() {
             return out;
         }
+        // The deviation of the motors is the deviation of the mesh times its share
+        let tolerance = Real::from_f32(SPLIT_TOLERANCE_MM) / share;
         let d = [to[0] - from[0], to[1] - from[1]];
-        let mut t = Breakpoints::new();
-        let _ = t.push(math::ZERO);
+        let mut crossings = Crossings::new();
+        let _ = crossings.push(math::ZERO);
         for (axis, lines) in [(0usize, &self.lines_x[..]), (1usize, &self.lines_y[..])] {
             if d[axis].is_negligible() {
                 continue;
@@ -477,32 +524,59 @@ impl Mesh {
             for line in lines {
                 let tk = (*line - from[axis]) / d[axis];
                 if tk > math::ZERO && tk < math::ONE {
-                    let _ = t.push(tk);
+                    let _ = crossings.push(tk);
                 }
             }
         }
-        if t.len() < 2 {
-            return out;
+        let _ = crossings.push(math::ONE);
+        crossings.sort_unstable();
+        let at = |tk: Real| self.height(from[0] + d[0] * tk, from[1] + d[1] * tk);
+        // Within a cell, the even pieces that keep its bulge (at the middle) within the tolerance:
+        // it shrinks with the square of their length
+        let mut t = Breakpoints::new();
+        for w in crossings.windows(2) {
+            let (ts, te) = (w[0], w[1]);
+            // A line of X and one of Y crossed at once (a grid point): one candidate
+            if !(te - ts).is_defined_positive() {
+                continue;
+            }
+            let _ = t.push(ts);
+            let bulge = (at((ts + te) * math::HALF) - (at(ts) + at(te)) * math::HALF).abs();
+            let mut n = 1usize;
+            while n < CELL_PIECES && bulge > tolerance * Real::from_lit((n * n) as i64, 0) {
+                n += 1;
+            }
+            for k in 1..n {
+                let _ = t.push(ts + (te - ts) * Real::from_lit(k as i64, 0) / Real::from_lit(n as i64, 0));
+            }
         }
         let _ = t.push(math::ONE);
-        t.sort_unstable();
-        let at = |tk: Real| self.height(from[0] + d[0] * tk, from[1] + d[1] * tk);
-        let tolerance = Real::from_f32(SPLIT_TOLERANCE_MM);
+        if t.len() < 3 {
+            return out;
+        }
         let t_at = |k: usize| t.get(k).copied().unwrap_or(math::ONE);
-        // The chord from t[s] to t[e] is within the tolerance at the crossings and the middles of
-        // the cells between them
+        // The mesh at each candidate and at the middle of each piece between them, once
+        let (mut h, mut h_mid) = (Breakpoints::new(), Breakpoints::new());
+        for k in 0..t.len() {
+            let _ = h.push(at(t_at(k)));
+            if k + 1 < t.len() {
+                let _ = h_mid.push(at((t_at(k) + t_at(k + 1)) * math::HALF));
+            }
+        }
+        let h_at = |v: &Breakpoints, k: usize| v.get(k).copied().unwrap_or(math::ZERO);
+        // The chord from t[s] to t[e] is within the tolerance all along: on each piece between
+        // candidates (within a cell: a parabola), the peak of its deviation
         let fits = |s: usize, e: usize| -> bool {
             let (ts, te) = (t_at(s), t_at(e));
             let span = te - ts;
             if !span.is_defined_positive() {
                 return true;
             }
-            let (hs, he) = (at(ts), at(te));
-            let chord = |tk: Real| hs + (he - hs) * (tk - ts) / span;
+            let (hs, he) = (h_at(&h, s), h_at(&h, e));
+            let off = |tk: Real, height: Real| height - (hs + (he - hs) * (tk - ts) / span);
             (s..e).all(|k| {
-                let mid = (t_at(k) + t_at(k + 1)) * math::HALF;
-                (at(mid) - chord(mid)).abs() <= tolerance
-                    && (k == s || (at(t_at(k)) - chord(t_at(k))).abs() <= tolerance)
+                let (a, b) = (t_at(k), t_at(k + 1));
+                peak(off(a, h_at(&h, k)), off((a + b) * math::HALF, h_at(&h_mid, k)), off(b, h_at(&h, k + 1))) <= tolerance
             })
         };
         let last = t.len() - 1;
@@ -563,8 +637,8 @@ pub fn unlevel(world: &TVector<Real>) -> TVector<Real> {
 }
 
 /// See [BedMesh::splits]
-pub fn splits(from: [Real; 2], to: [Real; 2]) -> Splits {
-    with(|m| m.splits(from, to))
+pub fn splits(from: [Real; 2], to: [Real; 2], z: [Real; 2]) -> Splits {
+    with(|m| m.splits(from, to, z))
 }
 
 #[cfg(test)]
@@ -639,41 +713,49 @@ mod tests {
         lines.map(|v| (v.to_f64() * 1e4).round() / 1e4)
     }
 
-    /// The grid of `G29`: the bed within the margin and the reach of the probe, each side as far as
-    /// it can, and the point nearest to the probe point moved onto it.
+    /// The grid of `G29`: centered on the bed, within the margin and the reach of the probe (each
+    /// side as far from the center as the nearer one can go), and the point nearest to the probe
+    /// point moved onto it.
     ///
     /// A P3Steel: 220 × 220, the world center at 110, 110, the end-stops 18.2 mm left of and 21 mm
     /// in front of X0 Y0 (`DEFAULT_WORLD_ORIGIN_WU`), the probe 33 mm right of and 4 mm in front of
-    /// the nozzle, the probe point at 110, 110: X 14.8, 110, 210 (the probe reaches 14.8 on the
-    /// left; the middle line at 112.4 moved onto 110) and Y 10, 110, 195 (it reaches 195 at the
-    /// back; 102.5 moved onto 110). A Sapphire Pro: 235 × 235, the probe 30 mm left of and 10 mm in
-    /// front of the nozzle, the probe point at 82, 112: X 10, 82, 205 and Y 10, 112, 225
+    /// the nozzle, the probe point at 110, 110: X 14.8, 110, 205.2 (the probe reaches 14.8 on the
+    /// left, 95.2 from the center: as far on the right) and Y 25, 110, 195 (it reaches 195 at the
+    /// back). The one of the user's report (2026-12-19), the nozzle within X -1..219 Y -18..202: X
+    /// 32, 110, 188 and Y 22, 110, 198. A Sapphire Pro: 235 × 235, the probe 30 mm left of and 10 mm
+    /// in front of the nozzle, the probe point at 82, 112: X 30, 82, 205 (30..205 around 117.5, its
+    /// middle line moved onto the probe point) and Y 10, 112, 225
     #[test]
-    fn the_grid_is_the_bed_within_reach_with_the_probe_point_on_it() {
+    fn the_grid_is_centered_on_the_bed_within_reach_with_the_probe_point_on_it() {
         let p3steel = ([r(-18.2), r(-21.0)], [r(201.8), r(199.0)]);
         let (offset, point) = ([r(33.0), r(-4.0)], [r(110.0), r(110.0)]);
         let g: Grid<3, 3> = grid_within(p3steel, [r(110.0); 2], [r(220.0); 2], offset, point, r(10.0)).unwrap();
-        assert_eq!(values(&g.lines_x), [14.8, 110.0, 210.0]);
-        assert_eq!(values(&g.lines_y), [10.0, 110.0, 195.0]);
+        assert_eq!(values(&g.lines_x), [14.8, 110.0, 205.2]);
+        assert_eq!(values(&g.lines_y), [25.0, 110.0, 195.0]);
         assert_eq!(g.reference, [1, 1]);
         check_reachable(p3steel, &g, offset);
         // Its probe point exactly a point of the grid: the same value
         assert!(g.lines_x[1] == point[0] && g.lines_y[1] == point[1]);
+        let reported = ([r(-1.0), r(-18.0)], [r(219.0), r(202.0)]);
+        let g: Grid<3, 3> = grid_within(reported, [r(110.0); 2], [r(220.0); 2], offset, point, r(10.0)).unwrap();
+        assert_eq!(values(&g.lines_x), [32.0, 110.0, 188.0]);
+        assert_eq!(values(&g.lines_y), [22.0, 110.0, 198.0]);
+        check_reachable(reported, &g, offset);
         let sapphire = ([r(0.0), r(0.0)], [r(235.0), r(235.0)]);
         let (offset, point) = ([r(-30.0), r(-10.0)], [r(82.0), r(112.0)]);
         let g: Grid<3, 3> = grid_within(sapphire, [r(117.5); 2], [r(235.0); 2], offset, point, r(10.0)).unwrap();
-        assert_eq!(values(&g.lines_x), [10.0, 82.0, 205.0]);
+        assert_eq!(values(&g.lines_x), [30.0, 82.0, 205.0]);
         assert_eq!(values(&g.lines_y), [10.0, 112.0, 225.0]);
         assert_eq!(g.reference, [1, 1]);
-        // 5 × 4: the nearest point moved (X 10, 58.75, 107.5, 156.25, 205: the second one; Y 10,
+        // 5 × 4: the nearest point moved (X 30, 73.75, 117.5, 161.25, 205: the second one; Y 10,
         // 81.7, 153.3, 225: the second one)
         let g: Grid<5, 4> = grid_within(sapphire, [r(117.5); 2], [r(235.0); 2], offset, point, r(10.0)).unwrap();
-        assert_eq!(values(&g.lines_x), [10.0, 82.0, 107.5, 156.25, 205.0]);
+        assert_eq!(values(&g.lines_x), [30.0, 82.0, 117.5, 161.25, 205.0]);
         assert_eq!(g.reference, [1, 1]);
         assert!(g.lines_y[1] == point[1] && close(g.lines_y[0], 10.0, TOL) && close(g.lines_y[3], 225.0, TOL));
         // Other end-stop positions, probe offsets and probe points: the probe point always a point
-        // of the grid, every point reachable, the area the bed within its margin where the probe
-        // reaches (and the probe point)
+        // of the grid, every point reachable, the area centered on the bed within its margin where
+        // the probe reaches (and the probe point)
         let (center, size) = ([r(110.0); 2], [r(220.0); 2]);
         for h in [-18.2, -17.3, -21.0, -5.5, -33.3, -0.1] {
             for p in [33.0, -4.0, 27.3, -41.7, 0.3] {
@@ -687,7 +769,8 @@ mod tests {
                     let [i, j] = g.reference;
                     assert!(g.lines_x[i] == point[0] && g.lines_y[j] == point[1], "{h} {p} {at}");
                     for (k, lines) in [(0usize, &g.lines_x[..]), (1usize, &g.lines_y[..])] {
-                        let (low, high) = ((travel.0[k] + offset[k]).max(r(10.0)), (travel.1[k] + offset[k]).min(r(210.0)));
+                        let half = r(100.0).min(r(110.0) - (travel.0[k] + offset[k])).min(travel.1[k] + offset[k] - r(110.0));
+                        let (low, high) = (r(110.0) - half, r(110.0) + half);
                         let (first, last) = (lines[0], lines[lines.len() - 1]);
                         assert!(close(first, low.min(point[k]).to_f64(), TOL) || first == point[k], "{h} {p} {at}");
                         assert!(close(last, high.max(point[k]).to_f64(), TOL) || last == point[k], "{h} {p} {at}");
@@ -708,6 +791,8 @@ mod tests {
         assert!(grid_within::<3, 3>(p3steel, center, size, [r(250.0), r(0.0)], [r(240.0), r(110.0)], r(10.0)).is_none());
         assert!(grid_within::<3, 3>(p3steel, center, size, [r(0.0), r(-230.0)], [r(110.0), r(-120.0)], r(10.0)).is_none());
         assert!(grid_within::<3, 3>(p3steel, center, size, [r(33.0), r(-4.0)], [r(0.0), r(110.0)], r(10.0)).is_none());
+        // Nor one that reaches a strip of the bed away from its center: no centered area
+        assert!(grid_within::<3, 3>(p3steel, center, size, [r(150.0), r(0.0)], [r(140.0), r(110.0)], r(10.0)).is_none());
     }
 
     //#endregion
@@ -715,17 +800,24 @@ mod tests {
     //#region The correction
 
     #[test]
-    fn a_plane_is_interpolated_exactly_and_held_outside() {
+    fn a_plane_is_interpolated_exactly_and_extrapolated_outside() {
         let plane = |x: f64, y: f64| 0.002 * x - 0.003 * y + 0.1;
         let m = mesh(plane);
         for (x, y) in [(0.0, 0.0), (37.0, 81.0), (200.0, 100.0), (123.4, 5.6)] {
             assert!(close(m.height(r(x), r(y)), plane(x, y), TOL), "{x} {y}");
         }
-        // Outside: the nearest edge
-        assert!(close(m.height(r(-20.0), r(50.0)), plane(0.0, 50.0), TOL));
-        assert!(close(m.height(r(250.0), r(150.0)), plane(200.0, 100.0), TOL));
+        // Outside: the plane goes on, along X, along Y and past a corner
+        for (x, y) in [(-20.0, 50.0), (250.0, 50.0), (100.0, -30.0), (100.0, 130.0), (-20.0, -10.0), (250.0, 150.0)] {
+            assert!(close(m.height(r(x), r(y)), plane(x, y), TOL), "{x} {y}");
+        }
+        // A twisted bed (bilinear: a plane and an X·Y term) is followed exactly too, inside and out
+        let twisted = |x: f64, y: f64| 0.002 * x - 0.003 * y + 1.5e-5 * x * y + 0.1;
+        let m3 = mesh(twisted);
+        for (x, y) in [(37.0, 81.0), (-20.0, 50.0), (230.0, -10.0), (-15.0, 120.0), (215.0, 112.0)] {
+            assert!(close(m3.height(r(x), r(y)), twisted(x, y), TOL), "{x} {y}");
+        }
         // A plane is linear along any move: never split
-        assert!(m.splits([r(-10.0), r(-5.0)], [r(210.0), r(105.0)]).is_empty());
+        assert!(m.splits([r(-10.0), r(-5.0)], [r(210.0), r(105.0)], [r(0.0), r(0.0)]).is_empty());
         // Also over a grid whose cells differ (a probe point off the even spacing)
         let g = Grid::<3, 3> {
             lines_x: [r(10.0), r(82.0), r(205.0)],
@@ -850,7 +942,7 @@ mod tests {
         let bowl = |x: f64, y: f64| 0.0004 * ((x - 100.0).powi(2) / 100.0 + (y - 50.0).powi(2) / 25.0);
         let m = mesh(bowl);
         let (from, to) = ([r(-5.0), r(10.0)], [r(205.0), r(90.0)]);
-        let splits = m.splits(from, to);
+        let splits = m.splits(from, to, [r(0.0), r(0.0)]);
         if POINTS_X * POINTS_Y > 4 {
             assert!(!splits.is_empty(), "a long move over a bowl is split");
         }
@@ -874,12 +966,11 @@ mod tests {
             for k in 0..=50 {
                 let t = a + (b - a) * k as f64 / 50.0;
                 let chord = at(a) + (at(b) - at(a)) * (t - a) / (b - a);
-                // Within the tolerance, plus the bulge of a bilinear cell between two samples
-                assert!((at(t) - chord).abs() <= SPLIT_TOLERANCE_MM as f64 * 1.5, "t {t} in [{a}, {b}]");
+                assert!((at(t) - chord).abs() <= SPLIT_TOLERANCE_MM as f64 + 1e-5, "t {t} in [{a}, {b}]");
             }
         }
-        // A short move inside a cell is never split
-        assert!(m.splits([r(10.0), r(10.0)], [r(20.0), r(12.0)]).is_empty());
+        // A short move inside a cell (it bends along it less than the tolerance) is not split
+        assert!(m.splits([r(10.0), r(10.0)], [r(20.0), r(12.0)], [r(0.0), r(0.0)]).is_empty());
     }
 
     //#endregion
@@ -973,16 +1064,17 @@ mod tests {
                 (200.0, 110.0, 5.0, 5.0 + 0.2),
                 (200.0, 110.0, 10.0, 10.0),
                 (200.0, 110.0, 25.0, 25.0),
-                // Outside the grid: the height of its nearest edge (not extrapolated)
-                (0.0, 110.0, 0.0, -0.4),
-                (220.0, 240.0, 0.0, 0.4),
+                // Outside the grid: extrapolated, the tilt goes on (20 mm beyond each end: 0.4/90
+                // mm per mm more)
+                (0.0, 110.0, 0.0, -0.4 - 20.0 * 0.4 / 90.0),
+                (220.0, 240.0, 0.0, 0.4 + 20.0 * 0.4 / 90.0),
             ],
         );
     }
 
     /// A bed tilted along both axes (a plane: 0.004 mm/mm along X, 0.002 along Y), probed on a 3 × 3
     /// grid whose middle line along X is not in the middle (the probe point at X 82: a Sapphire Pro).
-    /// A plane is interpolated exactly however the points are spaced
+    /// A plane is interpolated exactly however the points are spaced, and extrapolated exactly
     #[test]
     fn a_bed_tilted_along_x_and_y() {
         let plane = |x: f64, y: f64| 0.004 * (x - 82.0) + 0.002 * (y - 112.0);
@@ -1007,7 +1099,8 @@ mod tests {
         // No fade: the whole correction at every height
         let m = bed.mesh(0.0);
         let mut table = std::vec::Vec::new();
-        for (x, y) in [(82.0, 112.0), (10.0, 10.0), (205.0, 215.0), (40.0, 170.0), (150.0, 60.0), (199.9, 11.1)] {
+        // Also outside the grid, up to the edges of a 235 mm bed
+        for (x, y) in [(82.0, 112.0), (10.0, 10.0), (205.0, 215.0), (40.0, 170.0), (150.0, 60.0), (199.9, 11.1), (0.0, 0.0), (235.0, 235.0), (0.0, 235.0)] {
             for z in [0.0, 0.2, 30.0] {
                 table.push((x, y, z, z + plane(x, y)));
             }
@@ -1140,6 +1233,259 @@ echo:MESH G30 X:40.0000 Y:170.0000 real:-0.3453 correction:-0.3475 corrected:+0.
                 c.y,
                 c.real
             );
+        }
+    }
+
+    //#endregion
+
+    //#region The precision of the backend
+
+    /// The bed leveling in f64, the reference of [the_mesh_is_as_exact_as_f64_on_every_backend]:
+    /// the arithmetic of [BedMesh] over the same grid and heights (as stored: the input rounded
+    /// alike), in f64
+    struct Reference {
+        x: std::vec::Vec<f64>,
+        y: std::vec::Vec<f64>,
+        /// Rows (Y) of heights (X)
+        h: std::vec::Vec<std::vec::Vec<f64>>,
+        reference: f64,
+        fade: f64,
+    }
+
+    impl Reference {
+        fn of<const NX: usize, const NY: usize>(m: &BedMesh<NX, NY>) -> Self {
+            let [ri, rj] = m.reference();
+            Self {
+                x: m.lines_x.iter().map(|v| v.to_f64()).collect(),
+                y: m.lines_y.iter().map(|v| v.to_f64()).collect(),
+                h: (0..NY).map(|j| (0..NX).map(|i| m.height_at(i, j).to_f64()).collect()).collect(),
+                reference: m.height_at(ri, rj).to_f64(),
+                fade: m.fade_height().to_f64(),
+            }
+        }
+
+        fn cell(v: f64, lines: &[f64]) -> (usize, f64) {
+            let i = lines.iter().skip(1).take(lines.len() - 2).take_while(|l| **l <= v).count();
+            (i, (v - lines[i]) / (lines[i + 1] - lines[i]))
+        }
+
+        fn height(&self, x: f64, y: f64) -> f64 {
+            let ((i, tx), (j, ty)) = (Self::cell(x, &self.x), Self::cell(y, &self.y));
+            let along = |j: usize| self.h[j][i] + (self.h[j][i + 1] - self.h[j][i]) * tx;
+            along(j) + (along(j + 1) - along(j)) * ty
+        }
+
+        /// [Mesh::splits] in f64
+        fn splits(&self, from: [f64; 2], to: [f64; 2], z: [f64; 2]) -> std::vec::Vec<f64> {
+            let share = self.fade(z[0].min(z[1]));
+            if share <= 0.0 {
+                return std::vec::Vec::new();
+            }
+            let tolerance = SPLIT_TOLERANCE_MM as f64 / share;
+            let d = [to[0] - from[0], to[1] - from[1]];
+            let mut crossings = std::vec![0.0];
+            for (axis, lines) in [(0usize, &self.x), (1usize, &self.y)] {
+                if d[axis].abs() > 1e-7 {
+                    crossings.extend(lines.iter().map(|l| (l - from[axis]) / d[axis]).filter(|tk| *tk > 0.0 && *tk < 1.0));
+                }
+            }
+            crossings.push(1.0);
+            crossings.sort_by(|a, b| a.total_cmp(b));
+            let at = |tk: f64| self.height(from[0] + d[0] * tk, from[1] + d[1] * tk);
+            let mut t = std::vec::Vec::new();
+            for w in crossings.windows(2) {
+                let (ts, te) = (w[0], w[1]);
+                t.push(ts);
+                let bulge = (at((ts + te) * 0.5) - (at(ts) + at(te)) * 0.5).abs();
+                let n = (1..=CELL_PIECES).find(|n| bulge <= tolerance * (n * n) as f64).unwrap_or(CELL_PIECES);
+                t.extend((1..n).map(|k| ts + (te - ts) * k as f64 / n as f64));
+            }
+            t.push(1.0);
+            if t.len() < 3 {
+                return std::vec::Vec::new();
+            }
+            // The exact peak of the deviation of the chord: sampled densely (64 points a piece)
+            let fits = |s: usize, e: usize| -> bool {
+                let (ts, te) = (t[s], t[e]);
+                let span = te - ts;
+                if span <= 0.0 {
+                    return true;
+                }
+                let (hs, he) = (at(ts), at(te));
+                (s..e).all(|k| {
+                    (0..=64).all(|q| {
+                        let tk = t[k] + (t[k + 1] - t[k]) * q as f64 / 64.0;
+                        (at(tk) - (hs + (he - hs) * (tk - ts) / span)).abs() <= tolerance * (1.0 + 1e-9)
+                    })
+                })
+            };
+            let (last, mut s, mut out) = (t.len() - 1, 0, std::vec::Vec::new());
+            while s < last {
+                let mut e = s + 1;
+                while e < last && fits(s, e + 1) {
+                    e += 1;
+                }
+                if e < last {
+                    out.push(t[e]);
+                }
+                s = e;
+            }
+            out
+        }
+
+        /// The share of the correction at the logical `z`
+        fn fade(&self, z: f64) -> f64 {
+            match (self.fade > 0.0, z) {
+                (false, _) => 1.0,
+                (true, z) if z <= 0.0 => 1.0,
+                (true, z) if z >= self.fade => 0.0,
+                (true, z) => 1.0 - z / self.fade,
+            }
+        }
+
+        /// The Z of the motors of the logical `z` at `x`, `y`
+        fn level(&self, x: f64, y: f64, z: f64) -> f64 {
+            z + (self.height(x, y) - self.reference) * self.fade(z)
+        }
+    }
+
+    /// The bed of the user's P3Steel (`M420 V`, 2026-12-19, the third G29): the corrections at the
+    /// points of the grid X 32/110/188, Y 22/110/198, bilinear (extrapolated) between them, above
+    /// the plane of the homing by what its G29 read at the probe point (110, 110)
+    fn p3steel_bed(x: f64, y: f64) -> f64 {
+        let reference = Reference {
+            x: std::vec![32.0, 110.0, 188.0],
+            y: std::vec![22.0, 110.0, 198.0],
+            h: std::vec![std::vec![0.1025, 0.1325, 0.19], std::vec![-0.1025, 0.0, 0.11], std::vec![0.02, 0.1025, 0.23]],
+            reference: 0.0,
+            fade: 0.0,
+        };
+        reference.height(x, y) + 0.0375
+    }
+
+    /// The bed leveling is as exact on the backend of the build (f32 on the boards without an
+    /// FPU and the SKR's Qfplib, i64, f64) as in f64, over the user's measured bed (any grid size:
+    /// the bed is sampled at its points): over the whole travel of the P3Steel, the probed area and
+    /// beyond (extrapolated), with the fade:
+    /// * the Z of the motors (`level`) within [PRECISION_MM] of f64, and the logical Z back from it
+    ///   (`unlevel`, the reports and every move after a stop) within it too;
+    /// * the motors in steps (400 steps/mm, as the `Count` of `M114`): the same step;
+    /// * the moves split (`splits`) as in f64: the same pieces.
+    ///
+    /// A step is 2.5 µm: [PRECISION_MM] is 1/250 of it
+    #[test]
+    fn the_mesh_is_as_exact_as_f64_on_every_backend() {
+        const PRECISION_MM: f64 = 1e-5;
+        const STEPS_PER_MM: f64 = 400.0;
+        let grid = even_grid::<POINTS_X, POINTS_Y>([32.0, 188.0], [22.0, 198.0], [POINTS_X / 2, POINTS_Y / 2]);
+        let mut m: Mesh = measure(&grid, p3steel_bed);
+        m.set_fade_height(Some(r(10.0)));
+        let f = Reference::of(&m);
+        let (mut worst_level, mut worst_back) = (0.0f64, 0.0f64);
+        // The travel of the P3Steel (the nozzle within X -18..220, Y -21..220), Z from below the
+        // bed up to past the fade height
+        let (xs, ys) = ((0..=184).map(|k| -18.0 + 1.3 * k as f64), (0..=142).map(|k| -21.0 + 1.7 * k as f64));
+        let ys: std::vec::Vec<f64> = ys.collect();
+        for x in xs {
+            for &y in ys.iter() {
+                for z in [-0.3, 0.0, 0.2, 3.3, 9.99, 10.0, 15.0] {
+                    let (level, expected) = (m.level(r(x), r(y), r(z)), f.level(x, y, z));
+                    worst_level = worst_level.max((level.to_f64() - expected).abs());
+                    let back = m.unlevel(r(x), r(y), level).to_f64();
+                    worst_back = worst_back.max((back - z).abs());
+                    // The Count of M114: the step nearest to the Z of the motors (but at a tie)
+                    let ideal = expected * STEPS_PER_MM;
+                    if (ideal - ideal.floor() - 0.5).abs() > 1e-2 {
+                        let count = (level * r(STEPS_PER_MM)).round().to_i32();
+                        assert_eq!(count, Some(ideal.round() as i32), "the step of Z{z} at X{x} Y{y}: {ideal} steps");
+                    }
+                }
+            }
+        }
+        std::println!("level: {worst_level:e} mm off f64, unlevel(level): {worst_back:e} mm");
+        assert!(worst_level <= PRECISION_MM, "level: {worst_level} mm off f64");
+        assert!(worst_back <= PRECISION_MM, "unlevel(level(z)) is {worst_back} mm off z");
+        // The paper test of the user (Printhor Studio, the step 7 of the Verify leveling): the
+        // motors at Z0 at the four corners, in steps. The board reported 33, 73, 78, -7 (2026-12-19):
+        // the motors are within a step of the ideal position (the step engine), -6.48 at the last one
+        if POINTS_X == 3 && POINTS_Y == 3 {
+            let counts = [[30.0, 30.0], [189.0, 30.0], [189.0, 172.0], [32.0, 172.0]]
+                .map(|[x, y]| (m.level(r(x), r(y), r(0.0)) * r(STEPS_PER_MM)).round().to_i32());
+            assert_eq!(counts, [Some(33), Some(73), Some(78), Some(-6)]);
+        }
+        // The moves split where f64 splits them (the same decisions, at the same places), at the
+        // first layer, up the fade and past it: corner to corner, along the edges and the lines of
+        // the grid, the diagonals and moves across the cells. The motors follow the mesh (faded, in
+        // f64) within the tolerance all along each piece
+        let ends = [[-18.0, -21.0], [220.0, -21.0], [220.0, 220.0], [-18.0, 220.0], [30.0, 30.0], [189.0, 172.0], [110.0, 110.0], [32.0, 198.0], [71.3, 150.9], [160.2, 41.7]];
+        let mut pieces = 0;
+        for z in [[0.0, 0.0], [0.2, 0.2], [4.0, 4.2], [10.0, 10.0]] {
+            for from in ends {
+                for to in ends {
+                    let splits: std::vec::Vec<f64> = m.splits([r(from[0]), r(from[1])], [r(to[0]), r(to[1])], [r(z[0]), r(z[1])]).iter().map(|v| v.to_f64()).collect();
+                    let expected = f.splits(from, to, z);
+                    assert!(
+                        splits.len() == expected.len() && splits.iter().zip(expected.iter()).all(|(a, b)| (a - b).abs() <= 1e-6),
+                        "{from:?} → {to:?} at Z{z:?}: split at {splits:?}, at {expected:?} in f64"
+                    );
+                    pieces += splits.len() + 1;
+                    let at = |tk: f64| [from[0] + (to[0] - from[0]) * tk, from[1] + (to[1] - from[1]) * tk, z[0] + (z[1] - z[0]) * tk];
+                    let motors = |tk: f64| m.level(r(at(tk)[0]), r(at(tk)[1]), r(at(tk)[2])).to_f64();
+                    let mut t = std::vec![0.0];
+                    t.extend(splits.iter().copied());
+                    t.push(1.0);
+                    for w in t.windows(2) {
+                        let (ts, te, zs, ze) = (w[0], w[1], motors(w[0]), motors(w[1]));
+                        for q in 1..32 {
+                            let tk = ts + (te - ts) * q as f64 / 32.0;
+                            let off = (zs + (ze - zs) * (tk - ts) / (te - ts) - f.level(at(tk)[0], at(tk)[1], at(tk)[2])).abs();
+                            assert!(
+                                off <= SPLIT_TOLERANCE_MM as f64 + PRECISION_MM,
+                                "{from:?} → {to:?} at Z{z:?}: the piece {ts}..{te} is {off} mm off the mesh at {tk}"
+                            );
+                        }
+                    }
+                    if z[0] >= 10.0 {
+                        assert!(splits.is_empty(), "{from:?} → {to:?}: no correction at the fade height, no split");
+                    }
+                }
+            }
+        }
+        assert!(pieces > 4 * ends.len() * ends.len(), "some moves were split: {pieces} pieces");
+    }
+
+    /// A move across a cell, corner to corner, follows the mesh within [SPLIT_TOLERANCE_MM]: the
+    /// bilinear cell is not a plane along its diagonal (it bulges by a quarter of its twist, `h00 +
+    /// h11 - h10 - h01`, at its middle), as along a line of the grid. On the cell X32..110 Y22..110
+    /// of the user's P3Steel (twist 0.0725 mm) the diagonal left the mesh by 0.018 mm (a move was
+    /// split only at the lines of the grid, as Marlin's bilinear leveling does). The fade lowers the
+    /// bend: half the correction at half the fade height, none above it
+    #[test]
+    fn a_move_across_a_twisted_cell_follows_the_mesh() {
+        if POINTS_X != 3 || POINTS_Y != 3 {
+            return;
+        }
+        let grid = even_grid::<POINTS_X, POINTS_Y>([32.0, 188.0], [22.0, 198.0], [1, 1]);
+        let mut m: Mesh = measure(&grid, p3steel_bed);
+        m.set_fade_height(Some(r(10.0)));
+        for (z, splits) in [(0.0, 1), (5.0, 0), (10.0, 0)] {
+            for (from, to) in [([32.0, 22.0], [110.0, 110.0]), ([110.0, 22.0], [32.0, 110.0]), ([40.0, 30.0], [100.0, 100.0])] {
+                let mut t: std::vec::Vec<f64> = std::vec![0.0];
+                t.extend(m.splits([r(from[0]), r(from[1])], [r(to[0]), r(to[1])], [r(z), r(z)]).iter().map(|v| v.to_f64()));
+                t.push(1.0);
+                assert_eq!(t.len(), splits + 2, "{from:?} → {to:?} at Z{z}: split at {t:?}");
+                let at = |tk: f64| [from[0] + (to[0] - from[0]) * tk, from[1] + (to[1] - from[1]) * tk];
+                let motors = |tk: f64| m.level(r(at(tk)[0]), r(at(tk)[1]), r(z)).to_f64();
+                for w in t.windows(2) {
+                    let (ts, te) = (w[0], w[1]);
+                    for k in 1..64 {
+                        let tk = ts + (te - ts) * k as f64 / 64.0;
+                        let chord = motors(ts) + (motors(te) - motors(ts)) * (tk - ts) / (te - ts);
+                        let off = (chord - motors(tk)).abs();
+                        assert!(off <= SPLIT_TOLERANCE_MM as f64 + 1e-5, "{from:?} → {to:?} at Z{z}: {off} mm off the mesh at {tk}");
+                    }
+                }
+            }
         }
     }
 

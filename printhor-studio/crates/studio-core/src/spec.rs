@@ -253,15 +253,68 @@ pub fn profile_features(catalog: &Catalog, board: &Board, profile: &Profile) -> 
     out
 }
 
+/// Resolves the features of a build on a board: the `requested` ones, plus what those require
+/// ([auto_requirements]: the print jobs the SD card, the SD card its bus), added to them until
+/// nothing changes. Older catalogs (no board features): as they are
+fn resolve_with_requirements(catalog: &Catalog, board: &Board, requested: &mut Vec<String>) -> Result<ResolvedFeatures, FeatureError> {
+    let mut features = features::resolve(&catalog.crates, FIRMWARE_CRATE, requested)?;
+    if board.board_features.is_empty() {
+        return Ok(features);
+    }
+    let requirements = auto_requirements(board);
+    for _ in 0..requirements.len() + 1 {
+        let before = requested.len();
+        for (when, required) in requirements {
+            if when.iter().any(|f| features.has(FIRMWARE_CRATE, f)) {
+                for r in required.iter().map(|r| r.to_string()) {
+                    let known = catalog.crates.get(FIRMWARE_CRATE).is_some_and(|c| c.features.contains_key(&r));
+                    if known && !features.has(FIRMWARE_CRATE, &r) && !requested.contains(&r) {
+                        requested.push(r);
+                    }
+                }
+            }
+        }
+        if requested.len() == before {
+            break;
+        }
+        features = features::resolve(&catalog.crates, FIRMWARE_CRATE, requested)?;
+    }
+    Ok(features)
+}
+
+/// Whether a feature only reports on others, or serves to develop them (`debug-mesh-leveling`): it
+/// does not keep on what it brings, it goes off with it ([BuildSpec::set_feature])
+fn is_diagnostic(catalog: &Catalog, feature: &str) -> bool {
+    use crate::catalog::FeatureGroup;
+    catalog.feature(feature).is_some_and(|f| matches!(f.group, FeatureGroup::Diagnostics | FeatureGroup::Development))
+}
+
 impl BuildSpec {
     /// Switches a feature on or off: a feature of the profile is switched off through
-    /// `removed_features`, any other one is added to or taken from `extra_features`
+    /// `removed_features`, any other one is added to or taken from `extra_features`. Switched off,
+    /// it takes with it the diagnostics that bring it (`debug-mesh-leveling`, with the bed mesh):
+    /// they would keep it on
     pub fn set_feature(&mut self, catalog: &Catalog, feature: &str, on: bool) {
         // Never by hand: the features that require it decide
         let fine = catalog.board(&self.board).is_some_and(|b| !b.board_features.is_empty());
         if fine && AUTOMATIC_FEATURES.contains(&feature) {
             return;
         }
+        if fine && !on {
+            let brings = |f: &str| features::resolve(&catalog.crates, FIRMWARE_CRATE, &[f.to_string()]).is_ok_and(|r| r.has(FIRMWARE_CRATE, feature));
+            let diagnostics: Vec<String> = match self.resolve(catalog) {
+                Ok(r) => r.requested.into_iter().filter(|f| f != feature && is_diagnostic(catalog, f) && brings(f)).collect(),
+                Err(_) => Vec::new(),
+            };
+            for f in diagnostics {
+                self.switch_feature(catalog, &f, false);
+            }
+        }
+        self.switch_feature(catalog, feature, on);
+    }
+
+    /// Switches one feature on or off, whatever else brings it (see [Self::set_feature])
+    fn switch_feature(&mut self, catalog: &Catalog, feature: &str, on: bool) {
         let default = self.resolve(catalog).ok().is_some_and(|r| r.fine_grained() && r.is_profile_default(feature));
         self.extra_features.retain(|f| f != feature);
         self.removed_features.retain(|f| f != feature);
@@ -317,19 +370,15 @@ impl BuildSpec {
     /// resolve
     pub fn drop_default_overrides(&mut self, catalog: &Catalog) {
         let Ok(resolved) = self.resolve(catalog) else { return };
-        let same = |a: &str, b: &str| match (parse_number(a), parse_number(b)) {
-            (Some(a), Some(b)) => a == b,
-            _ => a.trim() == b.trim(),
-        };
         let mut kept = BTreeMap::new();
         for (name, value) in &self.overrides {
             let default = catalog.param(name).and_then(|p| resolved.default_value(p));
             match (value, default) {
-                (ParamValue::Scalar(v), Some(ParamValue::Scalar(d))) if same(v, &d) => {}
+                (ParamValue::Scalar(v), Some(ParamValue::Scalar(d))) if same_value(v, &d) => {}
                 (ParamValue::Vector(values), Some(ParamValue::Vector(defaults))) if !values.contains_key("all") => {
                     let changed: BTreeMap<String, String> = values
                         .iter()
-                        .filter(|(axis, v)| !defaults.get(*axis).is_some_and(|d| same(v, d)))
+                        .filter(|(axis, v)| !defaults.get(*axis).is_some_and(|d| same_value(v, d)))
                         .map(|(axis, v)| (axis.clone(), v.clone()))
                         .collect();
                     if !changed.is_empty() {
@@ -350,6 +399,91 @@ impl BuildSpec {
         self.extra_features.retain(|f| !retired(f));
         self.removed_features.retain(|f| !retired(f));
         self.extra_features.len() + self.removed_features.len() != before
+    }
+
+    /// Sets a scalar parameter: an empty value, or the default, drops its override
+    pub fn set_scalar(&mut self, name: &str, value: &str, default: Option<&str>) {
+        let value = value.trim();
+        if value.is_empty() || default.is_some_and(|d| same_value(value, d)) {
+            self.overrides.remove(name);
+        } else {
+            self.overrides.insert(name.to_string(), ParamValue::Scalar(value.to_string()));
+        }
+    }
+
+    /// Sets one axis of a vector parameter: an empty value, or the default, drops the override of
+    /// the axis (and the override of the parameter with the last one)
+    pub fn set_axis(&mut self, name: &str, axis: &str, value: &str, default: Option<&str>) {
+        let value = value.trim();
+        let mut values = match self.overrides.remove(name) {
+            Some(ParamValue::Vector(values)) => values,
+            _ => BTreeMap::new(),
+        };
+        if value.is_empty() || default.is_some_and(|d| same_value(value, d)) {
+            values.remove(axis);
+        } else {
+            values.insert(axis.to_string(), value.to_string());
+        }
+        if !values.is_empty() {
+            self.overrides.insert(name.to_string(), ParamValue::Vector(values));
+        }
+    }
+
+    /// Sets a parameter (`axis`: one axis of a vector parameter) against the default of the build:
+    /// no override for the default (see [Self::set_scalar], [Self::set_axis])
+    pub fn set_value(&mut self, catalog: &Catalog, name: &str, axis: Option<&str>, value: &str) {
+        let default = self.resolve(catalog).ok().and_then(|r| r.default_text(name, axis));
+        match axis {
+            Some(axis) => self.set_axis(name, axis, value, default.as_deref()),
+            None => self.set_scalar(name, value, default.as_deref()),
+        }
+    }
+
+    /// Sets a parameter to a number as G-code writes it ([crate::settings::gcode_number]), see
+    /// [Self::set_value]
+    pub fn set_number(&mut self, catalog: &Catalog, name: &str, axis: Option<&str>, value: f64) {
+        self.set_value(catalog, name, axis, &crate::settings::gcode_number(value));
+    }
+
+    /// Applies what the best result of a calibration test changes in the configuration
+    pub fn apply(&mut self, catalog: &Catalog, change: &crate::print_tests::ConfigChange) {
+        use crate::print_tests::ConfigChange;
+        match change {
+            ConfigChange::Scalar(name, value) => self.set_number(catalog, name, None, *value),
+            ConfigChange::Axis(name, axis, value) => self.set_number(catalog, name, Some(axis), *value),
+            ConfigChange::Scalars(values) => {
+                for (name, value) in values {
+                    self.set_number(catalog, name, None, *value);
+                }
+            }
+            ConfigChange::Feature(feature, values) => {
+                self.set_feature(catalog, feature, true);
+                for (name, value) in values {
+                    self.set_number(catalog, name, None, *value);
+                }
+            }
+        }
+    }
+
+    /// What tells the machine of this configuration apart (the progress of its calibration): its
+    /// name, else its board and profile
+    pub fn machine_key(&self) -> String {
+        if self.name.is_empty() { format!("{}-{}", self.board, self.profile) } else { self.name.clone() }
+    }
+
+    /// The stem of the files of this configuration (`<stem>.printhor.json`...): its
+    /// [Self::machine_key] without spaces
+    pub fn file_stem(&self) -> String {
+        self.machine_key().replace(' ', "-")
+    }
+
+    /// The configuration file to keep: every value with a catalog
+    /// ([Self::to_json_with_all_values]), the overrides only without one
+    pub fn export_json(&self, catalog: Option<&Catalog>) -> String {
+        match catalog {
+            Some(catalog) => self.to_json_with_all_values(catalog),
+            None => self.to_json(),
+        }
     }
 
     /// A stable fingerprint of what the build depends on (the name excluded): a cache key
@@ -409,28 +543,7 @@ impl BuildSpec {
                 push(&mut requested, &cartesian.to_string());
             }
         }
-        let mut features = features::resolve(&catalog.crates, FIRMWARE_CRATE, &requested)?;
-        // What the features turned on require (print jobs: the SD card; the SD card: SPI), until
-        // nothing changes
-        if !board.board_features.is_empty() {
-            let requirements = auto_requirements(board);
-            for _ in 0..requirements.len() + 1 {
-                let before = requested.len();
-                for (when, required) in requirements {
-                    if when.iter().any(|f| features.has(FIRMWARE_CRATE, f)) {
-                        for r in required.iter().map(|r| r.to_string()) {
-                            if !features.has(FIRMWARE_CRATE, &r) && catalog.crates.get(FIRMWARE_CRATE).is_some_and(|c| c.features.contains_key(&r)) {
-                                push(&mut requested, &r);
-                            }
-                        }
-                    }
-                }
-                if requested.len() == before {
-                    break;
-                }
-                features = features::resolve(&catalog.crates, FIRMWARE_CRATE, &requested)?;
-            }
-        }
+        let features = resolve_with_requirements(catalog, board, &mut requested)?;
         let required = profile_required(catalog, board, profile).into_iter().collect();
         Ok(ResolvedSpec { catalog, spec: self, board, profile, requested, features, defaults, required })
     }
@@ -453,6 +566,31 @@ impl<'a> ResolvedSpec<'a> {
     pub fn is_chosen(&self, feature: &str) -> bool {
         (self.defaults.iter().any(|f| f == feature) && !self.spec.removed_features.iter().any(|f| f == feature))
             || self.spec.extra_features.iter().any(|f| f == feature)
+    }
+
+    /// What keeps each feature on: the features of the build that require it, by feature
+    /// (`with-probe`: `with-mesh-leveling`). It cannot be switched off before them. Not the
+    /// diagnostics, which go off with it ([BuildSpec::set_feature]), nor what is on only because of
+    /// another one (that one is named: `with-spi`, the print jobs). The ones nothing requires are left out
+    pub fn required_by(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for f in self.requested.iter().filter(|f| self.is_chosen(f) && !is_diagnostic(self.catalog, f)) {
+            let Ok(brought) = resolve_with_requirements(self.catalog, self.board, &mut vec![f.clone()]) else { continue };
+            for other in brought.of(FIRMWARE_CRATE).iter().filter(|o| *o != f) {
+                out.entry(other.clone()).or_default().push(f.clone());
+            }
+        }
+        out
+    }
+
+    /// Whether switching a feature off ([BuildSpec::set_feature]) does take it out of the build: not
+    /// when something else brings it. A diagnostic does not count, also when it is all that keeps
+    /// the feature on: a configuration saved with the bed mesh taken out but `debug-mesh-leveling`
+    /// in, or with the latter alone
+    pub fn can_switch_off(&self, feature: &str) -> bool {
+        let mut off = self.spec.clone();
+        off.set_feature(self.catalog, feature, false);
+        off.resolve(self.catalog).is_ok_and(|r| !r.has_feature(feature))
     }
 
     /// Whether a feature is mandatory in the profile (an entry without `# default`): read-only
@@ -590,6 +728,36 @@ impl<'a> ResolvedSpec<'a> {
         match self.effective_value(param)? {
             ParamValue::Scalar(text) => parse_number(&text),
             ParamValue::Vector(_) => None,
+        }
+    }
+
+    /// The numeric value of an axis of a vector parameter in this build
+    pub fn axis(&self, name: &str, axis: &str) -> Option<f64> {
+        self.vector(name).get(axis).copied()
+    }
+
+    /// Whether a boolean parameter is on in this build
+    pub fn flag(&self, name: &str) -> bool {
+        self.catalog
+            .param(name)
+            .and_then(|p| self.effective_value(p))
+            .is_some_and(|v| matches!(v, ParamValue::Scalar(t) if t.trim() == "true"))
+    }
+
+    /// The default of a vector parameter in this build, by axis
+    pub fn default_vector(&self, name: &str) -> Option<BTreeMap<String, String>> {
+        match self.catalog.param(name).and_then(|p| self.default_value(p))? {
+            ParamValue::Vector(values) => Some(values),
+            ParamValue::Scalar(_) => None,
+        }
+    }
+
+    /// The default of a parameter in this build as text (`axis`: of a vector parameter)
+    pub fn default_text(&self, name: &str, axis: Option<&str>) -> Option<String> {
+        match (self.catalog.param(name).and_then(|p| self.default_value(p))?, axis) {
+            (ParamValue::Scalar(text), None) => Some(text),
+            (ParamValue::Vector(mut values), Some(axis)) => values.remove(axis),
+            _ => None,
         }
     }
 
@@ -831,6 +999,14 @@ pub fn parse_number(text: &str) -> Option<f64> {
     cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// Whether two values are the same: as numbers when both are ([parse_number]), else as text
+pub fn same_value(a: &str, b: &str) -> bool {
+    match (parse_number(a), parse_number(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.trim() == b.trim(),
+    }
+}
+
 /// A value as the build reads it (`const_env` parses it as a literal of the type of the parameter): a
 /// number of a float type (`f32`, `f64`, `Real`) with its decimal point, `2000` as `2000.0`, which
 /// `const_env` would take as an integer and fail
@@ -932,6 +1108,7 @@ fn toml_string(text: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::test_support::{real_catalog, table};
     use crate::catalog::*;
     use crate::cfg::CfgExpr;
 
@@ -944,17 +1121,6 @@ pub(crate) mod tests {
         assert_eq!(env_literal("f32", "1e3"), "1e3");
         assert_eq!(env_literal("u16", "700"), "700");
         assert_eq!(env_literal("bool", "true"), "true");
-    }
-
-    fn table(features: &[(&str, &[&str])], optional: &[&str]) -> CrateFeatures {
-        CrateFeatures {
-            features: features
-                .iter()
-                .map(|(name, entries)| (name.to_string(), entries.iter().map(|e| e.to_string()).collect()))
-                .collect(),
-            optional_deps: optional.iter().map(|s| s.to_string()).collect(),
-            defaults: Default::default(),
-        }
     }
 
     fn definition(cfg: Option<&str>, default: ParamValue) -> ParamDefinition {
@@ -1349,11 +1515,6 @@ pub(crate) mod tests {
         assert_eq!(parse_number("todo!()"), None);
     }
 
-    fn real_catalog() -> Catalog {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog")
-    }
-
     /// Every board and profile builds with every parameter set: the defaults that are values are
     /// valid ones, and the computed ones (`cfg!(...)`, `todo!()`) are left out
     #[test]
@@ -1458,5 +1619,98 @@ pub(crate) mod tests {
         let mut imported = saved;
         imported.drop_default_overrides(&catalog);
         assert_eq!(imported.overrides, changes);
+    }
+
+    /// An FDM printer on the SKR Mini E3 V3, and the name of one of its f32 scalars, vectors and
+    /// booleans with a default
+    fn fdm_skr(catalog: &Catalog) -> (BuildSpec, String, String, String) {
+        let mut spec = BuildSpec::new("skr_mini_e3_v3", &catalog.board("skr_mini_e3_v3").unwrap().profiles[0].id);
+        spec.set_purpose(catalog, crate::machine::Purpose::Fdm);
+        let r = spec.resolve(catalog).unwrap();
+        let find = |kind: fn(&ParamKind) -> bool| {
+            r.params().into_iter().find(|p| kind(&p.kind) && r.default_value(p).is_some()).expect("a parameter").name.clone()
+        };
+        let scalar = find(|k| matches!(k, ParamKind::Scalar { ty } if ty == "f32"));
+        let vector = find(|k| matches!(k, ParamKind::Vector { ty } if ty == "Real"));
+        let flag = find(|k| matches!(k, ParamKind::Scalar { ty } if ty == "bool"));
+        (spec, scalar, vector, flag)
+    }
+
+    #[test]
+    fn same_values() {
+        assert!(same_value("2000", "2_000.0") && same_value(" 1.50", "1.5") && same_value("true", " true"));
+        assert!(!same_value("1.5", "1.25") && !same_value("true", "false") && !same_value("1", ""));
+    }
+
+    /// An override equal to the default (or empty) is dropped: a scalar, an axis of a vector (the
+    /// vector with its last axis)
+    #[test]
+    fn overrides_are_set_against_the_default() {
+        let mut spec = BuildSpec::new("b", "p");
+        spec.set_scalar("S", " 12 ", Some("10"));
+        assert_eq!(spec.overrides["S"], ParamValue::Scalar("12".into()));
+        spec.set_scalar("S", "10.0", Some("10"));
+        assert!(!spec.overrides.contains_key("S"));
+        spec.set_scalar("S", "10", None);
+        assert_eq!(spec.overrides["S"], ParamValue::Scalar("10".into()));
+        spec.set_scalar("S", "", None);
+        assert!(spec.overrides.is_empty());
+
+        spec.set_axis("V", "x", "80", Some("100"));
+        spec.set_axis("V", "y", "90", None);
+        assert_eq!(spec.overrides["V"], ParamValue::Vector([("x".to_string(), "80".to_string()), ("y".to_string(), "90".to_string())].into()));
+        spec.set_axis("V", "x", "100", Some("100"));
+        assert_eq!(spec.overrides["V"], ParamValue::Vector([("y".to_string(), "90".to_string())].into()));
+        spec.set_axis("V", "y", " ", None);
+        assert!(spec.overrides.is_empty());
+    }
+
+    /// A value set against the defaults of the build, and a change of a calibration test
+    #[test]
+    fn values_and_changes_against_the_build() {
+        let catalog = real_catalog();
+        let (mut spec, scalar, vector, flag) = fdm_skr(&catalog);
+        let r = spec.resolve(&catalog).unwrap();
+        let default_scalar = r.default_text(&scalar, None).unwrap();
+        let default_x = r.default_text(&vector, Some("x")).unwrap();
+        assert_eq!(r.default_vector(&vector).unwrap()["x"], default_x);
+        assert_eq!(r.default_text(&vector, None), None);
+        let default_flag = r.flag(&flag);
+
+        spec.set_number(&catalog, &scalar, None, 0.12345);
+        spec.set_number(&catalog, &vector, Some("x"), 1.5);
+        spec.set_value(&catalog, &flag, None, if default_flag { "false" } else { "true" });
+        let r = spec.resolve(&catalog).unwrap();
+        assert_eq!(r.scalar(&scalar), Some(0.1235));
+        assert_eq!(r.axis(&vector, "x"), Some(1.5));
+        assert_eq!(r.flag(&flag), !default_flag);
+        assert_eq!(spec.overrides[&scalar], ParamValue::Scalar("0.1235".into()));
+
+        // Back to the defaults: no overrides
+        spec.set_value(&catalog, &scalar, None, &default_scalar);
+        spec.set_value(&catalog, &vector, Some("x"), &default_x);
+        spec.set_value(&catalog, &flag, None, if default_flag { "true" } else { "false" });
+        assert!(spec.overrides.is_empty(), "{:?}", spec.overrides);
+
+        use crate::print_tests::ConfigChange;
+        let (s, v) = (scalar.clone().leak() as &'static str, vector.clone().leak() as &'static str);
+        spec.apply(&catalog, &ConfigChange::Axis(v, "x", 2.0));
+        spec.apply(&catalog, &ConfigChange::Scalars(vec![(s, 3.0)]));
+        assert_eq!(spec.overrides[&vector], ParamValue::Vector([("x".to_string(), "2".to_string())].into()));
+        assert_eq!(spec.overrides[&scalar], ParamValue::Scalar("3".into()));
+        spec.apply(&catalog, &ConfigChange::Scalar(s, parse_number(&default_scalar).unwrap()));
+        assert!(!spec.overrides.contains_key(&scalar));
+    }
+
+    /// The name of the files of a configuration: its name without spaces, else its board and profile
+    #[test]
+    fn file_stems_and_exports() {
+        let catalog = real_catalog();
+        let mut spec = BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
+        assert_eq!((spec.machine_key(), spec.file_stem()), ("skr_mini_e3_v3-skr_mini_e3_v3".to_string(), "skr_mini_e3_v3-skr_mini_e3_v3".to_string()));
+        spec.name = "My printer".into();
+        assert_eq!((spec.machine_key(), spec.file_stem()), ("My printer".to_string(), "My-printer".to_string()));
+        assert_eq!(spec.export_json(None), spec.to_json());
+        assert_eq!(spec.export_json(Some(&catalog)), spec.to_json_with_all_values(&catalog));
     }
 }

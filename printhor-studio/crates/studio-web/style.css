@@ -137,15 +137,22 @@ pre {
 .topbar.no-schematic {
   grid-template-columns: minmax(0, 1fr);
 }
-.schematic-toggle-icon {
+/* The toggles of the header (the 3D schematic, the console): pressed, in the accent color. Their
+   icon and the console's dot keep their size whatever the text */
+.header-toggle {
+  gap: 6px;
+}
+.header-toggle-icon {
+  flex: none;
   width: 15px;
   height: 15px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
   stroke-linejoin: round;
+  stroke-linecap: round;
 }
-.schematic-toggle.active {
+.header-toggle.active {
   border-color: var(--accent);
   color: var(--accent-strong);
 }
@@ -252,6 +259,7 @@ pre {
   white-space: nowrap;
   font-size: 0.85rem;
   transition: background 0.15s, color 0.15s;
+  position: relative;
 }
 .step:hover {
   background: var(--surface-2);
@@ -259,9 +267,6 @@ pre {
 }
 /* The name of a step, and under it "modified" (Review & build, Flash: changes not built or not on
    the board yet). As tall as the number: the subtitle never makes the header taller (U11) */
-.step {
-  position: relative;
-}
 .step-text {
   display: flex;
   flex-direction: column;
@@ -348,6 +353,17 @@ pre {
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
+/* The head buttons after Connect: park, home, Z up and down */
+.verify-bar .head-buttons {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+.verify-bar .head-buttons .btn {
+  min-height: 44px;
+  white-space: nowrap;
+}
+.verify-bar .verify-status:has(#tests-resume),
 .verify-bar .verify-status:has(#verify-resume) {
   display: flex;
   flex-wrap: nowrap;
@@ -1267,13 +1283,6 @@ main#scroller {
   border-radius: 6px;
   background: rgba(23, 32, 48, 0.85);
 }
-.btn-link {
-  border: none;
-  background: none;
-  color: var(--accent-strong);
-  padding: 0;
-  cursor: pointer;
-}
 
 .badge {
   display: inline-flex;
@@ -1339,9 +1348,12 @@ main#scroller {
 }
 
 input[type="text"],
+textarea {
+  width: 100%;
+}
+input[type="text"],
 textarea,
 select {
-  width: 100%;
   min-width: 0;
   padding: 6px 9px;
   border-radius: 7px;
@@ -1366,9 +1378,6 @@ textarea:focus {
 input::placeholder,
 textarea::placeholder {
   color: var(--faint);
-}
-select {
-  width: auto;
 }
 
 /* Switch (checkbox) */
@@ -1648,8 +1657,10 @@ div.card[role="button"]:focus-visible {
 }
 .feature label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
+  row-gap: 4px;
   cursor: pointer;
 }
 .feature code {
@@ -2393,10 +2404,6 @@ input.value.invalid {
   border-color: rgba(255, 122, 110, 0.45);
   background: var(--error-soft);
 }
-.feature label {
-  flex-wrap: wrap;
-  row-gap: 4px;
-}
 .feature label code {
   white-space: nowrap;
 }
@@ -2700,6 +2707,13 @@ input.value.invalid {
 .build-log .log-warn {
   color: var(--warn);
 }
+/* A comment of the app on the commands that follow (which test, step and what for): long, it wraps */
+.build-log .log-comment {
+  color: var(--faint);
+  font-style: italic;
+  white-space: pre-wrap;
+  margin-top: 4px;
+}
 .build-log .log-done {
   color: var(--ok);
   font-weight: 600;
@@ -2734,7 +2748,83 @@ input.value.invalid {
   color: var(--ok);
 }
 
-/* ---- Board console (Flash) ---- */
+/* ---- Board console: beside every page (a sidebar on a computer, a tab on a phone) ---- */
+
+/* The page and the console share the row between the header and the footer (both span it) */
+.app {
+  --console-w: clamp(360px, 30vw, 520px);
+}
+.app > .topbar,
+.app > .app-footer {
+  grid-column: 1 / -1;
+}
+.app > main#scroller {
+  grid-row: 2;
+  grid-column: 1;
+}
+.app.console-open {
+  grid-template-columns: minmax(0, 1fr) var(--console-w);
+}
+.console-sidebar {
+  grid-row: 2;
+  grid-column: 2;
+  display: flex;
+  min-height: 0;
+  padding: 12px max(12px, env(safe-area-inset-right)) 12px 0;
+  background: var(--bg);
+}
+/* A narrow window: the console over the page, at its right */
+@media (max-width: 1099px) {
+  .app.console-open {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .console-sidebar {
+    grid-column: 1;
+    justify-self: end;
+    z-index: 20;
+    width: min(var(--console-w), 100%);
+    padding-left: 12px;
+    border-left: 1px solid var(--border);
+    box-shadow: -12px 0 24px rgba(0, 0, 0, 0.45);
+  }
+}
+/* It fills its sidebar or tab: the connection and the settings at the top (they scroll when
+   long), the log below taking the rest, the command line at the bottom */
+.console-panel {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+}
+.console-panel .panel-head {
+  position: static;
+}
+.console-panel .panel-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.console-controls {
+  flex: 0 1 auto;
+  max-height: 55%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* A board connected: a dot on the button that shows the console */
+.console-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.console-dot.console-dot-on {
+  background: var(--ok);
+}
 .console-connect,
 .console-actions {
   margin: 10px 0 6px;
@@ -2756,10 +2846,12 @@ input.value.invalid {
   padding-left: 20px;
 }
 .console-log {
+  flex: 1 1 auto;
+  min-height: 140px;
+  max-height: none;
   margin-top: 12px;
   border-radius: 8px 8px 0 0;
   border: 1px solid var(--border);
-  max-height: 300px;
 }
 .console-input {
   margin: 0 0 4px;
@@ -3730,15 +3822,19 @@ button.info-btn::before {
 
 /* ---------- Phones: the page and the 3D schematic on two tabs, swiped between ---------- */
 
-/* The tabs side by side in a track twice as wide as the screen, the one shown in the window. While
-   swiped, the track and the bar under the tabs follow the finger (--swipe: the fraction of the width
-   moved, see glue.js); then they slide to the tab */
+/* The tabs side by side in a track as wide as the screen times their number (--tabs), the one shown
+   in the window. While swiped, the track and the bar under the tabs follow the finger (--swipe: the
+   fraction of the width moved, see glue.js); then they slide to the tab */
 .app.phone {
   --tab: 0;
+  --tabs: 3;
   --swipe: 0;
 }
 .app.phone[data-tab="1"] {
   --tab: 1;
+}
+.app.phone[data-tab="2"] {
+  --tab: 2;
 }
 /* Sideways is the tabs' gesture: the browser pans the page only up and down (and zooms). A sideways
    swipe the app does not take (one started while the page still glides after a flick: its moves are
@@ -3755,7 +3851,7 @@ button.info-btn::before {
   position: relative;
   z-index: 31;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(var(--tabs), 1fr);
   padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
   background: var(--bg-head);
   border-bottom: 1px solid var(--border);
@@ -3796,7 +3892,7 @@ button.info-btn::before {
   position: absolute;
   left: max(8px, env(safe-area-inset-left));
   bottom: -1px;
-  width: calc((100% - max(8px, env(safe-area-inset-left)) - max(8px, env(safe-area-inset-right))) / 2);
+  width: calc((100% - max(8px, env(safe-area-inset-left)) - max(8px, env(safe-area-inset-right))) / var(--tabs));
   height: 3px;
   border-radius: 3px 3px 0 0;
   background: var(--accent);
@@ -3811,9 +3907,9 @@ button.info-btn::before {
 }
 .pager-track {
   display: flex;
-  width: 200%;
+  width: calc(var(--tabs) * 100%);
   height: 100%;
-  transform: translateX(calc((var(--swipe) - var(--tab)) * 50%));
+  transform: translateX(calc((var(--swipe) - var(--tab)) * 100% / var(--tabs)));
   transition: transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
   will-change: transform;
 }
@@ -3822,7 +3918,7 @@ button.info-btn::before {
   transition: none;
 }
 .pane {
-  flex: 0 0 50%;
+  flex: 0 0 calc(100% / var(--tabs));
   min-width: 0;
   height: 100%;
 }
@@ -3830,8 +3926,18 @@ button.info-btn::before {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
 }
-.pane-3d {
+.pane-3d,
+.pane-console {
   padding: 10px max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left));
+}
+.pane-console {
+  display: flex;
+}
+/* Its scrolling parts pan up and down only, as the page (sideways is the tabs' gesture, but where
+   the log itself scrolls sideways: see swipe_owner in glue.js) */
+.app.phone .console-controls,
+.app.phone .console-log {
+  touch-action: pan-y pinch-zoom;
 }
 /* The schematic fills its tab */
 .schematic-frame {
@@ -3906,6 +4012,16 @@ button.info-btn::before {
   align-items: center;
   gap: 6px;
 }
+/* The dry run of a test (only the moves): set apart from its settings, and said in its validation */
+.tests-dry-run {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+}
+.tests-dry-run-note {
+  color: var(--accent-strong);
+}
 .tests-fields {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
@@ -3951,8 +4067,24 @@ button.info-btn::before {
 .tests-result.tests-first {
   fill: var(--accent);
 }
+.tests-wall {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+}
+.tests-wall.tests-first {
+  stroke: var(--accent);
+}
 .tests-label {
   fill: var(--text);
+}
+/* The ringing test: what is counted on the wall of each axis */
+.tests-ripples {
+  margin: 8px 0;
+  padding: 6px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
 /* The laser focus test: the bed with where the cuts go, and the cuts close up */
 .tests-laser-previews {
@@ -3999,6 +4131,12 @@ button.info-btn::before {
   margin-top: 12px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+/* Its buttons tell every value they set: several lines, never wider than the page */
+.tests-outcome .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 /* The test profile: a feature per row, what the configuration and the board have of it */
 .tests-profile td {

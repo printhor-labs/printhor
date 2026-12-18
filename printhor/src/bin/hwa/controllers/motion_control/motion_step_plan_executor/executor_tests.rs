@@ -613,7 +613,7 @@ fn the_lag_of_the_head_is_stamped_on_the_queued_plans() {
 /// that finds nothing to step stops the ticker, and the next plan queued starts it again
 #[test]
 fn the_ticker_stops_when_the_queue_runs_dry_and_starts_with_the_next_plan() {
-    assert!(<hwa::Contract as hwa::HwiContract>::TICKER_STOPS_WHEN_IDLE, "the simulator stops it");
+    const { assert!(<hwa::Contract as hwa::HwiContract>::TICKER_STOPS_WHEN_IDLE, "the simulator stops it") };
     let timer = SoftTimer::new();
     with_executor(&timer, |ex| {
         assert_eq!(ex.ticker, TickerState::Off, "a new executor: paused");

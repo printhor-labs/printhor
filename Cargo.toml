@@ -29,6 +29,9 @@ exclude = [
 license = "MIT"
 
 [workspace.lints.clippy]
+# no_std crates without an error type of their own: a failure is reported (logged) where it
+# happens, and `Err(())` only tells the caller that it failed
+result_unit_err = "allow"
 [workspace.lints.rust]
 [workspace.lints.rustdoc]
 

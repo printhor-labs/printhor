@@ -87,6 +87,20 @@ pub fn take_deployed_while_moving() -> bool {
     DEPLOYED_WHILE_MOVING.swap(false, core::sync::atomic::Ordering::Relaxed)
 }
 
+/// The angles commanded to the probe, each one with the positions of the motors (steps) then:
+/// what the integration scenarios check of the order of the probe commands and the moves
+#[cfg(all(test, feature = "native"))]
+type ProbeCommand = (u16, [i64; printhor_hwi_native::simulation::NUM_AXES]);
+#[cfg(all(test, feature = "native"))]
+static PROBE_COMMANDS: std::sync::Mutex<alloc::vec::Vec<ProbeCommand>> = std::sync::Mutex::new(alloc::vec::Vec::new());
+
+/// The angles commanded to the probe since the last call, with the positions of the motors then
+/// (see [PROBE_COMMANDS])
+#[cfg(all(test, feature = "native"))]
+pub fn take_probe_commands() -> alloc::vec::Vec<ProbeCommand> {
+    PROBE_COMMANDS.lock().map(|mut c| core::mem::take(&mut *c)).unwrap_or_default()
+}
+
 /// The `GenericServoController` structure is responsible for managing a servo motor
 /// using an interrupt-controlled PWM (Pulse Width Modulation) channel.
 /// It provides methods to control the angle of the servo and implements the `ProbeTrait` for additional probe-related actions.
@@ -127,6 +141,10 @@ where
         #[cfg(all(test, feature = "with-motion"))]
         if hwa::controllers::motion_control::STEP_DRIVER.is_busy() {
             DEPLOYED_WHILE_MOVING.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(all(test, feature = "native"))]
+        if let Ok(mut commands) = PROBE_COMMANDS.lock() {
+            commands.push((angle, printhor_hwi_native::simulation::motor_position()));
         }
         {
             let max_duty = self.servo.apply(|servo| servo.get_max_duty());
@@ -172,7 +190,7 @@ where
     <H::Resource as Pwm>::Duty: Into<u32> + From<u16> + Copy,
 {
     fn clone(&self) -> Self {
-        Self::new(self.servo.clone(), self.channel.clone())
+        Self::new(self.servo.clone(), self.channel)
     }
 }
 

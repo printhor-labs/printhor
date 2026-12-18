@@ -236,6 +236,12 @@ impl MultiTimer {
     }
 }
 
+impl Default for MultiTimer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Represents a planner to manage steps for multiple stepper channels uniformly.
 ///
 /// It can distribute pulse trains uniformly over multiple channels, acting like reloading timers.
@@ -597,6 +603,13 @@ impl StepPlan {
     }
 }
 
+#[cfg(not(feature = "with-motion-broadcast"))]
+impl Default for StepPlan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,10 +629,10 @@ mod tests {
     fn run_plan_count_x(plan: &mut StepPlan, step_width: u32) -> u32 {
         let mut count = 0u32;
         while plan.ref_time_us < plan.interval_width {
-            if let Some(ch) = plan.next(step_width) {
-                if ch.contains(CoordSel::X) {
-                    count += 1;
-                }
+            if let Some(ch) = plan.next(step_width)
+                && ch.contains(CoordSel::X)
+            {
+                count += 1;
             }
         }
         count
@@ -676,10 +689,10 @@ mod tests {
         let mut fired = 0u32;
         let mut ticks = 0u32;
         while ticks < 100 || plan.has_pending_steps() {
-            if let Some(ch) = plan.next(10) {
-                if ch.contains(CoordSel::X) {
-                    fired += 1;
-                }
+            if let Some(ch) = plan.next(10)
+                && ch.contains(CoordSel::X)
+            {
+                fired += 1;
             }
             ticks += 10;
             assert!(ticks < 1000, "must terminate");

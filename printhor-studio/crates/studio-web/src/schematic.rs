@@ -14,7 +14,8 @@
 //! offline like the rest of the PWA.
 
 use leptos::prelude::*;
-use studio_core::geometry;
+use studio_core::format::trimmed;
+use studio_core::geometry::{self, XYZ};
 use studio_core::machine::{Kinematics, MachineGeometry, Purpose, targets};
 use studio_core::print_tests::Part;
 use wasm_bindgen::JsCast;
@@ -194,12 +195,6 @@ fn grid_step(extent: f64) -> f64 {
     [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * magnitude).find(|s| *s >= raw).unwrap_or(10.0 * magnitude)
 }
 
-fn fmt_mm(v: f64) -> String {
-    if (v - v.round()).abs() < 0.05 { format!("{v:.0}") } else { format!("{v:.1}") }
-}
-
-const XYZ: [&str; 3] = ["x", "y", "z"];
-
 /// The closest zoom on the tool
 const MAX_ZOOM: f64 = 16.0;
 
@@ -308,7 +303,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
         let edges = !volume_drawn;
         let mut grid = Item::new(
             if robot { "sx-grid sx-grid-ground" } else { "sx-grid" },
-            t!("Floor grid, from the offset to origin: a line every {step} mm", step = fmt_mm(step)),
+            t!("Floor grid, from the offset to origin: a line every {step} mm", step = trimmed(step, 1)),
             None,
         )
         .pointer_only();
@@ -332,7 +327,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
     // --- The world (above), a box; its edges on the minimum side lead to the offset to origin, the
     // others to the margin after the area
     let extent: P3 = std::array::from_fn(|i| soft_max[i] - travel_min[i]);
-    let world_title = t!("World: {x} × {y} × {z} mm, from its corner 0, 0, 0 (left, front, bottom): the operating area at the offset to origin, plus the margins after it", x = fmt_mm(extent[0]), y = fmt_mm(extent[1]), z = fmt_mm(extent[2]));
+    let world_title = t!("World: {x} × {y} × {z} mm, from its corner 0, 0, 0 (left, front, bottom): the operating area at the offset to origin, plus the margins after it", x = trimmed(extent[0], 1), y = trimmed(extent[1], 1), z = trimmed(extent[2], 1));
     let mut volume = Item::new(
         "sx-world",
         t!("{world}. This side: the offset to origin", world = world_title.clone()),
@@ -372,7 +367,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
         let p = size;
         let mut frame = Item::new(
             "sx-printable",
-            t!("Operating area: {x} × {y} × {z} mm", x = fmt_mm(p[0]), y = fmt_mm(p[1]), z = fmt_mm(p[2])),
+            t!("Operating area: {x} × {y} × {z} mm", x = trimmed(p[0], 1), y = trimmed(p[1], 1), z = trimmed(p[2], 1)),
             printable_target(),
         );
         if g.axes[2] && p[2] > 0.0 {
@@ -389,7 +384,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
             Purpose::Robot | Purpose::RobotArm => t!("Operating area"),
         };
         labels.push(
-            Item::new("sx-printable", t!("Operating area: {x} × {y} × {z} mm", x = fmt_mm(p[0]), y = fmt_mm(p[1]), z = fmt_mm(p[2])), printable_target())
+            Item::new("sx-printable", t!("Operating area: {x} × {y} × {z} mm", x = trimmed(p[0], 1), y = trimmed(p[1], 1), z = trimmed(p[2], 1)), printable_target())
                 .with([Shape::Label { at: [pmax[0], pmin[1], if g.axes[2] { pmax[2] } else { pmin[2] }], out: [1.0, -1.0, 1.0], text: name }]),
         );
     }
@@ -636,14 +631,14 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
             if value.abs() < 1e-9 {
                 continue;
             }
-            let title = t!("Tool to probe offset {axis}: {value} mm", axis = XYZ[axis].to_uppercase(), value = fmt_mm(value));
+            let title = t!("Tool to probe offset {axis}: {value} mm", axis = XYZ[axis].to_uppercase(), value = trimmed(value, 1));
             let target = Some(param_or(targets::PROBE_OFFSET, Some(XYZ[axis]), offsets_panel()));
             items.push(Item::new("sx-offset", title.clone(), target.clone()).with([dashed(a, b)]));
             // Its value, once zoomed in enough to read it
             let label_at = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0];
             items.push(
                 Item::new("sx-offset", title, target)
-                    .with([text(label_at, format!("\u{394}{} {}", XYZ[axis], fmt_mm(value)), "start")])
+                    .with([text(label_at, format!("\u{394}{} {}", XYZ[axis], trimmed(value, 1)), "start")])
                     .shown_from_zoom(2.0),
             );
         }
@@ -651,7 +646,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
             Item::new(
                 "sx-probe",
                 if g.has_param(targets::PROBE_OFFSET) {
-                    t!("Probe: X {x} Y {y} Z {z} mm from the tool tip (tool to probe offset, M851)", x = fmt_mm(o[0]), y = fmt_mm(o[1]), z = fmt_mm(o[2]))
+                    t!("Probe: X {x} Y {y} Z {z} mm from the tool tip (tool to probe offset, M851)", x = trimmed(o[0], 1), y = trimmed(o[1], 1), z = trimmed(o[2], 1))
                 } else {
                     t!("Probe: at the tool tip by default. This board has no build-time tool to probe offset for this kinematics: set it at runtime with M851 (and M500)")
                 },
@@ -663,7 +658,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
         // The offsets in one label; zoomed in, the per-axis labels replace it
         items.push(
             Item::new("sx-probe", t!("Tool to probe offset (X / Y / Z, mm)"), Some(param_or(targets::PROBE_OFFSET, None, offsets_panel())))
-                .with([text([p[0] + 0.03 * s, p[1], p[2] + 0.05 * s], t!("probe {x} / {y} / {z}", x = fmt_mm(o[0]), y = fmt_mm(o[1]), z = fmt_mm(o[2])), "start")])
+                .with([text([p[0] + 0.03 * s, p[1], p[2] + 0.05 * s], t!("probe {x} / {y} / {z}", x = trimmed(o[0], 1), y = trimmed(o[1], 1), z = trimmed(o[2], 1)), "start")])
                 .hidden_from_zoom(2.0),
         );
     }
@@ -683,12 +678,12 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
             if value.abs() < 1e-9 {
                 continue;
             }
-            let title = t!("Laser/spindle tool offset {axis}: {value} mm", axis = XYZ[axis].to_uppercase(), value = fmt_mm(value));
+            let title = t!("Laser/spindle tool offset {axis}: {value} mm", axis = XYZ[axis].to_uppercase(), value = trimmed(value, 1));
             items.push(Item::new("sx-offset", title.clone(), target(Some(XYZ[axis]))).with([dashed(a, b)]));
             let label_at = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0];
             items.push(
                 Item::new("sx-offset", title, target(Some(XYZ[axis])))
-                    .with([text(label_at, format!("\u{394}{} {}", XYZ[axis], fmt_mm(value)), "start")])
+                    .with([text(label_at, format!("\u{394}{} {}", XYZ[axis], trimmed(value, 1)), "start")])
                     .shown_from_zoom(2.0),
             );
         }
@@ -698,8 +693,8 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
             Item::new(
                 "sx-laser",
                 match probe {
-                    Some(_) => t!("Laser/spindle: its tip X {x} Y {y} Z {z} mm from the probe (laser/spindle tool offset, M218). Selected with T1, the G-code positions are those of its tip", x = fmt_mm(o[0]), y = fmt_mm(o[1]), z = fmt_mm(o[2])),
-                    None => t!("Laser/spindle: its tip X {x} Y {y} Z {z} mm from the nozzle tip (laser/spindle tool offset, M218). Selected with T1, the G-code positions are those of its tip", x = fmt_mm(o[0]), y = fmt_mm(o[1]), z = fmt_mm(o[2])),
+                    Some(_) => t!("Laser/spindle: its tip X {x} Y {y} Z {z} mm from the probe (laser/spindle tool offset, M218). Selected with T1, the G-code positions are those of its tip", x = trimmed(o[0], 1), y = trimmed(o[1], 1), z = trimmed(o[2], 1)),
+                    None => t!("Laser/spindle: its tip X {x} Y {y} Z {z} mm from the nozzle tip (laser/spindle tool offset, M218). Selected with T1, the G-code positions are those of its tip", x = trimmed(o[0], 1), y = trimmed(o[1], 1), z = trimmed(o[2], 1)),
                 },
                 target(None),
             )
@@ -708,7 +703,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
         );
         items.push(
             Item::new("sx-laser", t!("Laser/spindle tool offset (X / Y / Z, mm)"), target(None))
-                .with([text([p[0] + 0.03 * s, p[1], p[2] + 0.05 * s], t!("laser/spindle {x} / {y} / {z}", x = fmt_mm(o[0]), y = fmt_mm(o[1]), z = fmt_mm(o[2])), "start")])
+                .with([text([p[0] + 0.03 * s, p[1], p[2] + 0.05 * s], t!("laser/spindle {x} / {y} / {z}", x = trimmed(o[0], 1), y = trimmed(o[1], 1), z = trimmed(o[2], 1)), "start")])
                 .hidden_from_zoom(2.0),
         );
     }
@@ -721,7 +716,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
         items.push(
             Item::new(
                 "sx-probe-point",
-                t!("Z probe point: X {x} Y {y} (where the probe homes Z)", x = fmt_mm(zp[0]), y = fmt_mm(zp[1])),
+                t!("Z probe point: X {x} Y {y} (where the probe homes Z)", x = trimmed(zp[0], 1), y = trimmed(zp[1], 1)),
                 Some(Target::param(geometry::Z_PROBE_POINT, None)),
             )
             .with([
@@ -739,7 +734,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
         items.push(
             Item::new(
                 "sx-homing",
-                t!("Offset to origin: X {x} Y {y} Z {z}, from the corner of the operating area to the corner 0, 0, 0 of the world", x = fmt_mm(g.min[0]), y = fmt_mm(g.min[1]), z = fmt_mm(g.min[2])),
+                t!("Offset to origin: X {x} Y {y} Z {z}, from the corner of the operating area to the corner 0, 0, 0 of the world", x = trimmed(g.min[0], 1), y = trimmed(g.min[1], 1), z = trimmed(g.min[2], 1)),
                 Some(param_or(targets::HOMING_POINT, None, geometry_panel())),
             )
             .with([Shape::Arrow { a: world_origin, b: corner }]),
@@ -751,7 +746,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
     // The mark for the pointer, its label for everyone
     {
         let ho = g.home_offset;
-        let title = t!("Logical origin (X0 Y0 Z0 of the G-code), where the coordinates under the pointer start: the corner of the operating area moved by the home offset X {x} Y {y} Z {z}", x = fmt_mm(ho[0]), y = fmt_mm(ho[1]), z = fmt_mm(ho[2]));
+        let title = t!("Logical origin (X0 Y0 Z0 of the G-code), where the coordinates under the pointer start: the corner of the operating area moved by the home offset X {x} Y {y} Z {z}", x = trimmed(ho[0], 1), y = trimmed(ho[1], 1), z = trimmed(ho[2], 1));
         let target = Some(param_or(targets::HOME_OFFSET, None, geometry_panel()));
         let mut mark = Item::new("sx-logical-origin", title.clone(), target.clone()).pointer_only();
         if ho.iter().any(|v| v.abs() > 1e-9) {
@@ -820,7 +815,7 @@ fn scene(g: &MachineGeometry, previews: &[TestPreview]) -> Scene {
             match part {
                 Part::Sheet { min, max } => {
                     let (a, b) = (fu(*min), fu(*max));
-                    layers[0].push(Item::new("sx-test-sheet", t!("{test}: the sheet of material, {thickness} mm", test = p.title.clone(), thickness = fmt_mm(max[2] - min[2])), target()).pointer_only().with(cuboid(a, b, "sx-test-face")));
+                    layers[0].push(Item::new("sx-test-sheet", t!("{test}: the sheet of material, {thickness} mm", test = p.title.clone(), thickness = trimmed(max[2] - min[2], 1)), target()).pointer_only().with(cuboid(a, b, "sx-test-face")));
                 }
                 Part::Block { min, max, result } => {
                     let (a, b) = (fu(*min), fu(*max));

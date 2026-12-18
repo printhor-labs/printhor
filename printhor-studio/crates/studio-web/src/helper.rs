@@ -23,7 +23,10 @@ use studio_core::helper::{
 use studio_core::validate;
 
 use crate::app::{LoadedFile, Studio, use_studio};
+use crate::log::{LogBuffer, LogView};
+use crate::pages::RouteLink;
 use crate::route::{Route, Step};
+use crate::ui::ActButton;
 use crate::{glue, storage};
 
 /// Lines kept in the log view
@@ -59,7 +62,7 @@ pub struct Helper {
     pub catalog_note: RwSignal<Option<(bool, String)>>,
     /// The build shown (running or the last one)
     pub build: RwSignal<Option<BuildStatus>>,
-    pub log: RwSignal<Vec<String>>,
+    pub log: LogBuffer<()>,
     /// Why the helper refused the last build request
     pub refusal: RwSignal<Option<ApiError>>,
     /// The disk space of the sandbox, once measured
@@ -94,7 +97,7 @@ impl Helper {
             link: RwSignal::new(Link::Idle),
             catalog_note: RwSignal::new(None),
             build: RwSignal::new(None),
-            log: RwSignal::new(Vec::new()),
+            log: LogBuffer::capped(MAX_LINES),
             refusal: RwSignal::new(None),
             usage: RwSignal::new(None),
             sandbox_busy: RwSignal::new(None),
@@ -258,7 +261,7 @@ pub async fn connect(studio: Studio, quiet: bool) {
     if let Some(current) = current {
         let same = helper.build.with_untracked(|b| b.as_ref().is_some_and(|b| b.id == current.id));
         if !same {
-            helper.log.set(Vec::new());
+            helper.log.clear();
             helper.seen.set_value(0);
         }
         helper.build.set(Some(current.clone()));
@@ -353,7 +356,7 @@ pub fn start_build(studio: Studio) {
             Ok(reply) if reply.status == 202 => match serde_json::from_str::<BuildStatus>(&reply.body) {
                 Ok(status) => {
                     helper.stop_stream();
-                    helper.log.set(Vec::new());
+                    helper.log.clear();
                     helper.seen.set_value(0);
                     let id = status.id.clone();
                     helper.build.set(Some(status));
@@ -371,7 +374,7 @@ pub fn start_build(studio: Studio) {
                             && helper.build.with_untracked(|b| b.as_ref().is_none_or(|b| b.id != running.id))
                         {
                             helper.stop_stream();
-                            helper.log.set(Vec::new());
+                            helper.log.clear();
                             helper.seen.set_value(0);
                             let id = running.id.clone();
                             helper.build.set(Some(running));
@@ -499,7 +502,7 @@ pub fn run_probe_rs(studio: Studio, board: String, firmware: Arc<Vec<u8>>) {
             {
                 helper.probe_progress.set(Some(progress));
             }
-            gloo_sleep(250).await;
+            glue::sleep(250).await;
         }
     });
     spawn_local(async move {
@@ -638,12 +641,18 @@ fn SandboxPanel() -> impl IntoView {
             </summary>
             {parts}
             <div class="row-actions">
-                <button class="btn btn-small" id="sandbox-measure" disabled=busy title=busy_reason on:click=move |_| {
-                    confirm.set(None);
-                    load_usage(studio);
-                }>
-                    {move || if helper.sandbox_busy.get().as_deref() == Some("measure") { t!("Measuring\u{2026}") } else { t!("Measure again") }}
-                </button>
+                <ActButton
+                    class="btn btn-small"
+                    id="sandbox-measure"
+                    label=t!("Measure again")
+                    busy_label=t!("Measuring\u{2026}")
+                    busy=Signal::derive(move || helper.sandbox_busy.get().as_deref() == Some("measure"))
+                    blocked=Signal::derive(busy_reason)
+                    on_click=move |_| {
+                        confirm.set(None);
+                        load_usage(studio);
+                    }
+                />
             </div>
             {move || helper.is_building().then(|| view! { <p class="small muted">{t!("Cleaning waits until the build ends.")}</p> })}
             {move || helper.sandbox_note.get().map(|(ok, text)| view! {
@@ -680,16 +689,7 @@ fn follow(studio: Studio, id: &str) {
             }
             if !lines.is_empty() {
                 helper.seen.update_value(|n| *n += lines.len());
-                helper.log.update(|log| {
-                    let room = MAX_LINES.saturating_sub(log.len());
-                    if lines.len() > room && room > 0 {
-                        lines.truncate(room - 1);
-                        lines.push(t!("\u{2026} (the rest of the log is not shown)"));
-                    } else {
-                        lines.truncate(room);
-                    }
-                    log.extend(lines);
-                });
+                helper.log.extend((), lines, || t!("\u{2026} (the rest of the log is not shown)"));
             }
             if let Some(status) = status {
                 helper.build.set(Some(status));
@@ -705,9 +705,9 @@ fn follow(studio: Studio, id: &str) {
                 Some(BuildState::Running) => {
                     // The stream broke (the helper stopped?): check, and resume if it still runs
                     let reason = error.unwrap_or_else(|| t!("the stream ended"));
-                    helper.log.update(|l| l.push(t!("(lost the helper: {reason})", reason = reason)));
+                    helper.log.push((), t!("(lost the helper: {reason})", reason = reason));
                     spawn_local(async move {
-                        gloo_sleep(1500).await;
+                        glue::sleep(1500).await;
                         connect(studio, true).await;
                     });
                 }
@@ -716,15 +716,6 @@ fn follow(studio: Studio, id: &str) {
         },
     );
     helper.stop.set_value(Some(stop));
-}
-
-async fn gloo_sleep(ms: i32) {
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Some(window) = web_sys::window() {
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
-        }
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
 /// Brings the ELF of a successful build to the Flash step
@@ -741,7 +732,7 @@ async fn fetch_elf(studio: Studio) {
             studio.firmware.set(Some(LoadedFile { name, bytes: Arc::new(bytes), fingerprint: Some(status.fingerprint.clone()) }));
             studio.notify(t!("Firmware built: it is ready on the Flash step"));
         }
-        Err(error) => helper.log.update(|l| l.push(t!("Could not fetch the firmware: {error}", error = error))),
+        Err(error) => helper.log.push((), t!("Could not fetch the firmware: {error}", error = error)),
     }
 }
 
@@ -917,15 +908,15 @@ pub fn HelperCard() -> impl IntoView {
                 <p class=if ok { "small muted helper-message" } else { "small note helper-message" }>{text}</p>
             })}
             <div class="row-actions helper-actions">
-                <button
+                <ActButton
                     class="btn btn-primary"
                     id="helper-build"
-                    disabled=move || blocker().is_some()
-                    title=blocker
-                    on:click=move |_| start_build(studio)
-                >
-                    {move || if helper.is_building() { t!("Building\u{2026}") } else { t!("Build firmware") }}
-                </button>
+                    label=t!("Build firmware")
+                    busy_label=t!("Building\u{2026}")
+                    busy=Signal::derive(move || helper.is_building())
+                    blocked=Signal::derive(blocker)
+                    on_click=move |_| start_build(studio)
+                />
                 <button class="btn" id="helper-disconnect" on:click=move |_| disconnect(studio)>
                     {t!("Disconnect")}
                 </button>
@@ -992,12 +983,6 @@ pub fn BuildRun() -> impl IntoView {
     if let Ok(handle) = set_interval_with_handle(move || now.set(js_sys::Date::now()), Duration::from_secs(1)) {
         on_cleanup(move || handle.clear());
     }
-    let log_ref = NodeRef::<leptos::html::Div>::new();
-    Effect::new(move |_| {
-        if let Some(element) = log_ref.get() {
-            glue::follow_tail(&element);
-        }
-    });
     let state = move || helper.build.with(|b| b.as_ref().map(|b| b.state));
     let running = move || state() == Some(BuildState::Running);
     let elapsed = move || {
@@ -1043,17 +1028,9 @@ pub fn BuildRun() -> impl IntoView {
                     {if loaded { t!("loaded for flashing") } else { t!("fetching\u{2026}") }}
                 </p>
                 <div class="row-actions">
-                    <a
-                        class="btn btn-primary"
-                        id="build-to-flash"
-                        href=Route::step(Step::Flash).href()
-                        on:click=move |ev| {
-                            ev.prevent_default();
-                            studio.navigate(Route::step(Step::Flash));
-                        }
-                    >
+                    <RouteLink route=Route::step(Step::Flash) id="build-to-flash" class="btn btn-primary">
                         {t!("Continue to Flash")}
-                    </a>
+                    </RouteLink>
                     <button
                         class="btn"
                         disabled=!loaded
@@ -1096,17 +1073,7 @@ pub fn BuildRun() -> impl IntoView {
                         {t!("Built from an earlier configuration: build again to include the latest changes.")}
                     </p>
                 </Show>
-                <div class="build-log" id="build-log" node_ref=log_ref role="log">
-                    <For
-                        each=move || 0..helper.log.with(|l| l.len())
-                        key=|i| *i
-                        children=move |i| {
-                            let text = helper.log.with_untracked(|l| l.get(i).cloned().unwrap_or_default());
-                            let class = line_class(&text);
-                            view! { <div class=class>{text}</div> }
-                        }
-                    />
-                </div>
+                <LogView id="build-log" class="build-log" log=helper.log show=|line| (line_class(&line.text), line.text.clone()) />
                 {failure}
                 {firmware}
             </div>

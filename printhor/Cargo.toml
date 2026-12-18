@@ -470,6 +470,7 @@ mks_robin_nano_fdm = [
     "mks_robin_nano_base",
     "cartessian-fdm",
     "with-fan-extra-1", # default
+    "with-probe", # default: on its own too, without the bed mesh
     "with-mesh-leveling", # default
 ]
 
@@ -504,6 +505,7 @@ mks_robin_nano_v1_2_fdm = [
     "mks_robin_nano_v1_2_base",
     "cartessian-fdm",
     "with-fan-extra-1", # default
+    "with-probe", # default: on its own too, without the bed mesh
     "with-mesh-leveling", # default
 ]
 

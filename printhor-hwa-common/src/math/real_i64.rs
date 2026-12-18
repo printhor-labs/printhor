@@ -587,7 +587,7 @@ impl Real {
     fn quadrant(self) -> (i64, u8) {
         let mut angle = self.to_bits();
         // [-π, π]: |angle|·2^29 fits Q2.61
-        if angle > PI_RAW || angle < -PI_RAW {
+        if !(-PI_RAW..=PI_RAW).contains(&angle) {
             angle %= TWO_PI_RAW;
             if angle > PI_RAW {
                 angle -= TWO_PI_RAW;

@@ -520,7 +520,7 @@ pub fn param_choices(name: &str) -> Option<&'static [Choice]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Catalog;
+    use crate::test_support::real_catalog;
     use crate::catalog::ParamKind;
     use std::collections::BTreeSet;
 
@@ -532,11 +532,6 @@ mod tests {
         assert_eq!(Derived::MmPerStep.format(1.0 / 93.0), "0.010753");
         assert_eq!(Derived::StepsPerMm.format(80.0), "80");
         assert_eq!(Derived::StepsPerMm.format(93.5), "93.5");
-    }
-
-    fn real_catalog() -> Catalog {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog")
     }
 
     #[test]

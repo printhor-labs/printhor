@@ -209,13 +209,10 @@ impl MockedTmc2209 {
             Ok(tmc2209::reg::Address::CHOPCONF) => self.chopconf,
             Ok(tmc2209::reg::Address::GSTAT) => self.gstat,
             Ok(tmc2209::reg::Address::IFCNT) => self.ifcnt as u32,
-            Ok(tmc2209::reg::Address::DRV_STATUS) => {
-                if INJECTED[slot].load(Ordering::Acquire) & INJECT_FAULT != 0 {
+            Ok(tmc2209::reg::Address::DRV_STATUS)
+                if INJECTED[slot].load(Ordering::Acquire) & INJECT_FAULT != 0 => {
                     DRV_STATUS_OT
-                } else {
-                    0
                 }
-            }
             _ => 0,
         }
     }
@@ -367,8 +364,12 @@ mod tests {
     use super::*;
     use hwa::traits::TrinamicUartTrait;
 
-    // The injected conditions are global: the tests using them run one at a time
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // The injected conditions are global: the tests using them run one at a time (an async lock:
+    // it is held across the awaits of the test)
+    static SERIAL: embassy_sync::mutex::Mutex<
+        embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+        (),
+    > = embassy_sync::mutex::Mutex::new(());
 
     async fn read<R: tmc2209::ReadableRegister>(uart: &mut MockedTrinamicUart) -> Option<R> {
         uart.write(tmc2209::read_request::<R>(0).bytes()).await.ok()?;
@@ -387,7 +388,7 @@ mod tests {
 
     #[futures_test::test]
     async fn configuration_is_read_back() {
-        let _guard = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = SERIAL.lock().await;
         trinamic_clear_injections();
         let mut uart = MockedTrinamicUart::new();
         assert_eq!(uart.write(&[0u8; 4]).await, Err(SerialError::Framing));
@@ -421,7 +422,7 @@ mod tests {
 
     #[futures_test::test]
     async fn injected_conditions() {
-        let _guard = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = SERIAL.lock().await;
         trinamic_clear_injections();
         let mut uart = MockedTrinamicUart::new();
         uart.select_stepper_of_axis(CoordSel::X).unwrap();

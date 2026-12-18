@@ -127,7 +127,7 @@ pub(crate) struct Head {
 impl Head {
     /// The DIR pins low: the motors wired the other way round go forward
     pub(crate) fn new() -> Self {
-        let inverted = <hwa::Contract as hwa::HwiContract>::STEPPER_DIR_INVERTED.bits() as u16;
+        let inverted = <hwa::Contract as hwa::HwiContract>::STEPPER_DIR_INVERTED.bits_u16();
         Self {
             forward: core::array::from_fn(|m| inverted & (1 << (m + 2)) != 0),
             position: [0; 4],
@@ -136,15 +136,15 @@ impl Head {
 
     pub(crate) fn output(&mut self, output: &Output) {
         if let Output::Direction(forward, mask) = output {
-            for m in motors(mask.bits() as u16) {
-                self.forward[m] = forward.bits() as u16 & (1 << (m + 2)) != 0;
+            for m in motors(mask.bits_u16()) {
+                self.forward[m] = forward.bits_u16() & (1 << (m + 2)) != 0;
             }
         }
     }
 
     /// DIR pins written by the train (high: forward, but for the motors wired the other way round)
     fn pins(&mut self, mask: u16, high: u16) {
-        let inverted = <hwa::Contract as hwa::HwiContract>::STEPPER_DIR_INVERTED.bits() as u16;
+        let inverted = <hwa::Contract as hwa::HwiContract>::STEPPER_DIR_INVERTED.bits_u16();
         for m in motors(mask) {
             self.forward[m] = (high ^ inverted) & (1 << (m + 2)) != 0;
         }
@@ -294,7 +294,7 @@ pub(crate) fn ticker(plans: &[StepPlan]) -> Played {
             played.outputs.push((tick, *output));
         }
         if let Some(channels) = stepped {
-            let bits = channels.bits() as u16 & MOTOR_BITS;
+            let bits = channels.bits_u16() & MOTOR_BITS;
             if bits != 0 {
                 played.steps.push((tick, bits, head.step(bits)));
                 played.at.push(at);

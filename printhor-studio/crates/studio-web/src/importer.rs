@@ -5,7 +5,6 @@
 //! (first: what does not match will not work as wired), the parameters, the features, and what is
 //! not carried over.
 
-use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use std::sync::Arc;
@@ -16,30 +15,21 @@ use wasm_bindgen::JsCast;
 
 use crate::app::use_studio;
 use crate::glue;
+use crate::ui::{HeaderDialogButton, Modal};
 use crate::route::{Route, Step};
 
 /// The header button (beside the prebuilt firmwares) and its dialog
 #[component]
 pub fn ImportButton() -> impl IntoView {
-    let open = RwSignal::new(false);
     view! {
-        <button
-            class="btn btn-small import-open"
+        <HeaderDialogButton
             id="import-open"
+            class="btn btn-small import-open"
             title=t!("Import the settings of a machine from its Klipper (printer.cfg) or Marlin (Configuration.h) configuration")
-            on:click=move |_| open.set(true)
-        >
-            // A narrow header shows the short label, to keep the three buttons on one line
-            <span class="label-long">{t!("\u{2b06} Import Klipper / Marlin")}</span>
-            <span class="label-short">{t!("\u{2b06} Import")}</span>
-        </button>
-        // In the body, not in the header: its stacking context (and, on a phone, the transform of the
-        // pager it is in) would put the dialog under the footer bar
-        <Show when=move || open.get()>
-            <Portal>
-                <ImportDialog open=open />
-            </Portal>
-        </Show>
+            long=t!("\u{2b06} Import Klipper / Marlin")
+            short=t!("\u{2b06} Import")
+            dialog=|open| view! { <ImportDialog open=open /> }
+        />
     }
 }
 
@@ -428,63 +418,54 @@ fn ImportDialog(open: RwSignal<bool>) -> impl IntoView {
 
     let can_import = move || applied.with(|a| matches!(a, Some(Ok(_))));
 
-    view! {
-        <div class="modal-backdrop" on:click=move |_| close()>
-            <div
-                class="modal panel import-modal"
-                id="import-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="import-title"
-                tabindex="-1"
-                on:click=|ev| ev.stop_propagation()
-                on:keydown=move |ev| {
-                    if ev.key() == "Escape" {
-                        close();
+    let footer = view! {
+        <footer class="modal-foot">
+            <div class="row-actions modal-actions">
+                <button
+                    class="btn btn-primary"
+                    id="import-apply"
+                    disabled=move || !can_import()
+                    title=move || match applied.get() {
+                        Some(Ok(_)) => None,
+                        Some(Err(e)) => Some(e),
+                        None => Some(t!("Choose the files of the configuration first.")),
                     }
-                }
-            >
-                <div class="panel-head modal-head">
-                    <h2 id="import-title">{t!("Import a Klipper or Marlin configuration")}</h2>
-                    <button class="btn btn-small" aria-label=t!("Close") on:click=move |_| close()>"\u{2715}"</button>
-                </div>
-                <div class="panel-body import-body">
-                    <p class="muted small">
-                        {t!("Klipper: printer.cfg (and the files it includes, to read them too). Marlin: Configuration.h and Configuration_adv.h. Importing replaces the configuration being edited with one for the board picked, with the settings of the files.")}
-                    </p>
-                    <label class="btn import-pick">
-                        <input
-                            type="file"
-                            id="import-files"
-                            multiple=true
-                            accept=".cfg,.h,.conf,.txt,text/plain"
-                            on:change=on_files
-                        />
-                        {move || if reading.get() { t!("Reading\u{2026}") } else { t!("Choose the files\u{2026}") }}
-                    </label>
-                    {move || error.get().map(|e| view! { <p class="field-error small">{e}</p> })}
-                    {summary}
-                    {report}
-                </div>
-                <footer class="modal-foot">
-                    <div class="row-actions modal-actions">
-                        <button
-                            class="btn btn-primary"
-                            id="import-apply"
-                            disabled=move || !can_import()
-                            title=move || match applied.get() {
-                                Some(Ok(_)) => None,
-                                Some(Err(e)) => Some(e),
-                                None => Some(t!("Choose the files of the configuration first.")),
-                            }
-                            on:click=do_import
-                        >
-                            {t!("Import")}
-                        </button>
-                        <button class="btn" on:click=move |_| close()>{t!("Cancel")}</button>
-                    </div>
-                </footer>
+                    on:click=do_import
+                >
+                    {t!("Import")}
+                </button>
+                <button class="btn" on:click=move |_| close()>{t!("Cancel")}</button>
             </div>
-        </div>
+        </footer>
+    }
+    .into_any();
+
+    view! {
+        <Modal
+            name="import"
+            title=t!("Import a Klipper or Marlin configuration")
+            class="modal panel import-modal"
+            body="panel-body import-body"
+            on_close=move |_| close()
+            footer=footer
+        >
+            <p class="muted small">
+                {t!("Klipper: printer.cfg (and the files it includes, to read them too). Marlin: Configuration.h and Configuration_adv.h. Importing replaces the configuration being edited with one for the board picked, with the settings of the files.")}
+            </p>
+            <label class="btn import-pick">
+                <input
+                    type="file"
+                    id="import-files"
+                    multiple=true
+                    accept=".cfg,.h,.conf,.txt,text/plain"
+                    on:change=on_files
+                />
+                {move || if reading.get() { t!("Reading\u{2026}") } else { t!("Choose the files\u{2026}") }}
+            </label>
+            {move || error.get().map(|e| view! { <p class="field-error small">{e}</p> })}
+            {summary}
+            {report}
+        </Modal>
     }
 }
+

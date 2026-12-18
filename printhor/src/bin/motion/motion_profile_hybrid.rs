@@ -515,7 +515,7 @@ impl RampK {
                 break;
             }
             let dx = num / den;
-            x = x - dx;
+            x -= dx;
             // Quadratic convergence (the relative error left is below the square of the relative
             // step): a step under √tol leaves it under the tolerance
             if !(dx.abs() > x * Real::from_f32(1.0e-3)) {
@@ -848,8 +848,8 @@ impl HybridMotionProfile {
         // grows without bound (the stepper task would be stuck executing it). When the mean speed
         // of the blend is negligible w.r.t. v_max, use the S-Curve instead: the junction
         // acceleration then jumps (bounded, piecewise continuous) instead of stalling the motion.
-        if s_o < blend.times.t_8s * constraints.v_max * Real::from_f32(1.0e-3) {
-            if let Some(sc) = Self::compute_scurve(
+        if s_o < blend.times.t_8s * constraints.v_max * Real::from_f32(1.0e-3)
+            && let Some(sc) = Self::compute_scurve(
                 s_o,
                 v_i,
                 v_o,
@@ -865,7 +865,6 @@ impl HybridMotionProfile {
                 );
                 return Ok(sc);
             }
-        }
         Ok(blend)
     }
 
@@ -1134,8 +1133,8 @@ impl HybridMotionProfile {
             self.times.t_6s += extra_time;
             self.times.t_7s += extra_time;
             self.times.t_8s += extra_time;
-            for k in 4..8 {
-                self.cache.s[k] += delta_e;
+            for s in &mut self.cache.s[4..8] {
+                *s += delta_e;
             }
         }
         Ok(())

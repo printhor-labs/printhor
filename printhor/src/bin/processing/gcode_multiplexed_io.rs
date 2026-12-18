@@ -1,7 +1,7 @@
-///! Input Multiplexer
-///!
-///! This feature is a bit inefficient and could be improved leveraging macros
-///! because currently useless polls are performed in disabled channels
+//! Input Multiplexer
+//!
+//! This feature is a bit inefficient and could be improved leveraging macros
+//! because currently useless polls are performed in disabled channels
 use crate::{hwa, processing};
 
 use embassy_futures::select::Either3;

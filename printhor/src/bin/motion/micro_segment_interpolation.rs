@@ -189,8 +189,7 @@ impl MicroSegmentInterpolator {
         {
             self.delta = steps_to_advance_precise.map(|_c, v| {
                 v.unwrap_or(math::ZERO)
-                    .to_i32()
-                    .and_then(|i| Some(i as u32))
+                    .to_i32().map(|i| i as u32)
             });
         }
 
@@ -204,10 +203,10 @@ impl MicroSegmentInterpolator {
         }
         let tick_us = tick_us.max(1);
         // Ticks the executor will run for this window (it closes it at tick_count >= width)
-        let n_ticks = (numerator + tick_us - 1) / tick_us;
+        let n_ticks = numerator.div_ceil(tick_us);
 
         let step_increment = steps_to_advance_precise
-            .map_values(|_, cv| cv.to_i32().and_then(|c| Some(c as u32)));
+            .map_values(|_, cv| cv.to_i32().map(|c| c as u32));
 
         let mut mt = self.multi_timer;
         mt.set_displace_width(numerator);
@@ -219,7 +218,7 @@ impl MicroSegmentInterpolator {
         // Per-window constants of the ramps, computed once (when an axis needs one)
         let mut ramp = None;
         step_increment.foreach(|coord, steps| {
-            let coord: CoordSel = coord.into();
+            let coord: CoordSel = coord;
             let n = match steps {
                 Some(n) if *n > 0 => *n,
                 _ => {
@@ -661,10 +660,10 @@ mod motion_interpolation_test {
         let step_width = 10u32;
         let mut fired = 0u32;
         for _ in 0..10 {
-            if let Some(ch) = plan.next(step_width) {
-                if ch.contains(CoordSel::X) {
-                    fired += 1;
-                }
+            if let Some(ch) = plan.next(step_width)
+                && ch.contains(CoordSel::X)
+            {
+                fired += 1;
             }
         }
         assert_eq!(fired, 5, "all 5 steps must fire at clamped max feedrate");
@@ -746,10 +745,10 @@ mod motion_interpolation_test {
             );
             let mut ticks = 0u32;
             while ticks * tick_us < w_us || plan.has_pending_steps() {
-                if let Some(ch) = plan.next(tick_us) {
-                    if ch.contains(CoordSel::X) {
-                        times.push((k * w_us + (ticks + 1) * tick_us) as f64);
-                    }
+                if let Some(ch) = plan.next(tick_us)
+                    && ch.contains(CoordSel::X)
+                {
+                    times.push((k * w_us + (ticks + 1) * tick_us) as f64);
                 }
                 ticks += 1;
                 assert!(ticks < 100_000);

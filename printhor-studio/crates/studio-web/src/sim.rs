@@ -10,11 +10,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use serde::Deserialize;
 use studio_core::helper::SimRelayStatus;
+use studio_core::sim::{PwmChannel, Telemetry, bar_width, complete_lines, duration, number};
 
 use crate::app::{Studio, use_studio};
 use crate::glue;
+use crate::log::{CommandLine, LogBuffer, LogView};
 use crate::pages::{IndexEntry, PageHead, RouteLink, SectionIndex};
 use crate::route::{Route, Step};
 use crate::storage;
@@ -25,6 +26,8 @@ const MAX_LOG: usize = 2_000;
 const EEPROM_KEY: &str = "printhor-studio.sim-eeprom";
 /// The serial port of the panel's console (the USB port is the board console's)
 const PANEL_PORT: u32 = 1;
+/// The classes of the logs of the panel
+const SIM_LINES: &str = "console-log build-log sim-lines";
 
 /// Whether the module runs
 #[derive(Clone, Debug, PartialEq)]
@@ -49,172 +52,6 @@ pub enum RelayLink {
     Closed(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct LogLine {
-    pub id: u64,
-    /// The log level (1: error ... 5: trace), or the serial port
-    pub level: u8,
-    pub text: String,
-}
-
-// The state the board publishes (see `printhor-hwi_wasm/src/telemetry.rs` and the firmware's
-// `task_sim_telemetry.rs`): every field optional, an older module may lack some
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Telemetry {
-    pub uptime_us: f64,
-    pub board: BoardInfo,
-    pub ticker: Ticker,
-    pub pins: Vec<Pin>,
-    pub pwm: Vec<PwmChannel>,
-    pub heaters: Vec<HeaterModel>,
-    pub machine: Mechanics,
-    /// The BLTouch (`with-probe`)
-    pub probe: Option<ProbeModel>,
-    pub serial: Vec<SerialPortStats>,
-    pub firmware: Option<FirmwareState>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct BoardInfo {
-    pub machine: String,
-    pub memory_bytes: u64,
-    pub watchdog_pets: u64,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Ticker {
-    pub running: bool,
-    pub ticks: u64,
-    pub hz: u64,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Pin {
-    pub pin: u32,
-    pub name: String,
-    pub level: u8,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct PwmChannel {
-    pub channel: u32,
-    pub name: String,
-    pub power: Option<f64>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct HeaterModel {
-    pub name: String,
-    pub temp_c: Option<f64>,
-    pub sensor_c: Option<f64>,
-    pub power: Option<f64>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Mechanics {
-    pub head_steps: Vec<i64>,
-    pub motor_steps: Vec<i64>,
-    pub endstops: Vec<bool>,
-    /// By axis: the head at the minimum, at the maximum of its travel (the world bounds)
-    pub limits: Vec<[bool; 2]>,
-    pub extruder_steps: Vec<i64>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct ProbeModel {
-    /// `stowed`, `deployed`, `triggered`, `self_test` or `alarm`
-    pub state: String,
-    /// The width of its last servo pulse (µs, 0: no signal)
-    pub pulse_us: u32,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct SerialPortStats {
-    pub port: String,
-    pub rx_bytes: u64,
-    pub rx_lines: u64,
-    pub tx_bytes: u64,
-    pub tx_lines: u64,
-    pub pending: u64,
-    pub dropped: u64,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct FirmwareState {
-    pub flags: Vec<String>,
-    pub static_bytes: u64,
-    pub motion: Option<MotionState>,
-    pub heaters: Vec<HeaterState>,
-    pub tools: Option<ToolsState>,
-}
-
-/// The tools of the firmware, as the motion applies them
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct ToolsState {
-    /// The `n` of the last `T<n>`
-    pub active: u32,
-    /// The extruders (with an E axis)
-    pub extruders: Option<u32>,
-    pub cutter: Option<CutterState>,
-    pub coolant: Option<CoolantState>,
-}
-
-/// The laser/spindle
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct CutterState {
-    /// Its tool number (`T<n>`)
-    pub tool: u32,
-    /// `M3`, `M4` or `M5`
-    pub mode: String,
-    /// The programmed power, percent
-    pub power: u32,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct CoolantState {
-    pub mist: bool,
-    pub flood: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct MotionState {
-    pub planned: BTreeMap<String, Option<f64>>,
-    pub current: BTreeMap<String, Option<f64>>,
-    pub bounds: BTreeMap<String, Option<f64>>,
-    pub queued: u32,
-    pub queue_size: u32,
-    pub absolute: bool,
-    pub logical_e: Option<f64>,
-    pub extruder: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct HeaterState {
-    pub name: String,
-    pub temp_c: Option<f64>,
-    pub target_c: Option<f64>,
-    /// Percent (0 to 100)
-    pub power: Option<f64>,
-    pub on: bool,
-    pub autotune: bool,
-    pub fault: Option<String>,
-}
 
 /// The simulator's state, part of [Studio] (signals: cheap to copy)
 #[derive(Clone, Copy)]
@@ -223,9 +60,10 @@ pub struct Simulator {
     /// The module loaded (its file name)
     pub module: RwSignal<Option<String>>,
     pub telemetry: RwSignal<Option<Arc<Telemetry>>>,
-    pub log: RwSignal<Vec<LogLine>>,
-    /// What serial ports 1 and 2 send (their number as the level)
-    pub port_lines: RwSignal<Vec<LogLine>>,
+    /// The firmware log: its lines by level (1: error ... 5: trace; 0: a note of the app)
+    pub log: LogBuffer<u8>,
+    /// What serial ports 1 and 2 send (their number as the kind; 0: what the panel sent)
+    pub port_lines: LogBuffer<u8>,
     pub relay: RwSignal<RelayLink>,
     /// Restarts of the board since the module was loaded (M997, the watchdog, the panel)
     pub resets: RwSignal<u32>,
@@ -233,7 +71,6 @@ pub struct Simulator {
     pub log_level: RwSignal<u32>,
     /// The bytes of EEPROM settings kept in the browser (0: none)
     pub eeprom_bytes: RwSignal<u32>,
-    next_id: StoredValue<u64>,
     /// The end of a line of serial port 1 or 2 not received yet
     partial: StoredValue<BTreeMap<u32, String>>,
 }
@@ -250,13 +87,12 @@ impl Simulator {
             state: RwSignal::new(SimState::Off),
             module: RwSignal::new(None),
             telemetry: RwSignal::new(None),
-            log: RwSignal::new(Vec::new()),
-            port_lines: RwSignal::new(Vec::new()),
+            log: LogBuffer::rolling(MAX_LOG),
+            port_lines: LogBuffer::rolling(MAX_LOG),
             relay: RwSignal::new(RelayLink::Off),
             resets: RwSignal::new(0),
             log_level: RwSignal::new(3),
             eeprom_bytes: RwSignal::new(glue::sim_eeprom_size(&eeprom_key()) as u32),
-            next_id: StoredValue::new(0),
             partial: StoredValue::new(BTreeMap::new()),
         }
     }
@@ -270,43 +106,17 @@ impl Simulator {
         (!self.is_running()).then(|| t!("The simulator is not running: run a module first."))
     }
 
-    fn next_id(&self) -> u64 {
-        let id = self.next_id.get_value();
-        self.next_id.set_value(id + 1);
-        id
-    }
-
-    fn push(&self, lines: RwSignal<Vec<LogLine>>, level: u8, text: String) {
-        let id = self.next_id();
-        lines.update(|l| {
-            if l.len() >= MAX_LOG {
-                l.drain(..MAX_LOG / 10);
-            }
-            l.push(LogLine { id, level, text });
-        });
-    }
-
     /// A note of the app in the log (not from the firmware)
     fn note(&self, text: String) {
-        self.push(self.log, 0, text);
+        self.log.push(0, text);
     }
 
     /// What serial port 1 or 2 sent: whole lines to the view, the rest kept for the next bytes
     fn serial_text(&self, port: u32, text: &str) {
         let mut complete = Vec::new();
-        self.partial.update_value(|partial| {
-            let pending = partial.entry(port).or_default();
-            pending.push_str(text);
-            while let Some(end) = pending.find('\n') {
-                let line: String = pending.drain(..=end).collect();
-                let line = line.trim_end().to_string();
-                if !line.is_empty() {
-                    complete.push(line);
-                }
-            }
-        });
+        self.partial.update_value(|partial| complete = complete_lines(partial.entry(port).or_default(), text));
         for line in complete {
-            self.push(self.port_lines, port as u8, line);
+            self.port_lines.push(port as u8, line);
         }
     }
 
@@ -317,7 +127,7 @@ impl Simulator {
                 Ok(t) => self.telemetry.set(Some(Arc::new(t))),
                 Err(error) => self.note(format!("telemetry: {error}")),
             },
-            "log" => self.push(self.log, number as u8, text),
+            "log" => self.log.push(number as u8, text),
             "serial" => self.serial_text(number as u32, &text),
             "eeprom" => self.eeprom_bytes.set(number as u32),
             "reset" if number > 0.0 => {
@@ -381,8 +191,8 @@ pub fn start(studio: Studio, name: String, bytes: &[u8]) {
         crate::console::disconnect(studio);
     }
     sim.telemetry.set(None);
-    sim.log.set(Vec::new());
-    sim.port_lines.set(Vec::new());
+    sim.log.clear();
+    sim.port_lines.clear();
     sim.partial.set_value(BTreeMap::new());
     sim.resets.set(0);
     sim.module.set(Some(name.clone()));
@@ -424,26 +234,8 @@ pub fn detach_relay(studio: Studio) {
     glue::sim_relay_detach();
 }
 
-/// h:mm:ss
-fn duration(seconds: f64) -> String {
-    let s = seconds.max(0.0) as u64;
-    format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
-}
-
-fn number(v: Option<f64>, decimals: usize) -> String {
-    match v {
-        Some(v) if v.is_finite() => format!("{v:.decimals$}"),
-        _ => "\u{2013}".into(),
-    }
-}
-
 fn size_text(n: u64) -> String {
     studio_core::helper::human_size(n)
-}
-
-/// The share of a bar (0 to 100 %) as a CSS width
-fn bar_width(share: f64) -> String {
-    format!("width: {:.1}%", (share * 100.0).clamp(0.0, 100.0))
 }
 
 /// The state line: a badge and what it means
@@ -676,14 +468,6 @@ fn StatePanel() -> impl IntoView {
     }
 }
 
-/// The axes in the order shown: the ones the motion reports, X Y Z first
-fn axes(motion: &MotionState) -> Vec<String> {
-    let mut axes: Vec<String> = motion.current.keys().cloned().collect();
-    let rank = |a: &str| ["X", "Y", "Z"].iter().position(|x| *x == a).unwrap_or(3);
-    axes.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
-    axes
-}
-
 #[component]
 fn MotionPanel() -> impl IntoView {
     let sim = use_studio().sim;
@@ -714,7 +498,7 @@ fn MotionPanel() -> impl IntoView {
     let rows = move || {
         let Some(m) = motion() else { return ().into_any() };
         let mech = mechanics();
-        let names = axes(&m);
+        let names = m.axes();
         let row = move |(i, axis): (usize, String)| {
             let get = |map: &BTreeMap<String, Option<f64>>| map.get(&axis).copied().flatten();
             let endstop = mech.endstops.get(i).copied();
@@ -792,14 +576,6 @@ fn MotionPanel() -> impl IntoView {
     }
 }
 
-/// The name of a tool (`T<n>`) of the firmware
-fn tool_name(tools: &ToolsState, tool: u32) -> String {
-    match &tools.cutter {
-        Some(cutter) if cutter.tool == tool => t!("Laser/spindle"),
-        _ => t!("Extruder {n}", n = tool + 1),
-    }
-}
-
 /// The state of the BLTouch of the simulator: a badge, and what it means
 fn probe_badge(state: &str) -> (&'static str, String, String) {
     match state {
@@ -819,7 +595,7 @@ fn ToolsPanel() -> impl IntoView {
         let tools = tools_state()?;
         Some(view! {
             <p class="small" id="sim-active-tool">
-                {t!("Active tool: {tool}", tool = format!("T{} \u{b7} {}", tools.active, tool_name(&tools, tools.active)))}
+                {t!("Active tool: {tool}", tool = format!("T{} \u{b7} {}", tools.active, tools.name(tools.active)))}
             </p>
         })
     };
@@ -837,7 +613,7 @@ fn ToolsPanel() -> impl IntoView {
                     view! {
                         <tr>
                             <th scope="row">{format!("T{tool}")}</th>
-                            <td>{tool_name(s, tool)}</td>
+                            <td>{s.name(tool)}</td>
                             <td>{active_badge(tool)}</td>
                             <td></td>
                         </tr>
@@ -1148,7 +924,7 @@ fn HostsPanel() -> impl IntoView {
                         class="btn"
                         id="sim-relay-attach"
                         disabled=move || blocker().is_some() || link == RelayLink::Connecting
-                        title=move || blocker()
+                        title=blocker
                         on:click=move |_| attach_relay(studio)
                     >
                         {t!("Attach")}
@@ -1169,48 +945,19 @@ fn HostsPanel() -> impl IntoView {
     }
 }
 
-/// A scrolling view of lines, kept at its end while they come; focusable, to scroll it with the keys
-/// (`label`: its accessible name)
-#[component]
-fn Lines(id: &'static str, label: String, lines: RwSignal<Vec<LogLine>>, #[prop(into)] class_of: Callback<u8, &'static str>) -> impl IntoView {
-    let node = NodeRef::<leptos::html::Div>::new();
-    Effect::new(move |_| {
-        if let Some(element) = node.get() {
-            glue::follow_tail(&element);
-        }
-    });
-    view! {
-        <div class="console-log build-log sim-lines" id=id node_ref=node role="log" tabindex="0" aria-label=label>
-            <For
-                each=move || lines.with(|l| l.iter().map(|line| line.id).collect::<Vec<_>>())
-                key=|id| *id
-                children=move |id| {
-                    let (level, text) = lines.with_untracked(|l| {
-                        l.binary_search_by_key(&id, |line| line.id)
-                            .ok()
-                            .map(|n| (l[n].level, l[n].text.clone()))
-                            .unwrap_or_default()
-                    });
-                    view! { <div class=class_of.run(level)>{text}</div> }
-                }
-            />
-        </div>
-    }
-}
-
 /// Serial port 1 of the simulator: a terminal of its own (the USB port is the board console's)
 #[component]
 fn PortConsole() -> impl IntoView {
     let studio = use_studio();
     let sim = studio.sim;
-    let has_port = move || studio.with_resolved(|r| r.has_feature("with-serial-port-1")).unwrap_or(false);
+    let has_port = move || studio.has_feature("with-serial-port-1");
     let input = RwSignal::new(String::new());
     let send = move || {
         let text = input.get_untracked();
         if text.trim().is_empty() || !sim.is_running() {
             return;
         }
-        sim.push(sim.port_lines, 0, format!("> {}", text.trim()));
+        sim.port_lines.push(0, format!("> {}", text.trim()));
         glue::sim_send_text(PANEL_PORT, &format!("{}\n", text.trim()));
         input.set(String::new());
     };
@@ -1225,37 +972,24 @@ fn PortConsole() -> impl IntoView {
         <section class="panel" id="section-sim-port1" data-spy>
             <header class="panel-head"><h2>{t!("Serial port 1")}</h2></header>
             <div class="panel-body">
-                <p class="muted small">{t!("A second host on the UART of the simulated board. The USB port is the board console's (Flash, Verify and adjust).")}</p>
-                <Lines
+                <p class="muted small">{t!("A second host on the UART of the simulated board. The USB port is the board console's.")}</p>
+                <LogView
                     id="sim-port1-log"
+                    class=SIM_LINES
                     label=t!("Serial port 1")
-                    lines=sim.port_lines
-                    class_of=|level: u8| if level == 0 { "log-cmd" } else { "" }
+                    log=sim.port_lines
+                    show=|line| (if line.kind == 0 { "log-cmd" } else { "" }, line.text.clone())
                 />
-                <form
-                    class="inline-form console-input"
-                    on:submit=move |ev| {
-                        ev.prevent_default();
-                        send();
-                    }
-                >
-                    <input
-                        type="text"
-                        id="sim-port1-command"
-                        name="sim-port1-command"
-                        placeholder=t!("G-code, e.g. M105")
-                        aria-label=t!("G-code for serial port 1")
-                        spellcheck="false"
-                        autocomplete="off"
-                        disabled=move || blocker().is_some()
-                        title=move || blocker()
-                        prop:value=move || input.get()
-                        on:input=move |ev| input.set(event_target_value(&ev))
-                    />
-                    <button class="btn" type="submit" id="sim-port1-send" disabled=move || blocker().is_some() title=move || blocker()>
-                        {t!("Send")}
-                    </button>
-                </form>
+                <CommandLine
+                    id="sim-port1-command"
+                    name="sim-port1-command"
+                    placeholder=t!("G-code, e.g. M105")
+                    label=t!("G-code for serial port 1")
+                    button="sim-port1-send"
+                    input=input
+                    blocked=Signal::derive(blocker)
+                    on_send=move |_| send()
+                />
             </div>
         </section>
     }
@@ -1268,64 +1002,25 @@ fn LogPanel() -> impl IntoView {
         <section class="panel" id="section-sim-log" data-spy>
             <header class="panel-head">
                 <h2>{t!("Firmware log")}</h2>
-                <button class="btn btn-small" id="sim-log-clear" on:click=move |_| sim.log.set(Vec::new())>{t!("Clear")}</button>
+                <button class="btn btn-small" id="sim-log-clear" on:click=move |_| sim.log.clear()>{t!("Clear")}</button>
             </header>
             <div class="panel-body">
-                <Lines
+                <LogView
                     id="sim-log-lines"
+                    class=SIM_LINES
                     label=t!("Firmware log")
-                    lines=sim.log
-                    class_of=|level: u8| match level {
-                        0 => "log-faint",
-                        1 => "log-error",
-                        2 => "log-warn",
-                        _ => "",
+                    log=sim.log
+                    show=|line| {
+                        let class = match line.kind {
+                            0 => "log-faint",
+                            1 => "log-error",
+                            2 => "log-warn",
+                            _ => "",
+                        };
+                        (class, line.text.clone())
                     }
                 />
             </div>
         </section>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn telemetry_of_the_board() {
-        let json = r#"{"uptime_us":1217036,"board":{"machine":"Browser simulator","memory_bytes":1245184,"watchdog_pets":1},
-            "ticker":{"running":false,"ticks":0,"hz":40000},"pins":[{"pin":4,"name":"X_EN","level":1}],
-            "pwm":[{"channel":0,"name":"PROBE","power":0.074}],"heaters":[{"name":"hot-end","temp_c":25,"sensor_c":25,"power":0}],
-            "machine":{"head_steps":[100,100,100],"motor_steps":[100,100,100],"endstops":[false,false,false],"limits":[[false,false],[true,false],[false,true]],"extruder_steps":[0,0,0,0]},
-            "probe":{"state":"deployed","pulse_us":647},
-            "serial":[{"port":"usb","rx_bytes":10,"rx_lines":2,"tx_bytes":888,"tx_lines":36,"pending":0,"dropped":0}],
-            "firmware":{"flags":["SYS_READY"],"static_bytes":19356,"motion":{"planned":{"X":0,"Y":0,"Z":10},
-            "current":{"X":110,"Y":110,"Z":10},"bounds":{"X":220,"Y":220,"Z":220},"queued":1,"queue_size":40,"absolute":true,
-            "logical_e":0,"extruder":0},"heaters":[{"name":"hot-end","temp_c":41.001,"target_c":40,"power":3.998,"on":true,
-            "autotune":false,"fault":null}],"tools":{"active":1,"extruders":1,"cutter":{"tool":1,"mode":"M4","power":40},
-            "coolant":{"mist":false,"flood":true}}}}"#;
-        let t: Telemetry = serde_json::from_str(json).unwrap();
-        assert_eq!(t.pins[0].name, "X_EN");
-        assert_eq!(t.machine.limits, vec![[false, false], [true, false], [false, true]]);
-        assert_eq!(t.probe, Some(ProbeModel { state: "deployed".into(), pulse_us: 647 }));
-        let f = t.firmware.unwrap();
-        let tools = f.tools.clone().unwrap();
-        assert_eq!(tools.cutter, Some(CutterState { tool: 1, mode: "M4".into(), power: 40 }));
-        assert_eq!(tools.coolant, Some(CoolantState { mist: false, flood: true }));
-        assert_eq!(tool_name(&tools, 1), "Laser/spindle");
-        assert_eq!(tool_name(&tools, 0), "Extruder 1");
-        let m = f.motion.unwrap();
-        assert_eq!(m.bounds["X"], Some(220.0));
-        assert_eq!(axes(&m), vec!["X", "Y", "Z"]);
-        assert_eq!(f.heaters[0].fault, None);
-        // Before the first report of the firmware, and with numbers it could not tell
-        let t: Telemetry = serde_json::from_str(r#"{"uptime_us":5,"firmware":null,"heaters":[{"name":"bed","temp_c":null}]}"#).unwrap();
-        assert!(t.firmware.is_none() && t.heaters[0].temp_c.is_none());
-    }
-
-    #[test]
-    fn durations() {
-        assert_eq!(duration(0.0), "0:00:00");
-        assert_eq!(duration(3725.4), "1:02:05");
     }
 }

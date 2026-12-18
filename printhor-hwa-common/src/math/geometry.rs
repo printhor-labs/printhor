@@ -92,6 +92,13 @@ const _: () = {
 };
 
 impl CoordSel {
+    /// The bits widened to `u16`, whatever the [AxisNativeType] of the axes enabled (`u8` up to
+    /// six axes): the step engines keep their motor masks in `u16`
+    #[allow(clippy::unnecessary_cast, reason = "a u8 or a u16 by the axes enabled")]
+    pub const fn bits_u16(&self) -> u16 {
+        self.bits() as u16
+    }
+
     pub const fn index(&self) -> usize {
         #[allow(unused_mut)]
         let mut next_axis_id: usize = 0;

@@ -30,6 +30,8 @@ use crate::motion::{
 };
 use crate::processing;
 use crate::tasks::task_stepper::{STEPPER_PLANNER_CLOCK_PERIOD_US, STEPPER_PLANNER_MICROSEGMENT_PERIOD_US};
+#[cfg(feature = "with-firmware-retraction")]
+use hwa::controllers::MotionStatus;
 use hwa::controllers::{self, ExecPlan, MotionQueue, Segment, ToolActions};
 use hwa::math::{self, CoordSel, Real, TVector};
 use hwa::{CommChannel, HwiContract};
@@ -342,12 +344,12 @@ impl Stepper {
         let mut whole_deviation = position_offset;
         let mut fraction_steps: TVector<Real> = TVector::new();
         position_offset.foreach_values(|coord, offset| {
-            if let (true, Some(spu)) = (motion_axes.contains(coord), steps_per_su.get_coord(coord)) {
-                if spu.is_defined_positive() {
-                    let (whole, fraction) = crate::motion::split_start_deviation(*offset * spu);
-                    whole_deviation.set_coord(coord, Some(if whole == math::ZERO { math::ZERO } else { whole / spu }));
-                    fraction_steps.set_coord(coord, Some(fraction));
-                }
+            if let (true, Some(spu)) = (motion_axes.contains(coord), steps_per_su.get_coord(coord))
+                && spu.is_defined_positive()
+            {
+                let (whole, fraction) = crate::motion::split_start_deviation(*offset * spu);
+                whole_deviation.set_coord(coord, Some(if whole == math::ZERO { math::ZERO } else { whole / spu }));
+                fraction_steps.set_coord(coord, Some(fraction));
             }
         });
         segment.fix_deviation(&whole_deviation);
@@ -531,21 +533,21 @@ impl Stepper {
         if let Some(advance) = extruder_advance.as_ref() {
             self.pressure_advance.end(advance);
         }
-        if let Some(u) = extruder_dir {
-            if let Some(ahead) = interpolator.deviation_steps(CoordSel::E, sampler.current_position()) {
-                let residue = if u < math::ZERO { -ahead } else { ahead };
-                #[cfg(feature = "with-pressure-advance")]
-                self.pressure_advance.set_lead_steps(residue);
-                #[cfg(not(feature = "with-pressure-advance"))]
-                {
-                    self.extruder_residue = residue;
-                }
+        if let Some(u) = extruder_dir
+            && let Some(ahead) = interpolator.deviation_steps(CoordSel::E, sampler.current_position())
+        {
+            let residue = if u < math::ZERO { -ahead } else { ahead };
+            #[cfg(feature = "with-pressure-advance")]
+            self.pressure_advance.set_lead_steps(residue);
+            #[cfg(not(feature = "with-pressure-advance"))]
+            {
+                self.extruder_residue = residue;
             }
         }
         self.e_nominal = e_nominal_start + e_nominal_segment;
         // The position the next segment starts from (the motion axes, from their steps)
         let next = self.motor_position.advance_along(&interpolator.advanced_steps(), &segment.unit_vector_dir);
-        let mut position = current.clone();
+        let mut position = current;
         position.update_from_space_coordinates(&next);
         status.update_current_position(order_num, &position);
     }
@@ -1167,7 +1169,7 @@ async fn the_firmware_retraction_retracts_its_length_whatever_the_volumetric_ext
     check_total(&x);
     let motor_after = |code: &str| {
         let line = gcode.lines().position(|l| l == code).unwrap();
-        x.windows.iter().filter(|w| w.line == line).last().unwrap().e_motor
+        x.windows.iter().rfind(|w| w.line == line).unwrap().e_motor
     };
     // 1 mm of filament at 90 %, then back 3 mm, then forward 3 mm
     assert!((motor_after("G10") - (0.9 - 3.0) * E_STEPS_PER_MM).abs() <= 0.5, "after G10: {}", motor_after("G10"));
@@ -1198,6 +1200,145 @@ async fn the_firmware_retraction_with_a_z_lift_keeps_its_speeds() {
         std::println!("  {code}: the extruder at {peak:.0} mm/s at most, its speed {feed} mm/s");
         // Its speed reached (3 mm), within a step of quantization (1 mm/s)
         assert!((peak - feed).abs() <= 1.0, "{code}: the extruder at {peak} mm/s, its speed {feed} mm/s");
+    }
+}
+
+/// The Z of the nozzle (the planned position of the motors, the lift of the firmware retraction
+/// included) after each line of `gcode`, on `queue` (as homed, from where it is)
+#[cfg(feature = "with-firmware-retraction")]
+async fn nozzle_z(queue: &MotionQueue, event_bus: &hwa::types::EventBus, gcode: &str) -> Vec<f64> {
+    let mut heights = Vec::new();
+    for (n, text) in gcode.lines().enumerate() {
+        let mut parser = processing::GCodeLineParser::new(Line(format!("{text}\n").bytes().collect()));
+        let value = match parser.next_gcode(CommChannel::Internal).await {
+            Ok(gc) => gc.value,
+            Err(_) => panic!("line {n}: not parsed: {text}"),
+        };
+        match value {
+            processing::GCodeValue::G90 => queue.motion_status().set_absolute_positioning(true),
+            processing::GCodeValue::G91 => queue.motion_status().set_absolute_positioning(false),
+            value => {
+                let gc = processing::GCodeCmd::new(n as u32, None, value);
+                let planned = Cell::new(false);
+                let producer = async {
+                    if queue.plan(CommChannel::Internal, &gc, true, event_bus).await.is_err() {
+                        panic!("line {n}: not planned: {text}");
+                    }
+                    planned.set(true);
+                };
+                let consumer = async {
+                    while !planned.get() || queue.num_queued().await > 0 {
+                        if queue.num_queued().await > 0 {
+                            let _ = queue.next_plan(event_bus).await;
+                            queue.consume_current_plan(event_bus).await;
+                        }
+                        embassy_futures::yield_now().await;
+                    }
+                };
+                embassy_futures::join::join(producer, consumer).await;
+            }
+        }
+        let z = queue.motion_status().get_last_planned_position().world_pos.z;
+        heights.push(z.map_or(f64::NAN, |z| z.to_f64()));
+    }
+    heights
+}
+
+/// A machine whose firmware retraction lifts Z `lift` mm
+#[cfg(feature = "with-firmware-retraction")]
+async fn lifting_machine(lift: f32) -> (MotionQueue, hwa::types::EventBus) {
+    let (queue, event_bus) = machine().await;
+    let cfg = queue.motion_config();
+    let mut r = cfg.get_retraction();
+    (r.length, r.feed_rate, r.recover_feed_rate) = (Real::from_lit(3, 0), Real::from_lit(45, 0), Real::from_lit(25, 0));
+    r.z_hop = Real::from_f32(lift);
+    cfg.set_retraction(r);
+    (queue, event_bus)
+}
+
+#[cfg(feature = "with-firmware-retraction")]
+fn assert_heights(gcode: &str, heights: &[f64], expected: &[f64]) {
+    for (n, (line, (z, e))) in gcode.lines().zip(heights.iter().zip(expected)).enumerate() {
+        assert!((z - e).abs() <= 1e-3, "line {n}, {line}: the nozzle at Z {z:.4} instead of {e} ({heights:?})");
+    }
+    assert_eq!(heights.len(), expected.len());
+}
+
+/// An absolute Z commanded while retracted (a layer change, a travel between parts) keeps the lift of
+/// the firmware retraction (`M207 Z`), as Marlin: the recover lowers the nozzle to the Z commanded.
+/// The lift was lost with that Z, and the recover lowered the nozzle below it: into the bed, at Z
+/// -1.8 in the first layer test of Printhor Studio with a lift of 2 mm (this sequence: the end of
+/// the purge, the first layer, its tab, and the first patch)
+#[cfg(feature = "with-firmware-retraction")]
+#[futures_test::test]
+async fn the_recover_lowers_the_nozzle_to_the_z_commanded_while_retracted() {
+    let (queue, event_bus) = lifting_machine(2.0).await;
+    let gcode = "G1 Z0.28 F600\nG1 X20 F900\nG10\nG1 Z0.2 F600\nG0 X40 Y20 F9000\nG11\nG1 X60 F1200\n\
+                 G10\nG1 Z0.6 F600\nG0 X80 Y40 F9000\nG1 Z0.15 F600\nG11\nG1 X90 F1200";
+    let heights = nozzle_z(&queue, &event_bus, gcode).await;
+    assert_heights(gcode, &heights, &[0.28, 0.28, 2.28, 2.2, 2.2, 0.2, 0.2, 2.2, 2.6, 2.6, 2.15, 0.15, 0.15]);
+}
+
+/// A relative Z moves the lifted nozzle as any other: the recover takes back the lift alone. And
+/// `G92` gives the Z of the nozzle without the lift
+#[cfg(feature = "with-firmware-retraction")]
+#[futures_test::test]
+async fn a_relative_z_and_g92_while_retracted_keep_the_lift() {
+    let (queue, event_bus) = lifting_machine(2.0).await;
+    let gcode = "G1 Z1 F600\nG10\nG91\nG1 Z0.5\nG90\nG11\nG10\nG92 Z5\nG1 Z6\nG11";
+    let heights = nozzle_z(&queue, &event_bus, gcode).await;
+    assert_heights(gcode, &heights, &[1.0, 3.0, 3.0, 3.5, 3.5, 1.5, 3.5, 7.0, 8.0, 6.0]);
+}
+
+/// The Z of a helix (`G2`/`G3`) and of a Bézier curve (`G5`) commanded while retracted keeps the
+/// lift too
+#[cfg(all(feature = "with-firmware-retraction", feature = "with-arcs"))]
+#[futures_test::test]
+async fn the_z_of_a_curve_while_retracted_keeps_the_lift() {
+    let (queue, event_bus) = lifting_machine(2.0).await;
+    let gcode = "G1 X10 Y10 Z1 F600\nG10\nG2 X14 Y10 I2 J0 Z1.5\nG11";
+    let heights = nozzle_z(&queue, &event_bus, gcode).await;
+    assert_heights(gcode, &heights, &[1.0, 3.0, 3.5, 1.5]);
+    #[cfg(feature = "with-beziers")]
+    {
+        let gcode = "G10\nG5 I1 J1 P-1 Q1 X20 Y10 Z2\nG11";
+        let heights = nozzle_z(&queue, &event_bus, gcode).await;
+        assert_heights(gcode, &heights, &[3.5, 4.0, 2.0]);
+    }
+}
+
+/// At the top of the Z travel (the soft end-stops, once homed) there is no room for the whole lift:
+/// the recover takes back the one done, never more (the nozzle would end inside the part)
+#[cfg(feature = "with-firmware-retraction")]
+#[futures_test::test]
+async fn the_recover_takes_back_only_the_lift_done_at_the_top_of_the_travel() {
+    let (queue, event_bus) = lifting_machine(2.0).await;
+    queue.motion_status().set_homed_axes(hwa::controllers::HomingPlan::homing_axes());
+    let top = queue.motion_config().get_logical_travel().1.z.expect("a Z travel").to_f64();
+    let below = |mm: f64| format!("G1 Z{:.3} F600", top - mm);
+    let gcode = format!("{}\nG10\nG11\nG10\n{}\nG11\nG10\n{}\nG11", below(1.0), below(0.5), below(5.0));
+    let heights = nozzle_z(&queue, &event_bus, &gcode).await;
+    let expected = [1.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.0, 4.5, 5.0].map(|mm| top - mm);
+    assert_heights(&gcode, &heights, &expected);
+}
+
+/// Where the nozzle is, known again (a stop, a homing), or not known any more: nothing is left to
+/// lower, the filament is still retracted
+#[cfg(feature = "with-firmware-retraction")]
+#[futures_test::test]
+async fn the_lift_is_forgotten_with_the_position() {
+    let (queue, event_bus) = lifting_machine(2.0).await;
+    let status = queue.motion_status();
+    let known = status.get_last_planned_position();
+    for forget in [MotionStatus::invalidate_position, MotionStatus::set_position_unknown, MotionStatus::forget_lift] {
+        let heights = nozzle_z(&queue, &event_bus, "G1 Z1 F600\nG10").await;
+        assert_heights("G1 Z1\nG10", &heights, &[1.0, 3.0]);
+        forget(status);
+        status.update_last_planned_position(0, &known);
+        assert!(status.is_retracted(), "the filament is still retracted");
+        let gcode = "G1 Z1 F600\nG11";
+        let heights = nozzle_z(&queue, &event_bus, gcode).await;
+        assert_heights(gcode, &heights, &[1.0, 1.0]);
     }
 }
 
@@ -1298,7 +1439,7 @@ async fn a_straight_line_of_discontinuous_extrusions_keeps_its_speed_at_the_junc
 /// The extruder motor at the end of the last window of `line` minus its nominal position (steps)
 #[cfg(feature = "with-pressure-advance")]
 fn lead_at_the_end_of(x: &Execution, line: usize) -> f64 {
-    x.windows.iter().filter(|w| w.line == line).last().map_or(0.0, |w| w.e_motor - w.e_nominal)
+    x.windows.iter().rfind(|w| w.line == line).map_or(0.0, |w| w.e_motor - w.e_nominal)
 }
 
 /// The lead of an extrusion at 100 mm/s, released along the travel after it (collinear: the

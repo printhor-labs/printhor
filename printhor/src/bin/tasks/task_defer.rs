@@ -115,7 +115,7 @@ pub async fn task_defer(
                 #[cfg(test)]
                 if crate::tasks::task_integration::INTEGRATION_STATUS.signaled() {
                     hwa::info!("[task_defer] Ending gracefully");
-                    return ();
+                    return ;
                 }
                 // Halted by another task (a heater fault): the answers held behind a deferred one
                 // that may never come go out

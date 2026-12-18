@@ -193,31 +193,6 @@ where
         self.current_acceleration()
     }
 
-    /// Advances the iterator and returns the next micro-segment position.
-    ///
-    /// # Returns
-    /// An `Option` containing:
-    /// - The position as real
-    /// - `None` if exhausted.
-    #[cfg_attr(feature = "motion-in-ram", inline(never))]
-    pub fn next(&mut self) -> Option<Real> {
-        if self.exhausted {
-            return None;
-        }
-        let mut t_next = self.now_us + self.period_us;
-        // Merge a short tail (< half a period) into this window
-        if t_next + (self.period_us >> 1) >= self.end_us {
-            t_next = self.end_us;
-        }
-        self.prev_us = self.now_us;
-        self.now_us = t_next;
-        #[cfg(feature = "grbl-compat")]
-        {
-            self.width_us = t_next - self.prev_us;
-        }
-        Some(self.sample_at(t_next))
-    }
-
     /// The position at the profile instant `t_next` (µs): exactly the end at it or beyond, never
     /// behind the last one. The last advance (`ds`) and position follow
     #[inline]
@@ -285,6 +260,38 @@ where
     /// Checks if the segment is exhausted
     pub fn is_exhausted(&self) -> bool {
         self.exhausted
+    }
+}
+
+impl<P> Iterator for SegmentSampler<'_, P>
+where
+    P: motion::MotionProfile,
+{
+    type Item = Real;
+
+    /// Advances the iterator and returns the next micro-segment position.
+    ///
+    /// # Returns
+    /// An `Option` containing:
+    /// - The position as real
+    /// - `None` if exhausted.
+    #[cfg_attr(feature = "motion-in-ram", inline(never))]
+    fn next(&mut self) -> Option<Real> {
+        if self.exhausted {
+            return None;
+        }
+        let mut t_next = self.now_us + self.period_us;
+        // Merge a short tail (< half a period) into this window
+        if t_next + (self.period_us >> 1) >= self.end_us {
+            t_next = self.end_us;
+        }
+        self.prev_us = self.now_us;
+        self.now_us = t_next;
+        #[cfg(feature = "grbl-compat")]
+        {
+            self.width_us = t_next - self.prev_us;
+        }
+        Some(self.sample_at(t_next))
     }
 }
 

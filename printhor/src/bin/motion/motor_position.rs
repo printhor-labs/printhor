@@ -105,6 +105,12 @@ impl MotorPosition {
     }
 }
 
+impl Default for MotorPosition {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,7 +145,7 @@ mod tests {
             lattice += steps.get_coord(CoordSel::X).unwrap() as i64;
             exact.sync(&position, &spu);
             position = exact.advance(&steps);
-            accumulated = accumulated + steps.map_values(|_, n| Some(Real::from_lit(n as i64, 0))) / spu;
+            accumulated += steps.map_values(|_, n| Some(Real::from_lit(n as i64, 0))) / spu;
         }
         let anchor = start.get_coord(CoordSel::X).unwrap().to_f64();
         let ideal = anchor + lattice as f64 / spu_x as f64;

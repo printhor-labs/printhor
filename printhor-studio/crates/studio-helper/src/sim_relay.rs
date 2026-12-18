@@ -196,19 +196,31 @@ async fn serve_tcp(relay: Arc<Relay>, stream: TcpStream) {
     }
 }
 
-async fn serve_websocket(relay: Arc<Relay>, stream: TcpStream) {
-    // A page of another site may not drive the simulator (programs send no `Origin`)
-    let origins = relay.allowed_origins.clone();
-    let check = move |request: &tungstenite::handshake::server::Request, response: tungstenite::handshake::server::Response| {
+/// The check of the WebSocket handshake: a page of another site may not drive the simulator
+/// (programs send no `Origin`)
+struct OriginCheck {
+    allowed: Vec<String>,
+}
+
+impl tungstenite::handshake::server::Callback for OriginCheck {
+    fn on_request(
+        self,
+        request: &tungstenite::handshake::server::Request,
+        response: tungstenite::handshake::server::Response,
+    ) -> Result<tungstenite::handshake::server::Response, tungstenite::handshake::server::ErrorResponse> {
         match request.headers().get("origin").and_then(|o| o.to_str().ok()).map(normalize_origin) {
-            Some(origin) if !origins.contains(&origin) => {
+            Some(origin) if !self.allowed.contains(&origin) => {
                 let mut refused = tungstenite::handshake::server::ErrorResponse::new(Some(format!("origin {origin} not allowed")));
                 *refused.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
                 Err(refused)
             }
             _ => Ok(response),
         }
-    };
+    }
+}
+
+async fn serve_websocket(relay: Arc<Relay>, stream: TcpStream) {
+    let check = OriginCheck { allowed: relay.allowed_origins.clone() };
     let Ok(socket) = tokio_tungstenite::accept_hdr_async(stream, check).await else { return };
     let _client = ClientGuard::new(&relay);
     let mut output = relay.output.subscribe();

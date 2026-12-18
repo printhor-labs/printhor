@@ -85,7 +85,7 @@ pub fn parse_m119<S: AsRef<str>>(lines: &[S]) -> Endstops {
     let mut out = Endstops::default();
     for line in lines.iter().map(|l| l.as_ref().trim()) {
         let lower = line.to_ascii_lowercase();
-        for (i, name) in ["x", "y", "z"].iter().enumerate() {
+        for (i, name) in crate::geometry::XYZ.iter().enumerate() {
             for suffix in ["_min:", "_max:"] {
                 if let Some(rest) = lower.strip_prefix(&format!("{name}{suffix}")) {
                     let state = rest.trim().starts_with("triggered");
@@ -575,10 +575,16 @@ pub const PROBE_OFFSET_QUERY: &str = "M851";
 /// Z-4.80` of `M503`. The offset the board uses now: its EEPROM (`M500`) may hold another one than
 /// the configuration
 pub fn parse_probe_offset<S: AsRef<str>>(lines: &[S]) -> Option<[Option<f64>; 3]> {
+    parse_xyz_words(lines, &["Probe Offset", "M851"])
+}
+
+/// The X, Y, Z words of the last line (`echo:` or not) that starts with one of `prefixes`, up to a
+/// `;` (`X33.00`, `X:33.00`; `None`: not in the line). `None` without such a line with any of them
+fn parse_xyz_words<S: AsRef<str>>(lines: &[S], prefixes: &[&str]) -> Option<[Option<f64>; 3]> {
     lines.iter().rev().find_map(|l| {
         let text = l.as_ref().trim();
         let text = text.strip_prefix("echo:").unwrap_or(text).trim();
-        let rest = text.strip_prefix("Probe Offset").or_else(|| text.strip_prefix("M851"))?;
+        let rest = prefixes.iter().find_map(|p| text.strip_prefix(p))?;
         let mut out = [None; 3];
         for word in rest.split(';').next().unwrap_or_default().split_whitespace() {
             let Some(i) = word.chars().next().and_then(|c| "XYZ".find(c.to_ascii_uppercase())) else { continue };
@@ -678,19 +684,7 @@ pub const MARK_Z: f64 = 1.0;
 /// The laser/spindle tool offset a board reports (X, Y, Z; `None`: not in the reply): the
 /// `echo:M218 T1 X20.00 Y-10.00 Z-2.00` of `M218` without words, or the same line of `M503`
 pub fn parse_laser_spindle_offset<S: AsRef<str>>(lines: &[S]) -> Option<[Option<f64>; 3]> {
-    lines.iter().rev().find_map(|l| {
-        let text = l.as_ref().trim();
-        let text = text.strip_prefix("echo:").unwrap_or(text).trim();
-        let rest = text.strip_prefix("M218")?;
-        let mut out = [None; 3];
-        for word in rest.split(';').next().unwrap_or_default().split_whitespace() {
-            let Some(i) = word.chars().next().and_then(|c| "XYZ".find(c.to_ascii_uppercase())) else { continue };
-            if let Ok(v) = word[1..].parse::<f64>() {
-                out[i] = Some(v);
-            }
-        }
-        out.iter().any(Option::is_some).then_some(out)
-    })
+    parse_xyz_words(lines, &["M218"])
 }
 
 /// The nozzle over the point to mark (X, Y), [MARK_Z] above the bed: the nozzle selected (`T0`),
@@ -1503,19 +1497,21 @@ impl MeshReport {
     }
 
     /// The correction of the mesh at `x`, `y`, as printhor applies it: bilinear between the four
-    /// points around it, the height of the nearest edge outside the probed area. `None` without a
-    /// grid (two points at least each way) or its area
+    /// points around it, extrapolated outside the probed area (the cell at the edge goes on as it
+    /// is, linear along X and along Y). `None` without a grid (two points at least each way) or its
+    /// area
     pub fn height(&self, x: f64, y: f64) -> Option<f64> {
         let [[x0, x1], [y0, y1]] = self.area?;
         let (rows, columns) = (self.grid.len(), self.grid.first()?.len());
         if rows < 2 || columns < 2 || self.grid.iter().any(|r| r.len() != columns) {
             return None;
         }
-        // The cell of a coordinate and where in it (0..1)
+        // The cell of a coordinate and where in it (0..1; below 0 or above 1 beyond the edges:
+        // the cell at the edge, extrapolated)
         let cell = |v: f64, lo: f64, hi: f64, n: usize| {
             let last = (n - 1) as f64;
-            let u = if hi > lo { ((v - lo) / (hi - lo) * last).clamp(0.0, last) } else { 0.0 };
-            let i = (u.floor() as usize).min(n - 2);
+            let u = if hi > lo { (v - lo) / (hi - lo) * last } else { 0.0 };
+            let i = (u.floor().max(0.0) as usize).min(n - 2);
             (i, u - i as f64)
         };
         // The cell between the reported lines, when they match the grid
@@ -1523,7 +1519,7 @@ impl MeshReport {
             let n = lines.len();
             let i = lines.iter().skip(1).take(n.checked_sub(2)?).take_while(|l| **l <= v).count();
             let (a, b) = (lines[i], lines[i + 1]);
-            Some((i, if b > a { ((v - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 }))
+            Some((i, if b > a { (v - a) / (b - a) } else { 0.0 }))
         };
         let along = |v: f64, lo: f64, hi: f64, k: usize, n: usize| match self.lines[k].len() == n {
             true => in_lines(v, &self.lines[k]),
@@ -1536,11 +1532,120 @@ impl MeshReport {
         Some(front + (back - front) * ty)
     }
 
-    /// Whether `x`, `y` is within the probed area (outside it the mesh holds the height of its
-    /// edge), up to the rounding of the report
+    /// Whether `x`, `y` is within the probed area (outside it the mesh is extrapolated), up to the
+    /// rounding of the report
     pub fn covers(&self, x: f64, y: f64) -> bool {
         self.area.is_some_and(|[[x0, x1], [y0, y1]]| (x0 - 0.01..=x1 + 0.01).contains(&x) && (y0 - 0.01..=y1 + 0.01).contains(&y))
     }
+}
+
+/// What a line of the board says about the bed leveling: every `M420` and `G29` report it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LevelingLine {
+    /// `echo:Bed Leveling ON` (`true`) or `OFF`
+    Applied(bool),
+    /// `echo:Fade Height 10.00` (mm; 0: it never fades)
+    Fade(f64),
+}
+
+/// The bed leveling state a line of the board reports, if it reports one (see [LevelingLine])
+pub fn leveling_line(line: &str) -> Option<LevelingLine> {
+    let line = line.trim();
+    let text = line.strip_prefix("echo:").unwrap_or(line).trim();
+    match text {
+        "Bed Leveling ON" => Some(LevelingLine::Applied(true)),
+        "Bed Leveling OFF" => Some(LevelingLine::Applied(false)),
+        _ => text.strip_prefix("Fade Height").and_then(|v| v.trim().parse().ok()).map(LevelingLine::Fade),
+    }
+}
+
+/// The homing when the position is not known only (Marlin's `G28 O`): nothing moves when the
+/// board is homed already, which then says so ([HOMED_ALREADY])
+pub const HOME_IF_NEEDED: &str = "G28 O";
+
+/// What printhor answers to `G28 O` when homed already
+pub const HOMED_ALREADY: &str = "Homed already (G28 O)";
+
+/// What printhor says when the position is lost (`echo: <why>. Homing (G28) is required`): a
+/// probing aborted, the resume after a halt (M999), a stepper driver reset
+pub const HOMING_REQUIRED: &str = "Homing (G28) is required";
+
+/// The position and then the axes homed (printhor: `echo:Homed axes: X Y Z`, or `none`). A plain
+/// `M114` has no homed line: hosts and displays poll it, and show the `echo:` lines they do not
+/// know (a BTT TFT pops each one up)
+pub const HOMED_REPORT: &str = "M114 H";
+
+/// Whether a line of the board says it is halted (alarm mode: after `M112`, a failed probing or
+/// homing, a heater fault): only [RESUME] (`M999`) leaves it. printhor says so when it halts
+/// (`Error:Printer halted. kill() called!`, as Marlin), to every command it refuses meanwhile and
+/// to `M114 H` (`echo: Printer halted. Send M999 to resume`)
+pub fn halted_line(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    line.contains("printer halted") || line.contains("send m999")
+}
+
+/// The Z jog of the head bar (the Verify and Tests pages): `mm` up (or down, negative) at
+/// [JOG_Z_FEED], relative (`G91`, then `G90` back). Without the homing the position may not be
+/// known (printhor moves nothing then): `set_z`, the Z to take as the current one (`G92`, what
+/// `M114` reports: the same when it was set). Then it waits for the move (`M400`)
+pub fn z_jog(mm: f64, set_z: Option<f64>) -> Vec<String> {
+    let mut out: Vec<String> = set_z.map(|z| format!("G92 Z{}", crate::settings::gcode_number(z))).into_iter().collect();
+    out.extend(["G91".to_string(), format!("G1 Z{} F{JOG_Z_FEED}", crate::settings::gcode_number(mm)), "G90".to_string(), "M400".to_string()]);
+    out
+}
+
+/// The feed rate of the Z jog and of the raise of the park (mm/min)
+pub const JOG_Z_FEED: u32 = 300;
+
+/// The feed rate of the X, Y travel of the park (mm/min)
+pub const PARK_XY_FEED: u32 = 3000;
+
+/// How far the park raises Z first (mm; the soft end-stops stop it at the top)
+pub const PARK_LIFT: f64 = 10.0;
+
+/// The park of the head bar: Z up [PARK_LIFT], then X, Y to `at` (the start of the travel, where
+/// `G28` parks), and it waits for the moves (`M400`). The position must be known (homed)
+pub fn park(at: [f64; 2]) -> Vec<String> {
+    let n = crate::settings::gcode_number;
+    vec![
+        "G91".to_string(),
+        format!("G1 Z{} F{JOG_Z_FEED}", n(PARK_LIFT)),
+        "G90".to_string(),
+        format!("G1 X{} Y{} F{PARK_XY_FEED}", n(at[0]), n(at[1])),
+        "M400".to_string(),
+    ]
+}
+
+/// Whether the board homed for a `G28 O` (its reply): not when homed already. A firmware without
+/// `O` homes always
+pub fn homed_now<S: AsRef<str>>(reply: &[S]) -> bool {
+    !reply.iter().any(|l| l.as_ref().contains(HOMED_ALREADY))
+}
+
+/// Whether the board is homed (X, Y and Z), if the line says it: the report of `M114 H`
+/// ([HOMED_REPORT]: `echo:Homed axes: X Y Z`, or `none`; printhor), the reply of `G28 O` when
+/// homed already, and the lines of a position lost ([HOMING_REQUIRED]: a probing aborted, the
+/// resume after a halt, a driver reset)
+pub fn homed_line(line: &str) -> Option<bool> {
+    let line = line.trim();
+    let text = line.strip_prefix("echo:").unwrap_or(line).trim();
+    if text == HOMED_ALREADY {
+        return Some(true);
+    }
+    if text.contains(HOMING_REQUIRED) {
+        return Some(false);
+    }
+    let axes = text.strip_prefix("Homed axes:")?;
+    let axes: Vec<&str> = axes.split_whitespace().collect();
+    Some(["X", "Y", "Z"].iter().all(|a| axes.contains(a)))
+}
+
+/// Whether a command homes every axis once it is answered: `G28`, `G28 O` (not `G28 X`, which
+/// homes only the axes it names). The board reports it homed only when asked (`M114 H`)
+pub fn homes_every_axis(command: &str) -> bool {
+    let code = command.split(';').next().unwrap_or_default();
+    let mut words = code.split_whitespace();
+    words.next().is_some_and(|w| w.eq_ignore_ascii_case("G28")) && words.all(|w| w.eq_ignore_ascii_case("O"))
 }
 
 /// Parses the bed mesh of a report (`M420 V`): the state, the fade, the area and the grid
@@ -1589,6 +1694,133 @@ pub fn parse_mesh<S: AsRef<str>>(lines: &[S]) -> MeshReport {
         }
     }
     out
+}
+
+// The sequences of the Verify page: built here so that their G-code is tested
+
+/// Waits for the moves queued to end
+pub const WAIT: &str = "M400";
+
+/// The soft end-stops back on (the paper test turns them off: `M211 S0`)
+pub const SOFT_ENDSTOPS_ON: &str = "M211 S1";
+
+/// The part cooling fan at half speed (the fan check)
+pub const FAN_HALF: &str = "M106 S128";
+
+/// The part cooling fan off
+pub const FAN_OFF: &str = "M107";
+
+/// The bed mesh stored on the board, reported (`M420 V`)
+pub const MESH_REPORT: &str = "M420 V";
+
+/// The motors released (the axes move by hand)
+pub const MOTORS_OFF: &str = "M84";
+
+/// The motion metrics of the MCU bench reset
+pub const METRICS_RESET: &str = "M800 S0";
+
+/// The nozzle (tool 0) selected, waiting for the change
+pub fn nozzle_selected() -> Vec<String> {
+    vec!["T0".into(), WAIT.into()]
+}
+
+/// A test move ([jog]) that waits for its end (`M400`)
+pub fn jog_wait(axis: char, mm: f64, feed: f64) -> Vec<String> {
+    let mut out = jog(axis, mm, feed);
+    out.push(WAIT.into());
+    out
+}
+
+/// `G92` with the head at `at` on the axes of the machine (`axes`: X, Y, Z): the middle of the
+/// travel the user placed it at by hand ([middle_of_travel])
+pub fn set_position(at: [f64; 3], axes: [bool; 3]) -> String {
+    let words: Vec<String> =
+        (0..3).filter(|i| axes[*i]).map(|i| format!("{}{}", crate::geometry::XYZ_LETTERS[i], crate::settings::gcode_number(at[i]))).collect();
+    format!("G92 {}", words.join(" "))
+}
+
+/// The target of the hot-end selected (`M104`, °C)
+pub fn hot_end_target(celsius: f64) -> String {
+    format!("M104 S{}", crate::settings::gcode_number(celsius))
+}
+
+/// The firmware retraction (`M207`: length and speed) and its recover (`M208`: speed); speeds in
+/// mm/s
+pub fn firmware_retraction(length: f64, speed: f64, recover_speed: f64) -> Vec<String> {
+    let n = crate::settings::gcode_number;
+    vec![format!("M207 S{} F{}", n(length), n(speed * 60.0)), format!("M208 F{}", n(recover_speed * 60.0))]
+}
+
+/// The E steps per mm measured, applied and saved (`M92 E`, `M500`)
+pub fn e_steps_saved(steps: f64) -> Vec<String> {
+    vec![format!("M92 E{}", crate::settings::gcode_number(steps)), "M500".into()]
+}
+
+/// A probing at a point of the bed (`G30`)
+pub fn probe_at(at: [f64; 2]) -> String {
+    let n = crate::settings::gcode_number;
+    format!("G30 X{} Y{}", n(at[0]), n(at[1]))
+}
+
+/// The nozzle over a point of the bed at `z`: 5 mm up first, then over it, then down, and below Z0
+/// allowed for the paper (`M211 S0`: the soft end-stops back on when the paper drags)
+pub fn over_point(at: [f64; 2], z: f64) -> Vec<String> {
+    let n = crate::settings::gcode_number;
+    vec![
+        "G90".into(),
+        "G1 Z5 F300".into(),
+        format!("G1 X{} Y{} F3000", n(at[0]), n(at[1])),
+        format!("G1 Z{} F300", n(z)),
+        WAIT.into(),
+        "M211 S0".into(),
+    ]
+}
+
+/// The nozzle over a corner of the tramming at `z` ([over_point]: the Z where the paper dragged in
+/// the paper test, Z0 once the board homes with it), the soft end-stops on first (the paper test
+/// turns them off) and the bed mesh applied or not (`mesh`: when the build has one)
+pub fn to_tramming_corner(at: [f64; 2], z: f64, mesh: Option<bool>) -> Vec<String> {
+    let mut out = vec![SOFT_ENDSTOPS_ON.to_string()];
+    out.extend(mesh.map(|on| if on { MESH_ON } else { MESH_OFF }.to_string()));
+    out.extend(over_point(at, z));
+    out
+}
+
+/// The nozzle 5 mm up, then over the G-code origin (X0 Y0)
+pub fn to_origin() -> Vec<String> {
+    vec!["G90".into(), "G1 Z5 F300".into(), "G1 X0 Y0 F3000".into(), WAIT.into()]
+}
+
+/// Off the paper of the paper test: 5 mm up, the soft end-stops back on
+pub fn off_the_paper() -> Vec<String> {
+    vec!["G1 Z5 F300".into(), WAIT.into(), SOFT_ENDSTOPS_ON.into()]
+}
+
+/// The Z offset of the probe set and saved (`M851 Z`, `M500`)
+pub fn probe_offset_z_saved(z: f64) -> Vec<String> {
+    vec![format!("M851 Z{}", crate::settings::gcode_number(z)), "M500".into()]
+}
+
+/// The fade height of the bed mesh (`M420 Z`, mm; not below 0)
+pub fn fade_height(z: f64) -> String {
+    format!("M420 Z{}", crate::settings::gcode_number(z.max(0.0)))
+}
+
+/// The offset of a tool (`M218`) from the nozzle (X, Y, Z)
+pub fn tool_offset(tool: usize, offset: [f64; 3]) -> String {
+    let n = crate::settings::gcode_number;
+    format!("M218 T{tool} X{} Y{} Z{}", n(offset[0]), n(offset[1]), n(offset[2]))
+}
+
+/// The PID autotune of a heater (`M303`: `E-1` the bed, `E-2` the chamber), 8 cycles, the result
+/// used (`U1`)
+pub fn autotune(heater: i32, target: f64) -> String {
+    format!("M303 E{heater} S{} C8 U1", crate::settings::gcode_number(target))
+}
+
+/// The start of a probing: the soft end-stops back on, absolute moves
+pub fn probing_start() -> Vec<String> {
+    vec![SOFT_ENDSTOPS_ON.into(), "G90".into()]
 }
 
 #[cfg(test)]
@@ -1640,6 +1872,43 @@ mod tests {
         assert_eq!(report.range(), Some((-0.284, 0.341)));
         let none = super::parse_mesh(&["echo:Bed Leveling OFF", "echo:Fade Height 0.00", "echo:No mesh: probe it (G29)", "ok"]);
         assert!(!none.enabled && none.grid.is_empty() && none.range().is_none());
+    }
+
+    #[test]
+    fn the_leveling_state_is_read_from_any_line() {
+        use super::{LevelingLine, leveling_line};
+        assert_eq!(leveling_line("echo:Bed Leveling ON"), Some(LevelingLine::Applied(true)));
+        assert_eq!(leveling_line("echo:Bed Leveling OFF\r"), Some(LevelingLine::Applied(false)));
+        assert_eq!(leveling_line("echo:Fade Height 10.00"), Some(LevelingLine::Fade(10.0)));
+        assert_eq!(leveling_line("Fade Height 0.00"), Some(LevelingLine::Fade(0.0)));
+        // Other reports, and the mesh lines of the same report
+        for line in ["ok", "echo:Mesh X:10.00..210.00 Y:10.00..210.00", "echo:MESH G30 X:32.0000", "echo:Bed Leveling", "X:0.00 Y:0.00 Z:0.00"] {
+            assert_eq!(leveling_line(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_homing_is_read_from_the_board() {
+        use super::{homed_line, homed_now};
+        assert_eq!(homed_line("echo:Homed axes: X Y Z"), Some(true));
+        assert_eq!(homed_line("echo:Homed axes: X Y Z\r"), Some(true));
+        assert_eq!(homed_line("echo:Homed axes: none"), Some(false));
+        // Some axes only (`G28 X Y`): not homed
+        assert_eq!(homed_line("echo:Homed axes: X Y"), Some(false));
+        assert_eq!(homed_line("echo:Homed already (G28 O)"), Some(true));
+        // The position lost
+        for line in [
+            "echo: TMC driver reset (Z). Homing (G28) is required",
+            "echo: Resumed. Homing (G28) is required",
+            "echo: G30: probing aborted. Homing (G28) is required\r",
+        ] {
+            assert_eq!(homed_line(line), Some(false), "{line}");
+        }
+        for line in ["ok", "X:0.00 Y:0.00 Z:0.00 E:0.00 Count X:0 Y:0 Z:0", "echo:Homed", "echo:Bed Leveling ON"] {
+            assert_eq!(homed_line(line), None, "{line}");
+        }
+        assert!(!homed_now(&["echo:Homed already (G28 O)", "ok"]));
+        assert!(homed_now(&["ok"]));
     }
 
     #[test]
@@ -1795,6 +2064,43 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_motor_counts_of_old_and_new_firmwares_alike() {
+        // printhor before 2026-12-19 (`Count:` and the logical position) and Marlin's
+        for line in ["X:30.00 Y:30.00 Z:0.00 E:0.00 Count: X:2400 Y:2400 Z:0 E:0", "X:30.00 Y:30.00 Z:0.00 E:0.00 Count X:2400 Y:2400 Z:125"] {
+            assert_eq!(parse_m114(&[line]), [Some(30.0), Some(30.0), Some(0.0), Some(0.0)], "{line}");
+        }
+    }
+
+    #[test]
+    fn a_homing_of_every_axis_is_told_by_its_command() {
+        for c in ["G28", "G28 O", "g28 o", "G28 ; Homing first", "  G28  "] {
+            assert!(homes_every_axis(c), "{c}");
+        }
+        for c in ["G28 X", "G28 Z O", "G29", "G280", "M114 H", "; G28", ""] {
+            assert!(!homes_every_axis(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_halted_board_is_told_by_its_lines() {
+        for line in ["Error:Printer halted. kill() called!", "echo: Printer halted. Send M999 to resume", "echo: Heater in fault state (1). Send M999 to clear"] {
+            assert!(halted_line(line), "{line}");
+        }
+        for line in ["ok", "echo: Resumed. Homing (G28) is required", "Error:Emergency stop (M112)", "X:0.00 Y:0.00 Z:0.00 E:0.00 Count X:0 Y:0 Z:0"] {
+            assert!(!halted_line(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_head_bar_jogs_z_and_parks() {
+        // Homed: relative, and back to absolute
+        assert_eq!(z_jog(10.0, None), ["G91", "G1 Z10 F300", "G90", "M400"]);
+        // Not homed: the Z it reports taken as the current one first
+        assert_eq!(z_jog(-10.0, Some(14.86)), ["G92 Z14.86", "G91", "G1 Z-10 F300", "G90", "M400"]);
+        assert_eq!(park([-1.0, -18.0]), ["G91", "G1 Z10 F300", "G90", "G1 X-1 Y-18 F3000", "M400"]);
+    }
+
+    #[test]
     fn reads_the_autotune() {
         let lines = [
             "PID Autotune start",
@@ -1844,6 +2150,16 @@ mod tests {
         assert_eq!(parse_probe(&["echo: G30: probing aborted", "ok"]), None);
     }
 
+    /// The X, Y, Z words of the last line with a prefix: `X:` too, the other words skipped
+    #[test]
+    fn reads_the_xyz_words_of_a_reply() {
+        let lines = ["echo:M218 T1 X1 Z2", "M999", "echo:M218 T1 X:3.5 y4 E7 ; Z9", "ok"];
+        assert_eq!(parse_xyz_words(&lines, &["M218"]), Some([Some(3.5), Some(4.0), None]));
+        assert_eq!(parse_xyz_words(&lines, &["G92", "M218"]), Some([Some(3.5), Some(4.0), None]));
+        assert_eq!(parse_xyz_words(&lines, &["M851"]), None);
+        assert_eq!(parse_xyz_words(&["M218 T1"], &["M218"]), None);
+    }
+
     #[test]
     fn the_probe_offset_of_the_board_against_the_configuration() {
         let config = [Some(33.0), Some(-4.0), Some(-4.8)];
@@ -1888,8 +2204,10 @@ mod tests {
             assert!((mesh.height(x, y).unwrap() - plane(x, y)).abs() < 1e-9, "{x} {y}");
             assert!(mesh.covers(x, y));
         }
-        // Outside the probed area: the height of the nearest edge (printhor does not extrapolate)
-        assert!((mesh.height(0.0, 210.0).unwrap() - plane(10.0, 200.0)).abs() < 1e-9);
+        // Outside the probed area: extrapolated (a plane goes on as it is)
+        for (x, y) in [(0.0, 210.0), (220.0, 5.0), (100.0, 215.0), (-5.0, 100.0)] {
+            assert!((mesh.height(x, y).unwrap() - plane(x, y)).abs() < 1e-9, "{x} {y}");
+        }
         assert!(!mesh.covers(0.0, 100.0) && !mesh.covers(100.0, 205.0));
         // A warp: bilinear within each cell
         let bowl = MeshReport { grid: vec![vec![0.2, 0.0, 0.2], vec![0.0, -0.1, 0.0], vec![0.2, 0.0, 0.2]], ..mesh.clone() };
@@ -1907,7 +2225,7 @@ mod tests {
         for (x, y) in [(10.0, 20.0), (82.0, 112.0), (60.0, 155.0), (171.8, 30.0), (209.0, 199.0)] {
             assert!((uneven.height(x, y).unwrap() - plane(x, y)).abs() < 1e-9, "{x} {y}");
         }
-        assert!((uneven.height(250.0, 0.0).unwrap() - plane(210.0, 20.0)).abs() < 1e-9);
+        assert!((uneven.height(250.0, 0.0).unwrap() - plane(250.0, 0.0)).abs() < 1e-9);
     }
 
     #[test]
@@ -2223,5 +2541,37 @@ mod tests {
         // The travel minimum at the bed's corner
         let layout = GeometryLayout { world_size: [220.0, 220.0, 250.0], ..Default::default() };
         assert_eq!(to_homing_park(&layout, 5.0, Some(1.0), PARK_TRAVEL_FALLBACK)[2], "G0 X0 Y0 F3000");
+    }
+
+    /// The sequences of the Verify page, byte for byte
+    #[test]
+    fn the_verify_sequences() {
+        assert_eq!(nozzle_selected(), ["T0", "M400"]);
+        assert_eq!(jog_wait('X', 10.0, JOG_FEED), ["G91", "G1 X10 F600", "G90", "M400"]);
+        assert_eq!(jog_wait('Z', -0.05, JOG_FEED_Z), ["G91", "G1 Z-0.05 F300", "G90", "M400"]);
+        assert_eq!(set_position([110.0, 107.5, 125.25], [true; 3]), "G92 X110 Y107.5 Z125.25");
+        assert_eq!(set_position([110.0, 107.5, 125.25], [true, false, true]), "G92 X110 Z125.25");
+        assert_eq!(hot_end_target(205.0), "M104 S205");
+        assert_eq!(firmware_retraction(0.8, 35.0, 25.5), ["M207 S0.8 F2100", "M208 F1530"]);
+        assert_eq!(e_steps_saved(415.27), ["M92 E415.27", "M500"]);
+        assert_eq!(probe_at([110.0, 72.25]), "G30 X110 Y72.25");
+        assert_eq!(over_point([117.5, 110.0], 1.0), ["G90", "G1 Z5 F300", "G1 X117.5 Y110 F3000", "G1 Z1 F300", "M400", "M211 S0"]);
+        assert_eq!(
+            to_tramming_corner([30.0, 190.0], 0.0, None),
+            ["M211 S1", "G90", "G1 Z5 F300", "G1 X30 Y190 F3000", "G1 Z0 F300", "M400", "M211 S0"]
+        );
+        // Without a probe, at the Z where the paper dragged until the next build
+        assert_eq!(to_tramming_corner([30.0, 190.0], -0.35, None)[4], "G1 Z-0.35 F300");
+        assert_eq!(to_tramming_corner([30.0, 30.0], 0.0, Some(true))[..2], ["M211 S1", "M420 S1"]);
+        assert_eq!(to_tramming_corner([30.0, 30.0], 0.0, Some(false))[..2], ["M211 S1", "M420 S0"]);
+        assert_eq!(to_origin(), ["G90", "G1 Z5 F300", "G1 X0 Y0 F3000", "M400"]);
+        assert_eq!(off_the_paper(), ["G1 Z5 F300", "M400", "M211 S1"]);
+        assert_eq!(probe_offset_z_saved(-1.85), ["M851 Z-1.85", "M500"]);
+        assert_eq!(fade_height(10.0), "M420 Z10");
+        assert_eq!(fade_height(-2.0), "M420 Z0");
+        assert_eq!(tool_offset(1, [17.0, -9.5, -2.0]), "M218 T1 X17 Y-9.5 Z-2");
+        assert_eq!(autotune(-1, 60.0), "M303 E-1 S60 C8 U1");
+        assert_eq!(autotune(0, 210.0), "M303 E0 S210 C8 U1");
+        assert_eq!(probing_start(), ["M211 S1", "G90"]);
     }
 }

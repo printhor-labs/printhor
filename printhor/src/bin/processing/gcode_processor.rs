@@ -84,6 +84,12 @@ pub static FAN_EXTRA1_MANUAL_POWER: core::sync::atomic::AtomicU8 =
 pub static FAN_EXTRA1_AUTO_POWER: core::sync::atomic::AtomicU8 =
     core::sync::atomic::AtomicU8::new(0);
 
+/// Whether a heater is on (a target, or an autotune), as the temperature task last saw it: the
+/// machine is in use, and a board without TMC drivers does not release its motors at rest (see
+/// `idle_release` in `task_stepper`)
+#[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
+pub static HEATERS_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// The power of the extra fan for a manual setting (`M106 P1`): not below the hot-end fan. Inlined:
 /// the step ISR calls it, from RAM with `step-isr-in-ram`
 #[cfg(feature = "with-fan-extra-1")]
@@ -459,7 +465,7 @@ impl GCodeProcessor {
             let now_us = mm::now_us();
             let avg = |sum: u64, n: u32| if n > 0 { sum / n as u64 } else { 0 };
             // Thousandths, written as a percentage with one decimal
-            let thousandths = |part: u64, total: u64| if total > 0 { part * 1000 / total } else { 0 };
+            let thousandths = |part: u64, total: u64| (part * 1000).checked_div(total).unwrap_or(0);
             let window_us = now_us.saturating_sub(m.since_us);
             let stall_ms = m.stall_ticks as u64
                 * crate::tasks::task_stepper::STEPPER_PLANNER_CLOCK_PERIOD_US as u64
@@ -470,7 +476,7 @@ impl GCodeProcessor {
             // Tenths of µs
             let isr_max = m.isr_max_cycles() as u64 * 10 / clock_mhz;
             let efficiency = thousandths(m.planned_us, m.wall_us);
-            let avg_speed = if m.wall_us > 0 { m.distance_um * 1000 / m.wall_us } else { 0 };
+            let avg_speed = (m.distance_um * 1000).checked_div(m.wall_us).unwrap_or(0);
             // One line at a time: only one buffer is alive across each write. First the timing of
             // this build: what the figures are measured against
             self.write_line(channel, LineBuf::<128>::from_fmt(format_args!(
@@ -667,7 +673,7 @@ impl GCodeProcessor {
                 for chunk in bytes.chunks(MAX) {
                     let _ = tx.write_packet(chunk).await;
                 }
-                if !bytes.is_empty() && bytes.len() % MAX == 0 {
+                if !bytes.is_empty() && bytes.len().is_multiple_of(MAX) {
                     let _ = tx.write_packet(&[]).await;
                 }
             }
@@ -1396,7 +1402,7 @@ impl GCodeProcessor {
             .motion_driver()
             .lock()
             .await
-            .probe_action(&self.motion_planner.motion_config(), max_descent)
+            .probe_action(self.motion_planner.motion_config(), max_descent)
             .await;
         match result {
             Ok(descent) => {
@@ -1494,8 +1500,9 @@ impl GCodeProcessor {
     }
 
     /// `G29`: probes the grid of the bed mesh (`MESH_LEVELING_POINTS_X` × `_Y` points, along rows
-    /// from the front, serpentine) over the bed within `MESH_LEVELING_INSET_MM` where the probe can
-    /// go (its offset, `M851`), with the probe point (where the probe homed Z) as one of its points
+    /// from the front, serpentine) centered on the bed, within `MESH_LEVELING_INSET_MM` and where
+    /// the probe can go (its offset, `M851`), with the probe point (where the probe homed Z) as one
+    /// of its points
     /// (see [hwa::controllers::motion_control::bed_mesh::grid]), as [Self::probe_single] does at each
     /// point (each one reported as `Bed X: Y: Z:`), then applies it (as Marlin's bilinear `G29`) and
     /// reports it (`M420 V`). The mesh is not applied while probing; a probing that fails leaves no
@@ -1512,8 +1519,9 @@ impl GCodeProcessor {
         if !self.motion_planner.motion_status().is_homed() {
             return Err(CodeExecutionFailure::HomingRequired);
         }
-        // The grid: the bed (the world size around the world center, frame coordinates) less the
-        // margin, where the probe can go (the nozzle within the travel), through the probe point
+        // The grid: centered on the bed (the world size around the world center, frame
+        // coordinates), within the margin and where the probe can go (the nozzle within the
+        // travel), through the probe point
         let config = self.motion_planner.motion_config();
         let (min, max) = config.get_logical_travel();
         let (size, center, offset) = (config.get_machine_bounds(), config.get_world_center(), config.get_probe_offset());
@@ -1752,6 +1760,9 @@ impl GCodeProcessor {
         if current.is_set {
             status.update_last_planned_position(0, &current);
         }
+        // Stopped before, along or after the lift of a firmware retraction (G10): not known which,
+        // so the recover (G11) lowers nothing from where the nozzle is
+        status.forget_lift();
         crate::tasks::task_stepper::abort_motion(false);
     }
 
@@ -1983,7 +1994,7 @@ impl GCodeProcessor {
             #[cfg(feature = "grbl-compat")]
             GCodeValue::GRBLCmd(cmd) => !cmd.is_jog(),
             #[cfg(feature = "with-motion")]
-            GCodeValue::M114 | GCodeValue::M119 | GCodeValue::M800(_) | GCodeValue::M801 => true,
+            GCodeValue::M114(_) | GCodeValue::M119 | GCodeValue::M800(_) | GCodeValue::M801 => true,
             #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
             GCodeValue::M802 => true,
             #[cfg(feature = "with-ps-on")]
@@ -2070,17 +2081,17 @@ impl GCodeProcessor {
         use core::fmt::Write;
         let mut msg = LineBuf::<128>::new();
         let _ = match err {
-            hwa::controllers::HeaterError::Faulted(f) => write!(
+            hwa::controllers::HeaterError::Faulted(f) => writeln!(
                 msg,
-                "echo: Heater in fault state ({}). Send M999 to clear\n",
+                "echo: Heater in fault state ({}). Send M999 to clear",
                 f.description()
             ),
-            hwa::controllers::HeaterError::TargetTooHigh => write!(
+            hwa::controllers::HeaterError::TargetTooHigh => writeln!(
                 msg,
-                "echo: Target temperature too high (max: {:?})\n",
+                "echo: Target temperature too high (max: {:?})",
                 math::Real::from_f32(max)
             ),
-            hwa::controllers::HeaterError::Busy => write!(msg, "echo: PID Autotune running\n"),
+            hwa::controllers::HeaterError::Busy => writeln!(msg, "echo: PID Autotune running"),
         };
         self.write_failure_reason(channel, msg.as_str()).await;
         CodeExecutionFailure::ERR
@@ -2297,15 +2308,15 @@ impl GCodeProcessor {
                 ).as_str()).await;
             }
             #[cfg(feature = "with-trinamic")]
-            if {
+            {
                 let mut any = false;
                 cfg.get_motor_current_ma().foreach_values(|_, _| any = true);
-                any
-            } {
-                self.write(channel, m503_section(detailed,
-                    "Stepper driver current (mA RMS):",
-                    format_args!("M907 {}", CurrentWords(cfg.get_motor_current_ma())),
-                ).as_str()).await;
+                if any {
+                    self.write(channel, m503_section(detailed,
+                        "Stepper driver current (mA RMS):",
+                        format_args!("M907 {}", CurrentWords(cfg.get_motor_current_ma())),
+                    ).as_str()).await;
+                }
             }
             #[cfg(feature = "with-input-shaping")]
             for (k, (axis, shaper)) in ["X", "Y"].into_iter().zip(cfg.get_input_shaping()).enumerate() {
@@ -2402,13 +2413,14 @@ impl GCodeProcessor {
         let replacement = self.prevent_cold_extrusion(channel, gc).await;
         #[cfg(all(feature = "with-hot-end", feature = "with-e-axis"))]
         let gc = replacement.as_ref().unwrap_or(gc);
-        let result = match &gc.value {
+
+        match &gc.value {
             #[cfg(feature = "with-motion")]
             GCodeValue::G0(_) | GCodeValue::G1(_) => {
                 self.require_motion_ready(channel).await?;
                 Ok(self
                     .motion_planner
-                    .plan(channel, &gc, _blocking, &self.event_bus)
+                    .plan(channel, gc, _blocking, &self.event_bus)
                     .await?)
             }
             // A GRBL jog (`$J=`): a move of its own (see `MotionPlanner::plan`)
@@ -2419,7 +2431,7 @@ impl GCodeProcessor {
                     self.require_motion_ready(channel).await?;
                     Ok(self
                         .motion_planner
-                        .plan(channel, &gc, _blocking, &self.event_bus)
+                        .plan(channel, gc, _blocking, &self.event_bus)
                         .await?)
                 }
             },
@@ -2428,7 +2440,7 @@ impl GCodeProcessor {
                 self.require_motion_ready(channel).await?;
                 Ok(self
                     .motion_planner
-                    .plan(channel, &gc, _blocking, &self.event_bus)
+                    .plan(channel, gc, _blocking, &self.event_bus)
                     .await?)
             }
             #[cfg(all(feature = "with-beziers", feature = "with-motion"))]
@@ -2436,13 +2448,13 @@ impl GCodeProcessor {
                 self.require_motion_ready(channel).await?;
                 Ok(self
                     .motion_planner
-                    .plan(channel, &gc, _blocking, &self.event_bus)
+                    .plan(channel, gc, _blocking, &self.event_bus)
                     .await?)
             }
             #[cfg(feature = "with-motion")]
             GCodeValue::G4(_) => Ok(self
                 .motion_planner
-                .plan(channel, &gc, _blocking, &self.event_bus)
+                .plan(channel, gc, _blocking, &self.event_bus)
                 .await?),
 
             #[cfg(feature = "with-firmware-retraction")]
@@ -2450,7 +2462,7 @@ impl GCodeProcessor {
                 self.require_motion_ready(channel).await?;
                 Ok(self
                     .motion_planner
-                    .plan(channel, &gc, _blocking, &self.event_bus)
+                    .plan(channel, gc, _blocking, &self.event_bus)
                     .await?)
             }
             // Without the firmware retraction (or an extruder): accepted, nothing to do
@@ -2518,7 +2530,7 @@ impl GCodeProcessor {
             // as well gave the host two `ok` for one command
             GCodeValue::G92(_pos) => Ok(self
                 .motion_planner
-                .plan(channel, &gc, _blocking, &self.event_bus)
+                .plan(channel, gc, _blocking, &self.event_bus)
                 .await?),
             #[cfg(feature = "with-motion")]
             GCodeValue::G94 => Ok(CodeExecutionSuccess::OK),
@@ -2662,14 +2674,13 @@ impl GCodeProcessor {
             #[cfg(feature = "with-motion")]
             GCodeValue::M400 => Ok(self
                 .motion_planner
-                .plan(channel, &gc, _blocking, &self.event_bus)
+                .plan(channel, gc, _blocking, &self.event_bus)
                 .await?),
             #[cfg(feature = "with-e-axis")]
             GCodeValue::T(tool) => self.select_extruder(channel, gc.order_num, *tool).await,
             // The rest: out of this future (see `execute_heaters`)
             _ => self.execute_heaters(channel, gc, _blocking).await,
-        };
-        result
+        }
     }
 
     /// M104/M140 (`wait` false: sets the target) and M109/M190 (`wait` true: `R` waits for heating
@@ -3027,14 +3038,23 @@ impl GCodeProcessor {
             // The homing: only with `with-homing` (otherwise not implemented: the board does not take
             // the end-stops)
             #[cfg(all(feature = "with-motion", feature = "with-homing"))]
-            GCodeValue::G28(_) => match self.event_bus.has_flags(EventFlags::HOMING).await {
+            GCodeValue::G28(_words) => match self.event_bus.has_flags(EventFlags::HOMING).await {
                 true => Err(CodeExecutionFailure::BUSY),
                 false => {
+                    // `G28 O` (Marlin's): nothing moves when every axis the homing finds is homed
+                    // already (after the queued moves: a homing may be queued)
+                    if _words.o {
+                        self.wait_for_motion_idle().await;
+                        if self.motion_planner.motion_status().is_homed() {
+                            self.write(channel, "echo:Homed already (G28 O)\n").await;
+                            return Ok(CodeExecutionSuccess::OK);
+                        }
+                    }
                     self.require_motion_ready(channel).await?;
                     hwa::debug!("Planing homing");
                     let result = self
                         .motion_planner
-                        .plan(channel, &gc, _blocking, &self.event_bus)
+                        .plan(channel, gc, _blocking, &self.event_bus)
                         .await;
                     hwa::debug!("Homing planned");
                     // Z is homed at the safe homing point: X and Y must be known (Marlin's message)
@@ -3228,6 +3248,9 @@ impl GCodeProcessor {
                         EventFlags::ATX_ON | Self::TMC_OK_IF_MANAGED,
                     ))
                     .await;
+                // Unpowered, the motors hold nothing: the position is not known any more (as M84)
+                #[cfg(feature = "with-motion")]
+                self.motion_planner.motion_status().invalidate_position();
                 Ok(CodeExecutionSuccess::OK)
             }
             #[cfg(feature = "with-motion")]
@@ -3245,6 +3268,10 @@ impl GCodeProcessor {
                     .disable_steppers(hwa::CoordSel::all_axis());
                 // The next move must enable its drivers again
                 hwa::controllers::motion_control::STEP_DRIVER.reset();
+                // Released, the axes move by hand: the position is not known any more (Marlin's
+                // untrusted axes). Not the release of the idle motors (`task_stepper`): nobody asked
+                // to move them
+                self.motion_planner.motion_status().invalidate_position();
                 Ok(CodeExecutionSuccess::OK)
             }
             #[cfg(feature = "with-motion")]
@@ -3692,10 +3719,12 @@ impl GCodeProcessor {
                 use core::fmt::Write;
                 // Heap-free: the report must work also with the heap exhausted
                 let mut z1 = LineBuf::<96>::new();
-                if Contract::MAX_HEAP_SIZE_BYTES > 0 {
-                    let _ = write!(
+                // A board without a heap (0) reports only what is used (`!= 0`: the constant is the
+                // board's, always false on some)
+                if Contract::MAX_HEAP_SIZE_BYTES != 0 {
+                    let _ = writeln!(
                         z1,
-                        "echo: {}/{} bytes ({:?}%) of heap usage\n",
+                        "echo: {}/{} bytes ({:?}%) of heap usage",
                         heap_current,
                         Contract::MAX_HEAP_SIZE_BYTES,
                         math::Real::from_f32(
@@ -3703,14 +3732,14 @@ impl GCodeProcessor {
                         ),
                     );
                 } else {
-                    let _ = write!(z1, "echo: {} bytes of heap usage\n", heap_current);
+                    let _ = writeln!(z1, "echo: {} bytes of heap usage", heap_current);
                 }
                 self.write(channel, z1.as_str()).await;
 
                 let mut z2 = LineBuf::<96>::new();
-                let _ = write!(
+                let _ = writeln!(
                     z2,
-                    "echo: {}/{} bytes ({:?}%) of expected stack reservation\n",
+                    "echo: {}/{} bytes ({:?}%) of expected stack reservation",
                     stack_current,
                     Contract::MAX_EXPECTED_STATIC_ALLOC_BYTES,
                     math::Real::from_f32(
@@ -3728,7 +3757,7 @@ impl GCodeProcessor {
                 Ok(CodeExecutionSuccess::OK)
             }
             #[cfg(feature = "with-motion")]
-            GCodeValue::M114 => {
+            GCodeValue::M114(_words) => {
                 let _pos: hwa::controllers::Position = self
                     .motion_planner
                     .motion_status()
@@ -3742,12 +3771,7 @@ impl GCodeProcessor {
                     _rpos.world_pos,
                     _rpos.space_pos
                 );
-                let step_pos: hwa::math::TVector<i32> = (_rpos.world_pos
-                    * self
-                        .motion_planner
-                        .motion_config()
-                        .get_steps_per_space_unit_as_vector())
-                .map_values(|_c, _v| Some(_v.to_i32().unwrap_or(0)));
+                let steps_per_unit = self.motion_planner.motion_config().get_steps_per_space_unit_as_vector();
                 // Only the enabled axes, in Marlin order: the geometric ones (X, Y, Z, A, B, C,
                 // I...W) and then E. Built in a stack buffer sized for the enabled axes (no heap)
                 #[cfg(feature = "with-e-axis")]
@@ -3759,16 +3783,28 @@ impl GCodeProcessor {
                     #[cfg(not(feature = "with-e-axis"))]
                     geometric
                 };
+                // The Z of the G-code, as Marlin: without the lift of the firmware retraction (a host
+                // that comes back to the position reported gets the lift added again)
+                #[cfg(feature = "with-z-axis")]
+                let lift = self.motion_planner.motion_status().get_lift();
+                let world = |coord: hwa::CoordSel| {
+                    let v = _pos.world_pos.get_coord(coord).unwrap_or(math::ZERO);
+                    #[cfg(feature = "with-z-axis")]
+                    if coord == hwa::CoordSel::Z {
+                        return v - lift;
+                    }
+                    v
+                };
                 let mut line = LineBuf::<M114_CAPACITY>::new();
                 for (i, coord) in axes().enumerate() {
                     #[cfg(feature = "with-e-axis")]
                     let pos = if coord == hwa::CoordSel::E {
                         logical_e
                     } else {
-                        _pos.world_pos.get_coord(coord).unwrap_or(math::ZERO)
+                        world(coord)
                     };
                     #[cfg(not(feature = "with-e-axis"))]
-                    let pos = _pos.world_pos.get_coord(coord).unwrap_or(math::ZERO);
+                    let pos = world(coord);
                     if i > 0 {
                         line.push_str(" ");
                     }
@@ -3776,15 +3812,38 @@ impl GCodeProcessor {
                     line.push_str(":");
                     line.push_fixed2(pos.to_f64() as f32);
                 }
-                line.push_str(" Count:");
-                for coord in axes() {
-                    line.push_str(" ");
-                    line.push_str(coord.name());
-                    line.push_str(":");
-                    line.push_i32(step_pos.get_coord(coord).unwrap_or(0));
-                }
+                push_m114_count(&mut line, &_rpos.space_pos, &steps_per_unit);
                 line.push_str("\n");
                 let _ = self.write(channel, line.as_str()).await;
+                // printhor, with `H`: the axes homed, of those the homing finds (`echo:Homed axes:
+                // X Y Z`, or `none`), and `echo: Printer halted. Send M999 to resume` in alarm
+                // mode: a host knows whether a homing (see `G28 O`) or M999 is needed. Only
+                // when asked: hosts and displays poll M114 and show the `echo:` lines they do not
+                // know (a BTT TFT pops each one up)
+                #[cfg(feature = "with-homing")]
+                if _words.h {
+                    let homed = self.motion_planner.motion_status().homed_axes();
+                    let mut line = LineBuf::<M114_HOMED_CAPACITY>::new();
+                    line.push_str("echo:Homed axes:");
+                    let mut none = true;
+                    for coord in hwa::controllers::HomingPlan::homing_axes().iter() {
+                        if homed.contains(coord) {
+                            line.push_str(" ");
+                            line.push_str(coord.name());
+                            none = false;
+                        }
+                    }
+                    if none {
+                        line.push_str(" none");
+                    }
+                    line.push_str("\n");
+                    let _ = self.write(channel, line.as_str()).await;
+                    // Halted (alarm mode): what a host that connects later must know (Printhor
+                    // Studio offers M999 then), in the words of the commands refused meanwhile
+                    if self.event_bus.has_flags(EventFlags::SYS_ALARM).await {
+                        let _ = self.write(channel, "echo: Printer halted. Send M999 to resume\n").await;
+                    }
+                }
                 // Motor (space) coordinates: debug aid only (heap allocated, multi-line)
                 #[cfg(feature = "debug-position")]
                 {
@@ -4392,13 +4451,54 @@ const FIRMWARE_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
 const M802_CAPACITY: usize = 12 + 5 * (8 + 14) + 3 * (6 + 10) + 1;
 
+/// The `Count` of `M114`, as Marlin's: where the motors are, in steps from the origin of the
+/// homing (` Count X:<steps> Y:<steps> Z:<steps>`). The physical position, not the logical one:
+/// the bed leveling and the kinematics applied (with the mesh, the Z count at Z0 is the correction
+/// there; `A`, `B` the motors of a Core-XY, each one moving both axes, as Marlin names them). The
+/// geometric axes only: as Marlin, no E count there. A BTT TFT reads `Count E:` anywhere in a line
+/// as the reply of `M114 E` (Marlin's `M114_DETAIL`), before it reads the position (`X:` at the
+/// start of the line): an E right after `Count` would hide the position from it
+#[cfg(feature = "with-motion")]
+fn push_m114_count<const N: usize>(line: &mut LineBuf<N>, space: &hwa::math::TVector<math::Real>, steps_per_unit: &hwa::math::TVector<math::Real>) {
+    line.push_str(" Count");
+    for coord in hwa::CoordSel::motion_relevant_axis().iter() {
+        let steps = space
+            .get_coord(coord)
+            .zip(steps_per_unit.get_coord(coord))
+            .and_then(|(v, s)| (v * s).round().to_i32())
+            .unwrap_or(0);
+        line.push_str(" ");
+        line.push_str(m114_motor_name(coord));
+        line.push_str(":");
+        line.push_i32(steps);
+    }
+}
+
+/// The name of the motor of `coord` in the `Count` of `M114`: `A` and `B` for the motors of the X
+/// and Y of a Core-XY (as Marlin), the name of the axis otherwise
+#[cfg(feature = "with-motion")]
+fn m114_motor_name(coord: hwa::CoordSel) -> &'static str {
+    #[cfg(feature = "with-motion-core-xy-kinematics")]
+    if coord == hwa::CoordSel::X {
+        return "A";
+    } else if coord == hwa::CoordSel::Y {
+        return "B";
+    }
+    coord.name()
+}
+
 /// `M114`: per enabled axis (E included) " X:" + position and " X:" + step count, plus
-/// " Count:" and "\n"
+/// " Count" and "\n"
 #[cfg(feature = "with-motion")]
 const M114_CAPACITY: usize = {
     let axes = hwa::CoordSel::all_axis().bits().count_ones() as usize;
     axes * (3 + FIXED2_LEN) + 7 + axes * (3 + I32_LEN) + 1
 };
+
+/// The homed axes line of `M114`: "echo:Homed axes:" + " none" or " X" (an axis name: at most 2
+/// characters) per axis + "\n"
+#[cfg(all(feature = "with-motion", feature = "with-homing"))]
+const M114_HOMED_CAPACITY: usize = 16 + 3 * hwa::CoordSel::all_axis().bits().count_ones() as usize + 5 + 1;
 
 impl<const N: usize> LineBuf<N> {
     /// Formats into a new buffer: `LineBuf::<N>::from_fmt(format_args!(...))`, the heap-free
@@ -4842,7 +4942,7 @@ mod line_buf_tests {
             r.push_str(":");
             r.push_fixed2(-1.0e9);
         }
-        r.push_str(" Count:");
+        r.push_str(" Count");
         for c in hwa::CoordSel::all_axis().iter() {
             r.push_str(" ");
             r.push_str(c.name());
@@ -4851,6 +4951,38 @@ mod line_buf_tests {
         }
         r.push_str("\n");
         assert!(r.as_str().ends_with('\n'), "report truncated: {}", r.as_str());
+    }
+
+    /// The `Count` of `M114` is Marlin's: the motors in steps (rounded), the geometric axes only,
+    /// never `Count E:` (a BTT TFT would take the line for the reply of `M114 E`)
+    #[cfg(feature = "with-motion")]
+    #[test]
+    fn m114_count_is_the_motors_in_steps_as_marlin() {
+        use hwa::math::{Real, TVector};
+        let mut space: TVector<Real> = TVector::new();
+        let mut spm: TVector<Real> = TVector::new();
+        for c in hwa::CoordSel::all_axis().iter() {
+            space.set_coord(c, Some(Real::from_f32(10.0)));
+            spm.set_coord(c, Some(Real::from_f32(80.0)));
+        }
+        #[cfg(feature = "with-z-axis")]
+        {
+            // The Z of the motors 0.3135 above Z0 (a correction of the mesh), 400 steps/mm: 125.4
+            space.set_coord(hwa::CoordSel::Z, Some(Real::from_f32(0.3135)));
+            spm.set_coord(hwa::CoordSel::Z, Some(Real::from_f32(400.0)));
+        }
+        let mut r = LineBuf::<M114_CAPACITY>::new();
+        r.push_str("X:0.00 Y:0.00 Z:0.00 E:0.00");
+        push_m114_count(&mut r, &space, &spm);
+        let line = r.as_str();
+        assert!(line.contains(" Count ") && !line.contains("Count:") && !line.contains("Count E:"), "{line}");
+        let count = line.split(" Count ").nth(1).unwrap_or("");
+        assert!(!count.contains("E:"), "no E count: {line}");
+        let first = if cfg!(feature = "with-motion-core-xy-kinematics") { "A:800" } else { "X:800" };
+        #[cfg(feature = "with-x-axis")]
+        assert!(count.starts_with(first), "{line}");
+        #[cfg(feature = "with-z-axis")]
+        assert!(count.contains("Z:125"), "rounded steps: {line}");
     }
 }
 

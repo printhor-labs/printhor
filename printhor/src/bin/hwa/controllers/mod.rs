@@ -65,3 +65,6 @@ pub use servo_controller::{PROBE_SETTLE_US, PROBE_SW_MODE_SETTLE_US};
 
 #[cfg(all(test, feature = "with-probe", feature = "with-motion"))]
 pub use servo_controller::take_deployed_while_moving;
+
+#[cfg(all(test, feature = "with-probe", feature = "native"))]
+pub use servo_controller::take_probe_commands;

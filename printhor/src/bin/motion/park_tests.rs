@@ -126,5 +126,5 @@ async fn the_park_never_runs_an_axis_above_its_maximum() {
         let along = axis.map_or(0.0, |u| u.to_f64() * v);
         assert!(along <= max * (1.0 + 1e-6), "{along} mm/s above {max}");
     }
-    assert!(v < 300.0 && v >= 100.0, "capped by the slower axis along the diagonal: {v}");
+    assert!((100.0..300.0).contains(&v), "capped by the slower axis along the diagonal: {v}");
 }

@@ -97,16 +97,10 @@ where
     pub fn get_power(&mut self) -> f32 {
         self.pwm.apply(|pwm| {
             let d: u32 = pwm.get_duty(self.pwm_chan).into();
-            let duty_result: Result<f32, _> =
-                ((d as f32 * 100.0f32) / (pwm.get_max_duty().into() as f32)).try_into();
-            hwa::debug!(
-                "Computing power: ({} * {}) / {:?} = {:?}",
-                pwm.get_duty(self.pwm_chan).into() as f32,
-                100f32,
-                pwm.get_max_duty().into(),
-                duty_result,
-            );
-            duty_result.unwrap_or(0.0f32)
+            let max: u32 = pwm.get_max_duty().into();
+            let power = d as f32 * 100.0f32 / max as f32;
+            hwa::debug!("Computing power: ({} * {}) / {:?} = {:?}", d as f32, 100f32, max, power);
+            power
         })
     }
 }

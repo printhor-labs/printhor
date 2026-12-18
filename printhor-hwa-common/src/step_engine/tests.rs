@@ -143,7 +143,7 @@ fn the_bsrr_encoder_plays_every_step_at_the_start_of_its_period() {
         let expected: Vec<u16> = ps.iter().filter(|(p, _)| p.steps != 0).map(|(p, _)| p.steps).collect();
         assert_eq!(steps.iter().map(|(_, s)| *s).collect::<Vec<_>>(), expected);
         for ((t, _), start) in steps.iter().zip(starts(&ps).iter().zip(ps.iter()).filter(|(_, (p, _))| p.steps != 0).map(|(s, _)| *s)) {
-            assert!(*t >= start + 1 && *t <= start + 3, "a step at {t}, its period at {start}");
+            assert!(*t > start && *t <= start + 3, "a step at {t}, its period at {start}");
         }
         // The events after the pulse (pulsed: in the entry after it)
         let offset = match edge {

@@ -1075,7 +1075,7 @@ mod tests {
         }
         assert!(pid.integral * pid.ki <= PID_MAX + 0.001);
         let out = pid.next(200.0, 195.0, 0.5);
-        assert!(out >= 0.0 && out <= PID_MAX);
+        assert!((0.0..=PID_MAX).contains(&out));
     }
 
     /// Closed loop with a first-order plant: the PID must settle near the target
@@ -1133,8 +1133,8 @@ fn accurate_ln(x: f32) -> f32 {
         e += 1;
     }
     // ln2 = LN2_HI + LN2_LO, LN2_HI with trailing zero bits so that `e·LN2_HI` is exact
-    const LN2_HI: f32 = 6.931_381_225_6e-1;
-    const LN2_LO: f32 = 9.058_000_614_5e-6;
+    const LN2_HI: f32 = 6.931_381e-1;
+    const LN2_LO: f32 = 9.058_001e-6;
     let f = m - 1.0;
     let s = f / (2.0 + f);
     let s2 = s * s;

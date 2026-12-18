@@ -16,12 +16,15 @@ mod footprint_ui;
 mod helper;
 mod icons;
 mod importer;
+mod log;
+mod machine;
 mod pages;
 mod prebuilt;
 mod route;
 mod schematic;
 mod sim;
 mod storage;
+mod ui;
 mod version;
 
 fn main() {

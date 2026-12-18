@@ -21,6 +21,7 @@
 //! power of the CAM).
 
 use crate::console::Report;
+use crate::gcode_writer::GcodeWriter;
 use crate::print_tests::{ConfigChange, Outcome, Part, Series, TestResult, command_lines};
 use crate::settings::gcode_number;
 use crate::spec::ResolvedSpec;
@@ -352,7 +353,7 @@ impl LaserOffsets {
     pub fn of(r: &ResolvedSpec) -> LaserOffsets {
         let vector = |name: &str| {
             let v = r.vector(name);
-            ["x", "y", "z"].map(|a| v.get(a).copied().unwrap_or(0.0))
+            crate::geometry::XYZ.map(|a| v.get(a).copied().unwrap_or(0.0))
         };
         LaserOffsets {
             tool: (r.has_feature("with-laser-or-spindle") && r.extruders() > 0).then(|| vector("DEFAULT_LASER_SPINDLE_OFFSET_FU")),
@@ -463,68 +464,48 @@ pub fn power_file_name() -> String {
     format!("printhor-test-{LASER_POWER_ID}.gcode")
 }
 
-/// Writes the G-code, keeping the position and the time
+/// Writes the G-code ([GcodeWriter]: the position, the feed rate and the time) of the burned
+/// lines and the rapids
 struct Burner<'a> {
     m: &'a LaserMachine,
+    out: GcodeWriter,
     /// The speed of the burned lines and of the rapids (mm/s)
     speed: f64,
     travel: f64,
-    gcode: String,
-    commands: usize,
-    pos: [f64; 3],
-    feed: f64,
-    time_s: f64,
 }
 
-impl Burner<'_> {
-    fn cmd(&mut self, text: impl AsRef<str>) {
-        self.gcode.push_str(text.as_ref());
-        self.gcode.push('\n');
-        self.commands += 1;
-    }
+impl std::ops::Deref for Burner<'_> {
+    type Target = GcodeWriter;
 
-    fn comment(&mut self, text: impl AsRef<str>) {
-        self.gcode.push_str("; ");
-        self.gcode.push_str(text.as_ref());
-        self.gcode.push('\n');
+    fn deref(&self) -> &GcodeWriter {
+        &self.out
     }
+}
 
-    /// The time of a move of `d` mm at `v` mm/s, from and to a stop (a trapezoid)
-    fn move_time(&self, d: f64, v: f64) -> f64 {
-        let a = self.m.accel;
-        if d * a >= v * v { d / v + v / a } else { 2.0 * (d / a).sqrt() }
+impl std::ops::DerefMut for Burner<'_> {
+    fn deref_mut(&mut self) -> &mut GcodeWriter {
+        &mut self.out
     }
+}
 
-    fn f(&mut self, speed: f64) -> String {
-        if (speed - self.feed).abs() < 1e-9 {
-            return String::new();
-        }
-        self.feed = speed;
-        format!(" F{}", gcode_number(speed * 60.0))
+impl<'a> Burner<'a> {
+    /// From `pos` (mm), the burned lines at `speed`, the rapids at `travel` (mm/s)
+    fn new(m: &'a LaserMachine, pos: [f64; 3], speed: f64, travel: f64) -> Self {
+        Burner { m, out: GcodeWriter::new(pos, m.accel), speed, travel }
     }
 
     /// To Z (mm)
     fn z(&mut self, z: f64) {
-        if (z - self.pos[2]).abs() < 1e-9 {
-            return;
-        }
-        let f = self.f(Z_SPEED);
-        self.cmd(format!("G0 Z{}{f}", gcode_number(z)));
-        self.time_s += (z - self.pos[2]).abs() / Z_SPEED;
-        self.pos[2] = z;
+        self.out.move_z(z, Z_SPEED);
     }
 
     /// A rapid to X, Y (the laser never fires along it)
     fn travel(&mut self, x: f64, y: f64) {
-        let d = (x - self.pos[0]).hypot(y - self.pos[1]);
-        if d < 1e-6 {
+        if self.distance(x, y) < 1e-6 {
             return;
         }
-        let f = self.f(self.travel);
-        self.cmd(format!("G0 X{} Y{}{f}", gcode_number(x), gcode_number(y)));
-        self.time_s += self.move_time(d, self.travel);
-        self.pos[0] = x;
-        self.pos[1] = y;
+        let speed = self.travel;
+        self.out.move_xy("G0", x, y, "", speed);
     }
 
     /// Over X, Y with the focus at `z`: up first, down last
@@ -541,12 +522,8 @@ impl Burner<'_> {
     fn burn(&mut self, points: &[[f64; 2]], s: f64) {
         self.cmd(format!("M4 S{}", gcode_number(s)));
         for [x, y] in points {
-            let d = (x - self.pos[0]).hypot(y - self.pos[1]);
-            let f = self.f(self.speed);
-            self.cmd(format!("G1 X{} Y{}{f}", gcode_number(*x), gcode_number(*y)));
-            self.time_s += self.move_time(d, self.speed);
-            self.pos[0] = *x;
-            self.pos[1] = *y;
+            let speed = self.speed;
+            self.out.move_xy("G1", *x, *y, "", speed);
         }
         self.cmd("M5");
     }
@@ -700,7 +677,7 @@ fn focus(m: &LaserMachine, setup: &LaserSetup, offsets: &LaserOffsets, checked: 
     }
     let n = gcode_number;
     let s = setup.s_word();
-    let mut w = Burner { m, speed: setup.speed, travel: setup.travel, gcode: String::new(), commands: 0, pos: [lo[0], lo[1], hi[2]], feed: 0.0, time_s: 0.0 };
+    let mut w = Burner::new(m, [lo[0], lo[1], hi[2]], setup.speed, setup.travel);
     w.comment(format!("Printhor Studio calibration test: {} ({})", crate::t!("Laser focus height"), crate::t!("Z offset")));
     w.comment(format!("{}: {} mm", crate::t!("Z offset"), values.iter().map(|v| n(*v)).collect::<Vec<_>>().join(", ")));
     w.comment(format!(
@@ -750,9 +727,9 @@ fn focus(m: &LaserMachine, setup: &LaserSetup, offsets: &LaserOffsets, checked: 
         parts.push(Part::Cut { points: vec![[a[0], a[1], t], [b[0], b[1], t]], result: Some(i) });
     }
     Ok(LaserPlan {
-        gcode: w.gcode,
-        commands: w.commands,
-        time_s: w.time_s,
+        gcode: w.out.gcode,
+        commands: w.out.commands,
+        time_s: w.out.time_s,
         results,
         marker,
         dash,
@@ -799,7 +776,7 @@ fn power(m: &LaserMachine, setup: &LaserPowerSetup, offsets: &LaserOffsets, chec
         ));
     }
     let n = gcode_number;
-    let mut w = Burner { m, speed: setup.speed, travel: setup.travel, gcode: String::new(), commands: 0, pos: [lo[0], lo[1], hi[2]], feed: 0.0, time_s: 0.0 };
+    let mut w = Burner::new(m, [lo[0], lo[1], hi[2]], setup.speed, setup.travel);
     w.comment(format!("Printhor Studio calibration test: {} ({})", crate::t!("Laser power"), crate::t!("Power")));
     w.comment(format!("{}: {} %", crate::t!("Power"), values.iter().map(|v| n(*v)).collect::<Vec<_>>().join(", ")));
     w.comment(format!("{}: Z{}; {} mm/s; {}", crate::t!("Surface of the material"), n(z), n(setup.speed), setup.zone.label()));
@@ -826,9 +803,9 @@ fn power(m: &LaserMachine, setup: &LaserPowerSetup, offsets: &LaserOffsets, chec
     let mut parts = vec![sheet(m, corner, [corner[0] + size[0], corner[1] + size[1]], z), Part::Cut { points: square_points(marker[0], marker[1], z), result: None }];
     parts.extend(results.iter().map(|r| Part::Cut { points: square_points(r.min, r.max, z), result: Some(r.index) }));
     Ok(LaserPlan {
-        gcode: w.gcode,
-        commands: w.commands,
-        time_s: w.time_s,
+        gcode: w.out.gcode,
+        commands: w.out.commands,
+        time_s: w.out.time_s,
         results,
         marker,
         dash: None,
@@ -1191,8 +1168,7 @@ mod tests {
     /// FDM printer with a laser (`T1`), none without the laser
     #[test]
     fn the_machine_of_the_configuration() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
+        let catalog = crate::test_support::real_catalog();
         let mut spec = crate::spec::BuildSpec::new("skr_pico_v1", "skr_pico_v1_fdm");
         assert!(LaserMachine::of(&spec.resolve(&catalog).unwrap()).is_none());
         spec.extra_features.push("with-laser-or-spindle".into());

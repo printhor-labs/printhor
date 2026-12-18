@@ -859,7 +859,7 @@ impl StepPlanExecutor {
             };
         }
         let changed = (enable ^ self.current_stepper_enable_flags) | (forward ^ self.current_stepper_dir_fwd_flags);
-        let changed = changed.bits() as u16 & hwa::step_engine::MOTOR_BITS;
+        let changed = changed.bits_u16() & hwa::step_engine::MOTOR_BITS;
         let width = crate::tasks::task_stepper::STEPPER_PLANNER_CLOCK_PERIOD_US;
         match self.queue.get(self.head as usize) {
             Some(plan) => WindowBegin::Window(plan.dda_lanes(lanes), plan.carry_ticks(width), (changed >> 2) as u8),
@@ -924,7 +924,7 @@ impl StepPlanExecutor {
                 let motor = hwa::CoordSel::from_bits_retain(1 << (m + 2));
                 self.pulses.apply(|c, val| {
                     let v = val.unwrap_or(0);
-                    if motor.contains(c.into()) { Some(v + n) } else { Some(v) }
+                    if motor.contains(c) { Some(v + n) } else { Some(v) }
                 });
             }
         }
@@ -1046,7 +1046,7 @@ impl StepPlanExecutor {
         // it is stretched by the few ticks required instead of silently dropping the remaining
         // steps (which used to be lost without being accounted in the position).
         if self.queue.get(self.head as usize).is_some_and(StepPlan::is_done) {
-            if self.try_consume() {}
+            self.try_consume();
             cfg_if::cfg_if! {
                 if #[cfg(feature = "debug-signals")] {
                     match self.actuator.as_ref() {
@@ -1130,7 +1130,7 @@ impl StepPlanExecutor {
     fn count_pulses(&mut self, channels: hwa::CoordSel) {
         self.pulses.apply(|c, val| {
             let v = val.unwrap_or(0);
-            if channels.contains(c.into()) { Some(v + 1) } else { Some(v) }
+            if channels.contains(c) { Some(v + 1) } else { Some(v) }
         });
     }
 }
@@ -1595,6 +1595,12 @@ impl SoftTimer {
     }
 }
 
+impl Default for SoftTimer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A global static instance of `SoftTimer` that is initialized and ready to be used.
 ///
 /// This instance is designed for managing and scheduling timed operations,
@@ -1706,6 +1712,7 @@ pub fn ticker_running() -> bool {
 ///     * X_DIR is LOW at ISR COMPLETION.
 ///     * Y_DIR is HIGH at ISR activity START
 ///     * Y_DIR is LOW at ISR activity COMPLETION
+///
 ///   Expectation is that:
 ///     * X_DIR shall always be constant at [hwa::HwiContract::STEP_PLANNER_CLOCK_FREQUENCY] Hz with no delay
 ///     * When there is step activity:

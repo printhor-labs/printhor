@@ -94,7 +94,7 @@ pub async fn task_print_job(
                 #[cfg(test)]
                 if crate::tasks::task_integration::INTEGRATION_STATUS.signaled() {
                     hwa::info!("[task_print_job] Ending gracefully");
-                    return ();
+                    return ;
                 }
             }
             Ok((PrinterControllerEvent::SetFile(channel, file_path), selection)) => {
@@ -493,52 +493,13 @@ pub async fn task_print_job(
     }
 }
 
-/// The gate of the job events, for the integration scenarios: they queue several events while the
-/// task does not consume them (on the machine: while it opens a file, or waits for an alarm to
-/// clear), then let them through one at a time or all at once
-#[cfg(test)]
-pub mod event_gate {
-    use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-
-    /// The events the task may still consume: negative, every one (the gate open)
-    static PASSES: AtomicI32 = AtomicI32::new(-1);
-    /// The task waits at the gate (closed) for its next event
-    static HELD: AtomicBool = AtomicBool::new(false);
-
-    /// Lets `events` more events through, then holds the next one; negative, opens the gate
-    pub fn allow(events: i32) {
-        PASSES.store(events, Ordering::Release);
-    }
-
-    /// Whether the task waits at the gate (it gets there after its next event or its idle period:
-    /// a second with `M27 S1`)
-    pub fn held() -> bool {
-        HELD.load(Ordering::Acquire)
-    }
-
-    pub(super) async fn wait() {
-        while PASSES.load(Ordering::Acquire) == 0 {
-            HELD.store(true, Ordering::Release);
-            embassy_time::Timer::after(embassy_time::Duration::from_millis(2)).await;
-        }
-        HELD.store(false, Ordering::Release);
-    }
-
-    pub(super) fn consumed() {
-        let passes = PASSES.load(Ordering::Acquire);
-        if passes > 0 {
-            PASSES.store(passes - 1, Ordering::Release);
-        }
-    }
-}
-
 /// Sends the `M27` report to the `M27 S` channel when its interval elapsed (no-op when off)
 async fn autoreport(processor: &processing::GCodeProcessor, last_report: &mut Instant) {
-    if let Some((secs, channel)) = JOB_PROGRESS.autoreport() {
-        if last_report.elapsed() >= Duration::from_secs(u64::from(secs)) {
-            *last_report = Instant::now();
-            processor.write_sd_status(channel).await;
-        }
+    if let Some((secs, channel)) = JOB_PROGRESS.autoreport()
+        && last_report.elapsed() >= Duration::from_secs(u64::from(secs))
+    {
+        *last_report = Instant::now();
+        processor.write_sd_status(channel).await;
     }
 }
 
@@ -593,5 +554,44 @@ async fn gcode_pull(
                 gc
             }),
         None => Err(processing::GCodeLineParserError::FatalError),
+    }
+}
+
+/// The gate of the job events, for the integration scenarios: they queue several events while the
+/// task does not consume them (on the machine: while it opens a file, or waits for an alarm to
+/// clear), then let them through one at a time or all at once
+#[cfg(test)]
+pub mod event_gate {
+    use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+    /// The events the task may still consume: negative, every one (the gate open)
+    static PASSES: AtomicI32 = AtomicI32::new(-1);
+    /// The task waits at the gate (closed) for its next event
+    static HELD: AtomicBool = AtomicBool::new(false);
+
+    /// Lets `events` more events through, then holds the next one; negative, opens the gate
+    pub fn allow(events: i32) {
+        PASSES.store(events, Ordering::Release);
+    }
+
+    /// Whether the task waits at the gate (it gets there after its next event or its idle period:
+    /// a second with `M27 S1`)
+    pub fn held() -> bool {
+        HELD.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn wait() {
+        while PASSES.load(Ordering::Acquire) == 0 {
+            HELD.store(true, Ordering::Release);
+            embassy_time::Timer::after(embassy_time::Duration::from_millis(2)).await;
+        }
+        HELD.store(false, Ordering::Release);
+    }
+
+    pub(super) fn consumed() {
+        let passes = PASSES.load(Ordering::Acquire);
+        if passes > 0 {
+            PASSES.store(passes - 1, Ordering::Release);
+        }
     }
 }

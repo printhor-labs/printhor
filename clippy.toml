@@ -1,0 +1,14 @@
+# Clippy settings for every crate of the repository (the boards and Printhor Studio included)
+
+# The planner and the G-code processor take the machine's state as arguments: the processor one per
+# optional controller (12 to 15, by the features), the planner a move with its context (up to 13)
+too-many-arguments-threshold = 15
+
+# No heap to box a large variant (no_std, without an allocator): a move travels by value in the
+# plans and the queue, a segment of up to 896 bytes more than the other variants (128-bit fixed
+# point, every axis)
+enum-variant-size-threshold = 1024
+
+# The homing fails with the position it reached (a vector of every axis: 192 bytes on 128-bit fixed
+# point)
+large-error-threshold = 256

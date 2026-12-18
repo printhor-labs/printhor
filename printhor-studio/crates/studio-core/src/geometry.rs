@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::catalog::ParamValue;
+use crate::settings::gcode_number;
 use crate::spec::{BuildSpec, ResolvedSpec};
 
 pub const WORLD_SIZE: &str = "DEFAULT_WORLD_SIZE_FU";
@@ -49,7 +50,10 @@ pub const PARAMS: [&str; 4] = [WORLD_SIZE, HOMING_POINT, HOME_OFFSET, WORLD_CENT
 pub const MARGIN_MAX: &str = "GEOMETRY_MARGIN_MAX";
 pub const INPUTS: [&str; 1] = [MARGIN_MAX];
 
-const XYZ: [&str; 3] = ["x", "y", "z"];
+/// The axes of the operating area (lower case, as the vector parameters name them)
+pub const XYZ: [&str; 3] = ["x", "y", "z"];
+/// Their G-code letters
+pub const XYZ_LETTERS: [char; 3] = ['X', 'Y', 'Z'];
 
 /// Values closer than this are the same (mm): the parameters go through text
 const EPS: f64 = 1e-6;
@@ -154,13 +158,6 @@ impl GeometryLayout {
     }
 }
 
-/// Formats a value for a parameter override: no exponent, at most 4 decimals, no trailing zeros
-fn number(v: f64) -> String {
-    let text = format!("{v:.4}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".into() } else { text.into() }
-}
-
 impl ResolvedSpec<'_> {
     /// Which of X, Y, Z the build has
     pub fn xyz(&self) -> [bool; 3] {
@@ -216,7 +213,7 @@ impl ResolvedSpec<'_> {
     pub fn z_probe_point_default(&self) -> BTreeMap<String, String> {
         let center = self.geometry_layout().travel_center();
         let axes = self.xyz();
-        (0..2).filter(|i| axes[*i]).map(|i| (XYZ[i].to_string(), number(center[i]))).collect()
+        (0..2).filter(|i| axes[*i]).map(|i| (XYZ[i].to_string(), gcode_number(center[i]))).collect()
     }
 
     /// The Z probe point of this build (X, Y): the override, else the center of the travel
@@ -253,7 +250,7 @@ impl BuildSpec {
                 if has_default(axis) && (values[i] - defaults[i]).abs() < EPS {
                     over.remove(*axis);
                 } else {
-                    over.insert(axis.to_string(), number(values[i]));
+                    over.insert(axis.to_string(), gcode_number(values[i]));
                 }
             }
             if !over.is_empty() {
@@ -275,12 +272,7 @@ impl BuildSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::Catalog;
-
-    fn real_catalog() -> Catalog {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog")
-    }
+    use crate::test_support::real_catalog;
 
     #[test]
     fn travel_and_center() {

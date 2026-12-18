@@ -6,21 +6,20 @@
 //! the supply voltage holds it at speed.
 
 use leptos::prelude::*;
-use studio_core::catalog::ParamValue;
 use studio_core::machine::Kinematics;
 use studio_core::run_current::{self, Axis, Drive, Guide, Limit, MOTORS, Motor, Sizing, Wiring};
-use studio_core::spec::parse_number;
+use studio_core::format::{significant, trimmed};
+use studio_core::geometry::XYZ;
+use studio_core::spec::{parse_number, same_value};
 
-use super::extrusion::sig;
 use crate::app::use_studio;
+use crate::pages::calc::{CalcHead, CalcInput, apply_button, calc_error, calc_help, calc_input, calc_note, segment_button, segmented};
 use crate::storage::{self, RunCurrentAxis, RunCurrentInputs};
 
 const RUN_CURRENT: &str = "TRINAMIC_RUN_CURRENT_MA";
 const RSENSE: &str = "TRINAMIC_RSENSE_OHMS";
 const UNITS: &str = "DEFAULT_UNITS_PER_WU";
 const MICRO_STEPS: &str = "DEFAULT_MICRO_STEPS_PER_AXIS";
-/// The motion axes of a linear machine
-const MOTION_AXES: [&str; 3] = ["x", "y", "z"];
 /// The option of the motor list for figures typed in
 const CUSTOM: &str = "custom";
 
@@ -150,12 +149,6 @@ fn default_drive(axis: &str) -> Drive {
     if axis == "z" { Drive::LeadScrewBrass } else { Drive::Belt }
 }
 
-/// A figure for an input: up to 4 decimals, without trailing zeros
-fn plain(value: f64) -> String {
-    let text = format!("{value:.4}");
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
 fn ma(amps: f64) -> String {
     format!("{:.0}", amps * 1000.0)
 }
@@ -176,13 +169,10 @@ pub fn RunCurrentCalc() -> impl IntoView {
                 let speeds = r.vector("DEFAULT_MAX_SPEED_PS");
                 let accels = r.vector("DEFAULT_MAX_ACCEL_PS");
                 let currents = r.vector(RUN_CURRENT);
-                let defaults = match r.catalog.param(RUN_CURRENT).and_then(|p| r.default_value(p)) {
-                    Some(ParamValue::Vector(values)) => values,
-                    _ => Default::default(),
-                };
+                let defaults = r.default_vector(RUN_CURRENT).unwrap_or_default();
                 let build_axes = r.axes();
                 Build {
-                    axes: MOTION_AXES
+                    axes: XYZ
                         .iter()
                         .filter(|a| build_axes.contains(a))
                         .filter_map(|a| {
@@ -247,19 +237,19 @@ pub fn RunCurrentCalc() -> impl IntoView {
         let b = axis_build();
         let p = preset().motor;
         match key {
-            Key::Mass => plain(default_mass(&axis_name())),
-            Key::Friction => plain(guide().friction()),
+            Key::Mass => trimmed(default_mass(&axis_name()), 4),
+            Key::Friction => trimmed(guide().friction(), 4),
             Key::Diameter => "8".to_string(),
             Key::Motors => motors_default(),
-            Key::Speed => b.and_then(|b| b.speed).map(plain).unwrap_or_default(),
-            Key::Accel => b.and_then(|b| b.accel).map(plain).unwrap_or_default(),
-            Key::Torque => plain(p.holding_torque),
-            Key::Current => plain(p.rated_current),
-            Key::Resistance => plain(p.resistance),
-            Key::Inductance => plain(p.inductance),
-            Key::Inertia => plain(p.rotor_inertia),
-            Key::Supply => plain(run_current::DEFAULT_SUPPLY),
-            Key::Margin => plain(run_current::DEFAULT_MARGIN),
+            Key::Speed => b.and_then(|b| b.speed).map(|v| trimmed(v, 4)).unwrap_or_default(),
+            Key::Accel => b.and_then(|b| b.accel).map(|v| trimmed(v, 4)).unwrap_or_default(),
+            Key::Torque => trimmed(p.holding_torque, 4),
+            Key::Current => trimmed(p.rated_current, 4),
+            Key::Resistance => trimmed(p.resistance, 4),
+            Key::Inductance => trimmed(p.inductance, 4),
+            Key::Inertia => trimmed(p.rotor_inertia, 4),
+            Key::Supply => trimmed(run_current::DEFAULT_SUPPLY, 4),
+            Key::Margin => trimmed(run_current::DEFAULT_MARGIN, 4),
         }
     };
     let text_of = move |key: Key| typed_of(key).unwrap_or_else(|| default_of(key));
@@ -318,33 +308,21 @@ pub fn RunCurrentCalc() -> impl IntoView {
     // Typing: an empty value or the default goes back to the default
     let set = move |key: Key, value: String| {
         let value = value.trim().to_string();
-        let default = default_of(key);
-        let same = match (parse_number(&value), parse_number(&default)) {
-            (Some(a), Some(b)) => a == b,
-            _ => value == default,
-        };
+        let same = same_value(&value, &default_of(key));
         let a = axis_name();
         typed.update(|t| key.set(t, &a, (!value.is_empty() && !same).then_some(value)));
     };
     let input = move |key: Key, label: String, title: String| {
-        let changed = move || typed_of(key).is_some();
-        let text = move || text_of(key);
-        let invalid = move || parse_number(&text_of(key)).is_none();
-        view! {
-            <label class="xcalc-field" class:changed=changed title=title>
-                <span>{label}</span>
-                <input
-                    id=key.id()
-                    name=key.id()
-                    type="text"
-                    inputmode="decimal"
-                    class:invalid=invalid
-                    placeholder=move || default_of(key)
-                    prop:value=text
-                    on:change=move |ev| set(key, event_target_value(&ev))
-                />
-            </label>
-        }
+        let input = CalcInput {
+            id: key.id(),
+            label,
+            title,
+            value: move || text_of(key),
+            placeholder: move || default_of(key),
+            changed: move || typed_of(key).is_some(),
+            invalid: move || parse_number(&text_of(key)).is_none(),
+        };
+        calc_input(input, move |value| set(key, value))
     };
     let axis_picker = move || {
         let current = axis();
@@ -352,17 +330,8 @@ pub fn RunCurrentCalc() -> impl IntoView {
             .with(|b| b.axes.iter().map(|a| a.axis).collect::<Vec<_>>())
             .into_iter()
             .map(|a| {
-                let active = current.as_deref() == Some(a);
-                view! {
-                    <button
-                        class:active=active
-                        aria-pressed=active.to_string()
-                        title=t!("The run current of {axis}", axis = a.to_uppercase())
-                        on:click=move |_| typed.update(|t| t.axis = (a != "x").then(|| a.to_string()))
-                    >
-                        {a.to_uppercase()}
-                    </button>
-                }
+                let title = t!("The run current of {axis}", axis = a.to_uppercase());
+                segment_button(current.as_deref() == Some(a), title, a.to_uppercase(), move || typed.update(|t| t.axis = (a != "x").then(|| a.to_string())))
             })
             .collect_view()
     };
@@ -386,7 +355,7 @@ pub fn RunCurrentCalc() -> impl IntoView {
                     .map(|g| {
                         view! {
                             <option value=g.id() selected=move || guide() == g>
-                                {format!("{} (\u{3bc} {})", g.label(), plain(g.friction()))}
+                                {format!("{} (\u{3bc} {})", g.label(), trimmed(g.friction(), 4))}
                             </option>
                         }
                     })
@@ -483,7 +452,7 @@ pub fn RunCurrentCalc() -> impl IntoView {
     let apply = move |milliamps: u32| {
         let Some(b) = axis_build() else { return };
         let value = milliamps.to_string();
-        studio.update_spec(|s| crate::pages::params::set_axis_value(s, RUN_CURRENT, b.axis, &value, &b.default));
+        studio.update_spec(|s| s.set_axis(RUN_CURRENT, b.axis, &value, Some(&b.default)));
     };
 
     let results = move || {
@@ -491,7 +460,7 @@ pub fn RunCurrentCalc() -> impl IntoView {
         let figures = sizing.get()?;
         let (axis, motor, margin, s) = match figures {
             Ok(figures) => figures,
-            Err(error) => return Some(view! { <p class="xcalc-error" role="status">{error}</p> }.into_any()),
+            Err(error) => return Some(calc_error(error).into_any()),
         };
         let label = b.axis.to_uppercase();
         let rsense = build.with(|b| b.rsense);
@@ -501,11 +470,11 @@ pub fn RunCurrentCalc() -> impl IntoView {
 
         let forces = {
             let mut parts =
-                vec![t!("{f} N to accelerate", f = sig(s.inertia_force)), t!("{f} N of friction", f = sig(s.friction_force))];
+                vec![t!("{f} N to accelerate", f = significant(s.inertia_force)), t!("{f} N of friction", f = significant(s.friction_force))];
             if axis.vertical {
-                parts.push(t!("{f} N of weight", f = sig(s.gravity_force)));
+                parts.push(t!("{f} N of weight", f = significant(s.gravity_force)));
             }
-            let per_motor = if n > 1 || axis.core_xy { Some(t!("{f} N per motor", f = sig(s.force))) } else { None };
+            let per_motor = if n > 1 || axis.core_xy { Some(t!("{f} N per motor", f = significant(s.force))) } else { None };
             format!(
                 "{}{}",
                 parts.join(" + "),
@@ -514,27 +483,27 @@ pub fn RunCurrentCalc() -> impl IntoView {
         };
         let torque = t!(
             "{t} N\u{b7}m per motor: {load} through the drive ({travel} mm per turn, {eff}% efficient) + {rotor} to turn the rotor",
-            t = sig(s.torque),
-            load = sig(s.load_torque),
-            travel = sig(axis.travel_per_turn),
+            t = significant(s.torque),
+            load = significant(s.load_torque),
+            travel = significant(axis.travel_per_turn),
             eff = format!("{:.0}", axis.efficiency * 100.0),
-            rotor = sig(s.rotor_torque)
+            rotor = significant(s.rotor_torque)
         );
         let pull = run_current::incremental_share(axis.micro_steps);
         let micro = t!(
             "\u{d7}{m}: a micro-step ({um} \u{b5}m) pulls with {pct}% of the torque, {inc} N\u{b7}m with the proposal, against {steady} N\u{b7}m of steady load (friction{weight})",
-            m = sig(axis.micro_steps),
-            um = sig(s.micro_step_mm * 1000.0),
+            m = significant(axis.micro_steps),
+            um = significant(s.micro_step_mm * 1000.0),
             pct = format!("{:.1}", pull * 100.0),
-            inc = sig(s.incremental_torque),
-            steady = sig(s.steady_torque),
+            inc = significant(s.incremental_torque),
+            steady = significant(s.steady_torque),
             weight = if axis.vertical { t!(", weight") } else { String::new() }
         );
         let lag = match (s.steady_lag, s.accel_lag) {
             (Some(steady), Some(accel)) => Some(t!(
                 "The rotor runs {steady} micro-steps behind ({um} \u{b5}m) at constant speed, {accel} accelerating at the max.",
                 steady = format!("{steady:.2}"),
-                um = sig(steady * s.micro_step_mm * 1000.0),
+                um = significant(steady * s.micro_step_mm * 1000.0),
                 accel = format!("{accel:.2}")
             )),
             (Some(steady), None) => Some(t!(
@@ -550,7 +519,7 @@ pub fn RunCurrentCalc() -> impl IntoView {
             "{c} mA for that torque, {m} mA with the margin (\u{d7}{margin}); {u} mA for a micro-step to move the steady load",
             c = ma(s.current),
             m = ma(s.current * margin),
-            margin = sig(margin),
+            margin = significant(margin),
             u = ma(s.micro_step_current)
         );
         let why = match s.limit {
@@ -560,7 +529,7 @@ pub fn RunCurrentCalc() -> impl IntoView {
             Some(Limit::Motor) => t!("capped at the rated current of the motor: it falls short of the torque with the margin"),
             Some(Limit::Driver) => t!(
                 "capped at the most the driver gives with {r} \u{3a9} sense resistors: it falls short of the torque with the margin",
-                r = rsense.map(sig).unwrap_or_default()
+                r = rsense.map(significant).unwrap_or_default()
             ),
         };
         let short = matches!(s.limit, Some(Limit::Motor | Limit::Driver)).then(|| {
@@ -600,33 +569,16 @@ pub fn RunCurrentCalc() -> impl IntoView {
             (text, note, warn)
         });
         let applied = b.current.is_some_and(|c| c.round() as u32 == setting);
-        let button = if applied {
-            view! {
-                <button
-                    class="btn btn-small"
-                    disabled=true
-                    title=t!("{axis} already runs at {m} mA (Trinamic run current, above)", axis = label.clone(), m = setting)
-                >
-                    {format!("{setting} mA \u{2713}")}
-                </button>
-            }
-            .into_any()
-        } else {
-            view! {
-                <button
-                    class="btn btn-small btn-primary"
-                    title=t!("Use {m} mA on {axis} (TRINAMIC_RUN_CURRENT_MA_{upper})", m = setting, axis = label.clone(), upper = label.clone())
-                    on:click=move |_| apply(setting)
-                >
-                    {t!("Use {m} mA", m = setting)}
-                </button>
-            }
-            .into_any()
-        };
+        let button = apply_button(
+            applied.then(|| (t!("{axis} already runs at {m} mA (Trinamic run current, above)", axis = label.clone(), m = setting), format!("{setting} mA"))),
+            t!("Use {m} mA on {axis} (TRINAMIC_RUN_CURRENT_MA_{upper})", m = setting, axis = label.clone(), upper = label.clone()),
+            t!("Use {m} mA", m = setting),
+            move || apply(setting),
+        );
         let speed = s.full_torque_speed.map(|v| {
             t!(
                 "At {top} mm/s the supply drives {c} mA through a motor (back-EMF, inductance): with the margin the torque holds up to {v} mm/s. More voltage, a lower inductance motor or a lower speed.",
-                top = sig(axis.speed),
+                top = significant(axis.speed),
                 c = ma(s.top_current),
                 v = format!("{v:.0}")
             )
@@ -649,8 +601,8 @@ pub fn RunCurrentCalc() -> impl IntoView {
                         <dt>{t!("Micro-stepping")}</dt>
                         <dd>
                             {micro}
-                            {lag.map(|l| view! { <span class="xcalc-note">{l}</span> })}
-                            {lag_warn.map(|w| view! { <span class="xcalc-note xcalc-warn">{w}</span> })}
+                            {lag.map(|l| calc_note(l, false))}
+                            {lag_warn.map(|w| calc_note(w, true))}
                         </dd>
                     </div>
                     <div>
@@ -665,11 +617,11 @@ pub fn RunCurrentCalc() -> impl IntoView {
                             <span class="xcalc-ratio">{t!("{m} mA RMS", m = setting)}</span>
                             " \u{b7} "
                             <span class="muted">{why}</span>
-                            {per_motor.map(|p| view! { <span class="xcalc-note">{p}</span> })}
-                            {driver.map(|d| view! { <span class="xcalc-note">{d}</span> })}
-                            {short.map(|w| view! { <span class="xcalc-note xcalc-warn">{w}</span> })}
-                            {speed.map(|w| view! { <span class="xcalc-note xcalc-warn">{w}</span> })}
-                            {core_xy.map(|c| view! { <span class="xcalc-note">{c}</span> })}
+                            {per_motor.map(|p| calc_note(p, false))}
+                            {driver.map(|d| calc_note(d, false))}
+                            {short.map(|w| calc_note(w, true))}
+                            {speed.map(|w| calc_note(w, true))}
+                            {core_xy.map(|c| calc_note(c, false))}
                         </dd>
                     </div>
                     {now.map(|(text, note, warn)| {
@@ -678,7 +630,7 @@ pub fn RunCurrentCalc() -> impl IntoView {
                                 <dt>{t!("Now")}</dt>
                                 <dd>
                                     {text}
-                                    <span class="xcalc-note" class:xcalc-warn=warn>{note}</span>
+                                    {calc_note(note, warn)}
                                 </dd>
                             </div>
                         }
@@ -691,52 +643,22 @@ pub fn RunCurrentCalc() -> impl IntoView {
 
     view! {
         <div class="xcalc rcalc" role="group" aria-labelledby="rcalc-title">
-            <div class="xcalc-head">
-                <span class="p-title">
-                    <span class="p-name" id="rcalc-title">{t!("Run current")}</span>
-                    <span class="badge">"Trinamic"</span>
-                    <span class="badge">{t!("calculator")}</span>
-                    <button
-                        class="info-btn"
-                        title=t!("Explain")
-                        aria-expanded=move || open.get().to_string()
-                        on:click=move |_| open.update(|o| *o = !*o)
-                    >
-                        "i"
-                    </button>
-                </span>
-                <span class="muted small">{t!("The current the load, the speed and the acceleration of each axis ask for.")}</span>
-                <Show when=changed>
-                    <button class="reset-btn xcalc-reset" title=t!("Back to the defaults") on:click=move |_| typed.set(RunCurrentInputs::default())>
-                        "\u{21ba}"
-                    </button>
-                </Show>
-            </div>
-            {move || {
-                open.get()
-                    .then(|| {
-                        view! {
-                            <div class="p-help">
-                                <p>
-                                    {t!("The force on the axis (accelerating its mass, the friction of its guides, its weight on Z) through the drive (its travel per turn and its efficiency), plus the rotor's own inertia, is the torque each motor gives. The torque of a stepper grows with its current: its holding torque at the rated current. The margin covers what the figures leave out (belt tension, cables, resonance, wear).")}
-                                </p>
-                                <p>
-                                    {t!("Micro-stepping divides a full step, not the torque, but one micro-step only pulls the rotor with sin(90\u{b0}/micro-steps) of it (9.8% with 16): a load holds the rotor behind its position, and above that share single micro-steps do not move it. The proposal keeps the steady load (friction, weight) within one micro-step; the lag is shown in micro-steps and in mm.")}
-                                </p>
-                                <p>
-                                    {t!("At speed the back-EMF and the inductance of the motor take the supply voltage and the current falls: above the speed shown, the torque no longer holds its margin. The friction coefficients are estimates (aligned, lubricated guides): measure yours if you can. Two motors on one driver in parallel share its current (the driver gives both); in series, its voltage.")}
-                                </p>
-                            </div>
-                        }
-                    })
-            }}
+            <CalcHead
+                id="rcalc-title"
+                name=t!("Run current")
+                badge="Trinamic"
+                summary=t!("The current the load, the speed and the acceleration of each axis ask for.")
+                open=open
+                changed=Signal::derive(changed)
+                reset=move |_| typed.set(RunCurrentInputs::default())
+            />
+            {calc_help(open, vec![
+                t!("The force on the axis (accelerating its mass, the friction of its guides, its weight on Z) through the drive (its travel per turn and its efficiency), plus the rotor's own inertia, is the torque each motor gives. The torque of a stepper grows with its current: its holding torque at the rated current. The margin covers what the figures leave out (belt tension, cables, resonance, wear)."),
+                t!("Micro-stepping divides a full step, not the torque, but one micro-step only pulls the rotor with sin(90\u{b0}/micro-steps) of it (9.8% with 16): a load holds the rotor behind its position, and above that share single micro-steps do not move it. The proposal keeps the steady load (friction, weight) within one micro-step; the lag is shown in micro-steps and in mm."),
+                t!("At speed the back-EMF and the inductance of the motor take the supply voltage and the current falls: above the speed shown, the torque no longer holds its margin. The friction coefficients are estimates (aligned, lubricated guides): measure yours if you can. Two motors on one driver in parallel share its current (the driver gives both); in series, its voltage."),
+            ])}
             <div class="xcalc-inputs">
-                <div class="xcalc-field">
-                    <span id="rcalc-axis-label">{t!("Motion axis")}</span>
-                    <div class="segmented xcalc-axes" role="group" aria-labelledby="rcalc-axis-label">
-                        {axis_picker}
-                    </div>
-                </div>
+                {segmented("rcalc-axis-label", t!("Motion axis"), axis_picker)}
                 {input(Key::Mass, t!("Moving mass (kg)"), t!("What the axis moves: the carriage with its hotend, the bed, the gantry"))}
                 {guide_select}
                 {input(Key::Friction, t!("Friction (\u{3bc})"), t!("The friction coefficient of the guides: the estimate of the guides until changed"))}

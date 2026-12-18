@@ -144,11 +144,6 @@ impl Footprint {
         self.base(profile).is_some()
     }
 
-    /// The measured size of a profile alone
-    pub fn profile_size(&self, profile: &str) -> Option<Size> {
-        self.base(profile)
-    }
-
     /// The features of the motion stack a profile lacks ([machine::STEPPER_MOTION]): measured
     /// together, as the studio always sets them
     fn missing_stack(catalog: &Catalog, profile: &str) -> Vec<String> {
@@ -1021,11 +1016,7 @@ pub fn plan(catalog: &Catalog, profile_id: &str) -> Vec<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn real_catalog() -> Catalog {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog")
-    }
+    use crate::test_support::real_catalog;
 
     fn measured(profile: &str, features: &[&str], flash: u32, ram: u32) -> Measurement {
         let features: Vec<String> = features.iter().map(|s| s.to_string()).collect();

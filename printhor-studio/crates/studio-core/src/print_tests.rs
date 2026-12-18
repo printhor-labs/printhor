@@ -10,6 +10,9 @@
 //!   home offset `M206 Z` without a probe);
 //! - [TestKind::Temperature]: a low tower, a segment per temperature (`M109 R`), with a bridged lid;
 //! - [TestKind::Flow]: solid patches at flow percentages (`M221`, the slicer's extrusion multiplier);
+//! - [TestKind::Ringing]: walls at some speeds, each with a bend that kicks the head sideways: the
+//!   ripples after it give the resonance of X and Y ([ringing_outcome]: the input shaping, `M593`)
+//!   without an accelerometer. Printed without shaping, on any firmware, with the feature or not;
 //! - [TestKind::PressureAdvance]: chevrons at pressure advance factors (`M900 K`, synchronized with
 //!   the motion: each line takes the factor in effect when it is planned), the head stopping at the
 //!   tip of each (`G4 P0`);
@@ -29,13 +32,14 @@
 //! tests, `M200 S1 D`); off, the test turns it off for the print (`M900 K0`, `M593 F0`, `M200 S0`:
 //! E words as filament lengths) or does without it (the retractions as E moves, as a slicer's).
 //! The E words are relative (`M83`). What a test changes in the machine (`M900`, `M593`, `M207`,
-//! `M221`, `M200`) is restored at the end, to the values the board reported (`M503`) before the
+//! `M221`, `M200`, `M205`, `M220`) is restored at the end, to the values the board reported (`M503`) before the
 //! print or to the build defaults. Before a print the board's settings say whether its firmware has
 //! the features the test needs or the profile takes ([check_board]): a test that would have no
 //! effect is not printed.
 
 use crate::console::Report;
 use crate::extrusion::line_area;
+use crate::gcode_writer::GcodeWriter;
 use crate::settings::gcode_number;
 use crate::spec::ResolvedSpec;
 use crate::verify::Limits;
@@ -52,6 +56,16 @@ const PRIME_STROKES: [f64; 2] = [60.0, 40.0];
 const PRIME_FILAMENT: [f64; 2] = [9.0, 12.5];
 const PRIME_HEIGHT: f64 = 0.2;
 const PRIME_SPEED: f64 = 1000.0 / 60.0;
+/// The retraction at the end of a print (mm of filament: with a direct extruder, through a Bowden
+/// tube), beyond the one of its travels, as the end G-code of the slicers: the filament out of the
+/// melt zone while the hot-end cools down, so that the nozzle does not drip. A cancel retracts as
+/// much; the purge of the next print gives it back (see [start])
+const END_RETRACT: [f64; 2] = [2.0, 4.0];
+
+/// The retraction at the end of a print (see [END_RETRACT])
+fn end_retract_mm(c: &Common) -> f64 {
+    END_RETRACT[c.bowden as usize]
+}
 /// Where the results start, from the front edge of the printable area (mm): the purge and the tab
 /// of the first result in front of them
 const RESULTS_Y: f64 = 14.0;
@@ -79,6 +93,7 @@ pub enum TestKind {
     FirstLayer,
     Temperature,
     Flow,
+    Ringing,
     PressureAdvance,
     Retraction,
     MaxFlow,
@@ -86,10 +101,11 @@ pub enum TestKind {
 }
 
 impl TestKind {
-    pub const ALL: [TestKind; 7] = [
+    pub const ALL: [TestKind; 8] = [
         TestKind::FirstLayer,
         TestKind::Temperature,
         TestKind::Flow,
+        TestKind::Ringing,
         TestKind::PressureAdvance,
         TestKind::Retraction,
         TestKind::MaxFlow,
@@ -102,6 +118,7 @@ impl TestKind {
             TestKind::FirstLayer => "first-layer",
             TestKind::Temperature => "temperature",
             TestKind::Flow => "flow",
+            TestKind::Ringing => "ringing",
             TestKind::PressureAdvance => "pressure-advance",
             TestKind::Retraction => "retraction",
             TestKind::MaxFlow => "max-flow",
@@ -118,6 +135,7 @@ impl TestKind {
             TestKind::FirstLayer => crate::t!("First layer"),
             TestKind::Temperature => crate::t!("Temperature"),
             TestKind::Flow => crate::t!("Flow"),
+            TestKind::Ringing => crate::t!("Ringing (input shaping)"),
             TestKind::PressureAdvance => crate::t!("Pressure advance"),
             TestKind::Retraction => crate::t!("Retraction"),
             TestKind::MaxFlow => crate::t!("Maximum volumetric flow"),
@@ -131,6 +149,7 @@ impl TestKind {
             TestKind::FirstLayer => crate::t!("Single-layer squares, each at a Z offset from the nominal first layer. The best one has flat, fused lines without gaps or ridges, and peels off in one piece: its offset corrects the Z of the bed (the probe offset M851 Z, or the home offset M206 Z without a probe)."),
             TestKind::Temperature => crate::t!("A low tower: a segment per temperature, from the bottom, each with a bridged lid. The best segment has a smooth glossy wall, a flat lid without sagging and no strings or blobs: its temperature is the one of the material in the slicer."),
             TestKind::Flow => crate::t!("Solid squares, each at a flow percentage (M221). Look at the top layer: the best one is smooth and closed, without gaps between the lines (too little) or ridges and a rough surface (too much). Its percentage is the extrusion multiplier of the slicer."),
+            TestKind::Ringing => crate::t!("L-shaped walls, one inside the other, each at a speed and printed without input shaping. A slight bend in each side kicks the head sideways, and the straight wall after it shows the ripples of the frame ringing: the side along X those of Y, the side along Y those of X. Their spacing gives the frequency of the input shaping of each axis (M593), without an accelerometer. It prints on any firmware: one without input shaping (with-input-shaping) gets the result with the next build."),
             TestKind::PressureAdvance => crate::t!("Chevrons, each printed at a pressure advance factor (M900 K), the head stopping at the tip of each V (G4): a whole deceleration and acceleration, where the factor shows. Look at the tip and its sides: too low a factor bulges the tip and thins the line after it, too high a factor thins the line before the tip and leaves a gap at it. The sharpest, even chevron has the factor of the machine."),
             TestKind::Retraction => crate::t!("Pairs of pillars, each pair with a retraction: the firmware's (M207, G10/G11) or E moves as a slicer's, as the test profile says. The travel between them strings when the retraction is short. The first pair without strings (and without gaps where the pillar starts again) has the length (or speed) of the machine."),
             TestKind::MaxFlow => crate::t!("Strips extruded at increasing volumetric flows (mm³/s), with the flow limit (M200 L) off. Where the hot-end cannot melt the plastic fast enough the strip turns thin, rough or broken: the last good strip is the maximum flow, the limit for the firmware (M200 L) and the slicer's maximum volumetric speed."),
@@ -148,10 +167,13 @@ impl TestKind {
     }
 
     /// The feature of the firmware its validation needs: the maximum flow validates the flow limit
-    /// (`M200 L`, applied in both extrusion modes)
+    /// (`M200 L`, applied in both extrusion modes), the ringing the shapers (its calibration prints
+    /// without them, and without the feature)
     pub fn validation_needs(&self) -> Option<Feature> {
         match self {
             TestKind::MaxFlow => Some(Feature::Volumetric),
+            // The walls again, with the shapers of the board
+            TestKind::Ringing => Some(Feature::InputShaping),
             kind => kind.needs(),
         }
     }
@@ -162,6 +184,7 @@ impl TestKind {
             TestKind::FirstLayer => &[Variable::ZOffset],
             TestKind::Temperature => &[Variable::Temperature],
             TestKind::Flow => &[Variable::FlowPercent],
+            TestKind::Ringing => &[Variable::WallSpeed],
             TestKind::PressureAdvance => &[Variable::PaK],
             TestKind::Retraction => &[Variable::RetractLength, Variable::RetractSpeed],
             TestKind::MaxFlow => &[Variable::VolumetricFlow],
@@ -179,7 +202,17 @@ impl TestKind {
         match self {
             TestKind::PressureAdvance => Some(crate::t!("Speed of the chevrons")),
             TestKind::Bridging => Some(crate::t!("Bridge speed")),
+            TestKind::Ringing => Some(crate::t!("Sideways kick of the fastest wall")),
             _ => None,
+        }
+    }
+
+    /// The valid values of [TestSetup::speed] (mm/s). The kick of the ringing is a change of speed
+    /// without a ramp: as much as a motor takes without losing steps
+    fn speed_range(&self) -> (f64, f64) {
+        match self {
+            TestKind::Ringing => (5.0, 40.0),
+            _ => (5.0, 500.0),
         }
     }
 
@@ -194,18 +227,25 @@ impl TestKind {
     }
 
     /// Its default setup for the common settings (the material, the extruder)
+    /// Whether the test can make a dry run ([TestSetup::dry_run]): the first layer, whose heights
+    /// are what a pass over the bed checks
+    pub fn can_dry_run(&self) -> bool {
+        matches!(self, TestKind::FirstLayer)
+    }
+
     pub fn default_setup(&self, common: &Common) -> TestSetup {
         let variable = self.variables()[0];
         let (layers, speed) = match self {
             TestKind::FirstLayer => (1, common.first_layer_speed),
             TestKind::Temperature => (7, common.speed),
             TestKind::Flow => (4, common.speed),
+            TestKind::Ringing => (20, 20.0),
             TestKind::PressureAdvance => (6, 80.0),
             TestKind::Retraction => (20, common.speed),
             TestKind::MaxFlow => (4, common.speed),
             TestKind::Bridging => (8, 25.0),
         };
-        TestSetup { kind: *self, variable, series: variable.default_series(common), layers, speed, held: None }
+        TestSetup { kind: *self, variable, series: variable.default_series(common), layers, speed, held: None, dry_run: false }
     }
 }
 
@@ -218,6 +258,8 @@ pub enum Variable {
     Temperature,
     /// % of flow (`M221`)
     FlowPercent,
+    /// mm/s of the walls of the ringing test
+    WallSpeed,
     /// Pressure advance factor (s, `M900 K`)
     PaK,
     /// mm of filament (`M207 S`)
@@ -240,6 +282,7 @@ impl Variable {
             Variable::ZOffset => "z-offset",
             Variable::Temperature => "temperature",
             Variable::FlowPercent => "flow",
+            Variable::WallSpeed => "wall-speed",
             Variable::PaK => "k",
             Variable::RetractLength => "length",
             Variable::RetractSpeed => "speed",
@@ -255,6 +298,7 @@ impl Variable {
             Variable::ZOffset => crate::t!("Z offset"),
             Variable::Temperature => crate::t!("Hot-end temperature"),
             Variable::FlowPercent => crate::t!("Flow"),
+            Variable::WallSpeed => crate::t!("Wall speed"),
             Variable::PaK => crate::t!("Pressure advance factor (K)"),
             Variable::RetractLength => crate::t!("Retraction length"),
             Variable::RetractSpeed => crate::t!("Retraction speed"),
@@ -271,7 +315,7 @@ impl Variable {
             Variable::Temperature => "\u{b0}C",
             Variable::FlowPercent | Variable::BridgeFlow | Variable::BridgeFan => "%",
             Variable::PaK => "s",
-            Variable::RetractSpeed | Variable::BridgeSpeed => "mm/s",
+            Variable::WallSpeed | Variable::RetractSpeed | Variable::BridgeSpeed => "mm/s",
             Variable::VolumetricFlow => "mm\u{b3}/s",
         }
     }
@@ -282,6 +326,7 @@ impl Variable {
             Variable::ZOffset => (-0.5, 0.5),
             Variable::Temperature => (150.0, limits.hot_end),
             Variable::FlowPercent => (50.0, 150.0),
+            Variable::WallSpeed => (30.0, 300.0),
             Variable::PaK => (0.0, 2.0),
             Variable::RetractLength => (0.0, 10.0),
             Variable::RetractSpeed => (5.0, 150.0),
@@ -298,6 +343,8 @@ impl Variable {
             Variable::ZOffset => (-0.1, 0.05, 5),
             Variable::Temperature => (common.material.temperature_tower_start(), -5.0, 5),
             Variable::FlowPercent => (90.0, 5.0, 5),
+            // Three speeds: the spacing of the ringing grows with them, the one of a belt does not
+            Variable::WallSpeed => (60.0, 20.0, 3),
             Variable::PaK => match common.bowden {
                 true => (0.0, 0.1, 11),
                 false => (0.0, 0.01, 11),
@@ -649,6 +696,10 @@ pub struct TestSetup {
     /// `M207`, or the retraction of the test settings)
     #[serde(default)]
     pub held: Option<f64>,
+    /// Without heating nor extruding (see [TestKind::can_dry_run]): the nozzle passes over the bed
+    /// along the paths of the results, at their heights, to check that it clears it
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 impl TestSetup {
@@ -687,7 +738,11 @@ impl TestSetup {
         if self.kind.has_layers() && (self.layers < 1 || self.layers > 60) {
             return Err(crate::t!("From 1 to 60 layers."));
         }
-        if self.kind.speed_label().is_some() && !(5.0..=500.0).contains(&self.speed) {
+        let (slowest, fastest) = self.kind.speed_range();
+        if self.kind.speed_label().is_some() && !(slowest..=fastest).contains(&self.speed) {
+            if self.kind == TestKind::Ringing {
+                return Err(crate::t!("The kick must be between {lo} and {hi} mm/s.", lo = gcode_number(slowest), hi = gcode_number(fastest)));
+            }
             return Err(crate::t!("A speed is out of range."));
         }
         let held = match self.variable {
@@ -732,6 +787,9 @@ pub struct Machine {
     pub pressure_advance: bool,
     /// `with-input-shaping`: `M593`
     pub input_shaping: bool,
+    /// `with-motion-chaining`: the moves go on through their corners (without it, every corner is
+    /// a stop)
+    pub chaining: bool,
     /// `with-mesh-leveling`: `G29`, `M420`
     pub mesh: bool,
     /// `with-probe`: the first layer test corrects `M851 Z`
@@ -759,6 +817,7 @@ impl Machine {
             firmware_retraction: r.has_feature("with-firmware-retraction"),
             pressure_advance: r.has_feature("with-pressure-advance"),
             input_shaping: r.has_feature("with-input-shaping"),
+            chaining: r.has_feature("with-motion-chaining"),
             mesh: r.has_feature("with-mesh-leveling"),
             probe: r.has_feature("with-probe"),
             limits: Limits::of(r),
@@ -862,6 +921,16 @@ pub struct Restore {
     pub probe_z: Option<f64>,
     /// `M206 Z`
     pub home_z: Option<f64>,
+    /// `M205 X`: the largest change of speed at a corner (mm/s)
+    pub corner: Option<f64>,
+    /// `M220 S` (%)
+    pub feed_rate: Option<f64>,
+    /// What limits a wall of X and Y: `M203` (mm/s), `M201` and `M204 P` (mm/s², 0: no limit of its
+    /// own), `M800` (mm/s³)
+    pub max_speed: Option<[f64; 2]>,
+    pub max_accel: Option<[f64; 2]>,
+    pub print_accel: Option<f64>,
+    pub max_jerk: Option<[f64; 2]>,
 }
 
 impl Restore {
@@ -873,6 +942,10 @@ impl Restore {
             r.scalar("DEFAULT_RETRACT_Z_HOP_MM").unwrap_or(0.0),
         ];
         let volumetric = r.has_feature("with-volumetric-extrusion");
+        let xy = |name: &str| {
+            let v = r.vector(name);
+            Some([v.get("x").copied()?, v.get("y").copied()?])
+        };
         let shaper = |axis: &str| Shaper {
             frequency: r.scalar(&format!("DEFAULT_INPUT_SHAPING_FREQ_{axis}")).unwrap_or(40.01),
             damping: r.scalar(&format!("DEFAULT_INPUT_SHAPING_DAMPING_{axis}")).unwrap_or(0.15),
@@ -888,6 +961,12 @@ impl Restore {
             flow: Some(100.0),
             probe_z: r.has_feature("with-probe").then(|| r.vector("DEFAULT_PROBE_OFFSET_FU").get("z").copied().unwrap_or(0.0)),
             home_z: Some(r.vector("DEFAULT_HOME_OFFSET_FU").get("z").copied().unwrap_or(0.0)),
+            corner: r.scalar("DEFAULT_CORNER_SPEED_CHANGE_PS"),
+            feed_rate: Some(100.0),
+            max_speed: xy("DEFAULT_MAX_SPEED_PS"),
+            max_accel: xy("DEFAULT_MAX_ACCEL_PS"),
+            print_accel: None,
+            max_jerk: xy("DEFAULT_MAX_JERK_PS"),
         }
     }
 
@@ -900,6 +979,7 @@ impl Restore {
     /// With the values a report of `M503` has
     pub fn with_report(self, report: &Report) -> Restore {
         let word = |code: &str, w: char| report.get(code).and_then(|words| words.get(&w).copied()).filter(|v| v.is_finite());
+        let xy = |code: &str| Some([word(code, 'X')?, word(code, 'Y')?]);
         let retract = match (word("M207", 'S'), word("M207", 'F')) {
             (Some(s), Some(f)) => Some([s, f / 60.0, word("M207", 'Z').unwrap_or(0.0)]),
             _ => self.retract,
@@ -926,6 +1006,12 @@ impl Restore {
             flow: word("M221", 'S').or(self.flow),
             probe_z: word("M851", 'Z').or(self.probe_z),
             home_z: word("M206", 'Z').or(self.home_z),
+            corner: word("M205", 'X').or(self.corner),
+            feed_rate: word("M220", 'S').or(self.feed_rate),
+            max_speed: xy("M203").or(self.max_speed),
+            max_accel: xy("M201").or(self.max_accel),
+            print_accel: word("M204", 'P').or(self.print_accel),
+            max_jerk: xy("M800").or(self.max_jerk),
         }
     }
 
@@ -1052,12 +1138,16 @@ impl Plan {
     }
 }
 
-/// The cancel of a print after the quick stop: the probe stowed (a probing cut short leaves it
-/// deployed), Z raised 10 mm (relative: where the cancel caught it; less near the top of the
-/// travel, above the highest point of the print) and the head at X min, Y max, as at the end: the
-/// bed presented
-pub(crate) fn park_commands(m: &Machine, c: &Common, top: f64) -> Vec<String> {
+/// The cancel of a print after the quick stop: the end retraction (`retraction`, see
+/// [Writer::end_retraction]; relative E: the cancel may catch the print before it set it; refused
+/// with the hot-end cold), the probe stowed (a probing cut short leaves it deployed), Z raised 10 mm
+/// (relative: where the cancel caught it; less near the top of the travel, above the highest point
+/// of the print) and the head at X min, Y max, as at the end: the bed presented
+pub(crate) fn park_commands(m: &Machine, c: &Common, top: f64, retraction: Option<String>) -> Vec<String> {
     let mut park = Vec::new();
+    if let Some(retraction) = retraction {
+        park.extend(["M83".to_string(), retraction]);
+    }
     if m.probe {
         park.push("M402".to_string());
     }
@@ -1114,26 +1204,41 @@ pub fn validation_file_name(kind: TestKind) -> String {
     format!("printhor-validation-{}.gcode", kind.id())
 }
 
-/// Writes the G-code, keeping the position, the time and the filament, and what it makes
+/// Writes the G-code ([GcodeWriter]: the position, the feed rate and the time), keeping the
+/// retraction, the filament, and what it makes
 pub(crate) struct Writer<'a> {
     pub(crate) m: &'a Machine,
     pub(crate) c: &'a Common,
-    pub(crate) gcode: String,
-    pub(crate) commands: usize,
-    pub(crate) pos: [f64; 3],
-    pub(crate) feed: f64,
+    pub(crate) out: GcodeWriter,
     retracted: bool,
     /// The retraction (mm of filament, mm/s): of the E moves without the firmware's, of the time
     /// estimate with it
     retraction: [f64; 2],
     /// The E word a recover gives back (the E moves)
     retracted_e: f64,
-    pub(crate) time_s: f64,
     pub(crate) heat_s: f64,
     pub(crate) filament: f64,
     pub(crate) top: f64,
     /// What it makes, to draw it
     pub(crate) parts: Vec<Part>,
+    /// A dry run ([TestSetup::dry_run]): no heating, the lines without E, no retractions
+    pub(crate) dry: bool,
+    /// The end retraction done (see [Self::end_retract])
+    end_retracted: bool,
+}
+
+impl std::ops::Deref for Writer<'_> {
+    type Target = GcodeWriter;
+
+    fn deref(&self) -> &GcodeWriter {
+        &self.out
+    }
+}
+
+impl std::ops::DerefMut for Writer<'_> {
+    fn deref_mut(&mut self) -> &mut GcodeWriter {
+        &mut self.out
+    }
 }
 
 impl<'a> Writer<'a> {
@@ -1141,18 +1246,16 @@ impl<'a> Writer<'a> {
         Writer {
             m,
             c,
-            gcode: String::new(),
-            commands: 0,
-            pos: [m.min[0], m.min[1], 10.0],
-            feed: 0.0,
+            out: GcodeWriter::new([m.min[0], m.min[1], 10.0], m.accel),
             retracted: false,
             retraction,
             retracted_e: 0.0,
-            time_s: 0.0,
             heat_s: 0.0,
             filament: 0.0,
             top: 0.0,
             parts: Vec::new(),
+            dry: false,
+            end_retracted: false,
         }
     }
 
@@ -1169,34 +1272,8 @@ impl<'a> Writer<'a> {
         }
     }
 
-    pub(crate) fn cmd(&mut self, text: impl AsRef<str>) {
-        self.gcode.push_str(text.as_ref());
-        self.gcode.push('\n');
-        self.commands += 1;
-    }
-
-    pub(crate) fn comment(&mut self, text: impl AsRef<str>) {
-        self.gcode.push_str("; ");
-        self.gcode.push_str(text.as_ref());
-        self.gcode.push('\n');
-    }
-
-    /// The time of a move of `d` mm at `v` mm/s, from and to a stop (a trapezoid)
-    pub(crate) fn move_time(&self, d: f64, v: f64) -> f64 {
-        let a = self.m.accel;
-        if d * a >= v * v { d / v + v / a } else { 2.0 * (d / a).sqrt() }
-    }
-
-    pub(crate) fn f(&mut self, speed: f64) -> String {
-        if (speed - self.feed).abs() < 1e-9 {
-            return String::new();
-        }
-        self.feed = speed;
-        format!(" F{}", gcode_number(speed * 60.0))
-    }
-
     pub(crate) fn retract(&mut self) {
-        if self.retracted {
+        if self.retracted || self.dry {
             return;
         }
         let [r, v] = self.retraction;
@@ -1218,15 +1295,16 @@ impl<'a> Writer<'a> {
     }
 
     pub(crate) fn unretract(&mut self) {
-        if !self.retracted {
+        if !self.retracted || self.dry {
             return;
         }
         let [r, v] = self.retraction;
         match self.uses(Feature::FirmwareRetraction) {
             true => self.cmd("G11"),
             false => {
-                if self.retracted_e > 0.0 {
-                    self.cmd(format!("G1 E{} F{}", gcode_number(self.retracted_e), gcode_number(v * 60.0)));
+                let e = self.retracted_e;
+                if e > 0.0 {
+                    self.cmd(format!("G1 E{} F{}", gcode_number(e), gcode_number(v * 60.0)));
                     self.feed = v;
                 }
                 self.retracted_e = 0.0;
@@ -1236,53 +1314,71 @@ impl<'a> Writer<'a> {
         self.retracted = false;
     }
 
+    /// The retraction at the end of a print, after the one of its travels (see [END_RETRACT]): an
+    /// E move at the retraction speed (relative E, as the print sets it). `None` when nothing is
+    /// extruded (a dry run)
+    pub(crate) fn end_retraction(&self) -> Option<String> {
+        if self.dry {
+            return None;
+        }
+        let e = (self.e_word(end_retract_mm(self.c)) * 1e4).round() / 1e4;
+        Some(format!("G1 E-{} F{}", gcode_number(e), gcode_number(self.retraction[1].max(1.0) * 60.0)))
+    }
+
+    /// The end retraction (see [Self::end_retraction]), once, after the retraction of the travels,
+    /// while the hot-end is still hot: when the print extruded
+    pub(crate) fn end_retract(&mut self) {
+        if self.end_retracted || self.filament <= 0.0 {
+            return;
+        }
+        self.retract();
+        if let Some(retraction) = self.end_retraction() {
+            self.cmd(retraction);
+            let speed = self.retraction[1].max(1.0);
+            self.feed = speed;
+            self.time_s += end_retract_mm(self.c) / speed;
+            self.end_retracted = true;
+        }
+    }
+
     /// To Z (mm), at the travel speed of Z
     pub(crate) fn z(&mut self, z: f64) {
         let z = z.clamp(0.0, self.m.max[2] - self.m.min[2]);
-        if (z - self.pos[2]).abs() < 1e-9 {
-            return;
-        }
-        let speed = 10.0;
-        let f = self.f(speed);
-        self.cmd(format!("G0 Z{}{f}", gcode_number(z)));
-        self.time_s += (z - self.pos[2]).abs() / speed;
-        self.pos[2] = z;
+        self.out.move_z(z, 10.0);
     }
 
     /// A travel to X, Y: retracted when it is long
     pub(crate) fn travel(&mut self, x: f64, y: f64) {
-        let d = (x - self.pos[0]).hypot(y - self.pos[1]);
+        let d = self.distance(x, y);
         if d < 1e-6 {
             return;
         }
         if d > RETRACT_MIN_TRAVEL {
             self.retract();
         }
-        let f = self.f(self.c.travel);
-        self.cmd(format!("G0 X{} Y{}{f}", gcode_number(x), gcode_number(y)));
-        self.time_s += self.move_time(d, self.c.travel);
-        self.pos[0] = x;
-        self.pos[1] = y;
+        let speed = self.c.travel;
+        self.out.move_xy("G0", x, y, "", speed);
     }
 
     /// An extruded line to X, Y: `width` × `height` mm, at `speed` mm/s, `flow` times the
     /// nominal filament
     pub(crate) fn line(&mut self, x: f64, y: f64, width: f64, height: f64, speed: f64, flow: f64) {
-        let d = (x - self.pos[0]).hypot(y - self.pos[1]);
+        let d = self.distance(x, y);
         if d < 1e-6 {
+            return;
+        }
+        self.top = self.top.max(self.pos[2]);
+        // A dry run: the same move, at the same speed, without E
+        if self.dry {
+            self.out.move_xy("G1", x, y, "", speed);
             return;
         }
         self.unretract();
         let filament_area = PI * self.c.filament * self.c.filament / 4.0;
         let filament = d * line_area(width, height) * flow / filament_area;
         let e = self.e_word(filament);
-        let f = self.f(speed);
-        self.cmd(format!("G1 X{} Y{} E{}{f}", gcode_number(x), gcode_number(y), gcode_number(e)));
-        self.time_s += self.move_time(d, speed);
+        self.out.move_xy("G1", x, y, &format!(" E{}", gcode_number(e)), speed);
         self.filament += filament;
-        self.pos[0] = x;
-        self.pos[1] = y;
-        self.top = self.top.max(self.pos[2]);
     }
 
     /// The layer fan (%), when the machine has it. Left out of the test profile, it is only turned
@@ -1437,9 +1533,20 @@ pub fn validation_setup(setup: &TestSetup, current: &Current) -> TestSetup {
     TestSetup { series: Series { start: current.value, step: 0.0, count: 1 }, held: current.held, ..setup.clone() }
 }
 
+/// The test settings a print takes: the calibration of the ringing leaves the input shaping out
+/// whatever the profile says (it would hide what it measures)
+fn profiled(c: &Common, kind: TestKind, validation: bool) -> Common {
+    let mut c = c.clone();
+    if kind == TestKind::Ringing && !validation {
+        c.profile.input_shaping = false;
+    }
+    c
+}
+
 /// Generates a test (`checked`: to print it; else only to draw it, whatever the machine and the
 /// temperatures say)
 fn generate(m: &Machine, c: &Common, setup: &TestSetup, restore: &Restore, validation: bool, checked: bool) -> Result<Plan, String> {
+    let c = &profiled(c, setup.kind, validation);
     match checked {
         true => c.check(&m.limits)?,
         false => c.check_lines()?,
@@ -1463,6 +1570,7 @@ fn generate(m: &Machine, c: &Common, setup: &TestSetup, restore: &Restore, valid
     // Drawn only: a retraction of 0 mm/s would take forever in the time estimate
     let retracts = [retracts[0], retracts[1].max(1.0)];
     let mut w = Writer::new(m, c, retracts);
+    w.dry = setup.dry_run && setup.kind.can_dry_run();
     let values = setup.series.values();
     let kind = setup.kind;
     let first_temp = match kind {
@@ -1491,6 +1599,9 @@ fn generate(m: &Machine, c: &Common, setup: &TestSetup, restore: &Restore, valid
         false => labels.join(", "),
     };
     w.comment(format!("{}: {}; {}: {}", crate::t!("Taken into account"), labels(taken), crate::t!("Left out"), labels(left)));
+    if w.dry {
+        w.comment(crate::t!("Dry run: no heating, no extrusion. The nozzle passes over the bed at the heights of the results: it must not touch it."));
+    }
     w.comment(format!(
         "{}: {} {}",
         setup.variable.label(),
@@ -1511,6 +1622,7 @@ fn generate(m: &Machine, c: &Common, setup: &TestSetup, restore: &Restore, valid
         TestKind::FirstLayer => first_layer(&mut w, &values)?,
         TestKind::Temperature => temperature(&mut w, setup, &values)?,
         TestKind::Flow => flow(&mut w, setup, &values)?,
+        TestKind::Ringing => ringing(&mut w, setup, &values, restore, checked)?,
         TestKind::PressureAdvance => pressure_advance(&mut w, setup, &values)?,
         TestKind::Retraction => retraction(&mut w, setup, &values, restore)?,
         TestKind::MaxFlow => max_flow(&mut w, setup, &values)?,
@@ -1518,10 +1630,13 @@ fn generate(m: &Machine, c: &Common, setup: &TestSetup, restore: &Restore, valid
     };
     let height = w.top;
     let off = off_commands(m, c);
-    let park = park_commands(m, c, height);
+    let park = park_commands(m, c, height, w.end_retraction());
     end(&mut w, Some(kind), restore, &off);
-    let heat_s = w.heat_s + start_heat_s(m, c, first_temp);
-    Ok(Plan { gcode: w.gcode, commands: w.commands, print_s: w.time_s, heat_s, filament_mm: w.filament, height, results, prime, off, park, parts: w.parts })
+    let heat_s = match w.dry {
+        true => 0.0,
+        false => w.heat_s + start_heat_s(m, c, first_temp),
+    };
+    Ok(Plan { gcode: w.out.gcode, commands: w.out.commands, print_s: w.out.time_s, heat_s, filament_mm: w.filament, height, results, prime, off, park, parts: w.parts })
 }
 
 /// The time the heaters take at the [start] (s): the bed, the chamber and the hot-end heat together
@@ -1537,8 +1652,9 @@ pub(crate) fn start_heat_s(m: &Machine, c: &Common, hot_end: f64) -> f64 {
 /// purges the nozzle along the front edge (PrusaSlicer's intro line)
 pub(crate) fn start(w: &mut Writer, hot_end: f64, max_flow: bool) -> [[f64; 2]; 2] {
     let (m, c) = (w.m, w.c);
-    let heat_bed = m.hot_bed && c.bed > 0.0;
-    let heat_chamber = m.chamber && c.chamber > 0.0;
+    // A dry run heats nothing
+    let heat_bed = !w.dry && m.hot_bed && c.bed > 0.0;
+    let heat_chamber = !w.dry && m.chamber && c.chamber > 0.0;
     // Every target from the start, no preheat: the bed, the chamber and the hot-end heat together
     // while the machine homes and probes; the waits come after the homing
     if heat_bed {
@@ -1551,7 +1667,9 @@ pub(crate) fn start(w: &mut Writer, hot_end: f64, max_flow: bool) -> [[f64; 2]; 
     if m.extruders > 1 {
         w.cmd(format!("T{}", c.extruder));
     }
-    w.cmd(format!("M104 S{}", gcode_number(hot_end)));
+    if !w.dry {
+        w.cmd(format!("M104 S{}", gcode_number(hot_end)));
+    }
     w.cmd("G90");
     w.cmd("M83");
     if m.volumetric {
@@ -1588,17 +1706,20 @@ pub(crate) fn start(w: &mut Writer, hot_end: f64, max_flow: bool) -> [[f64; 2]; 
             MeshStart::Off => {}
         }
     }
-    w.cmd(format!("M109 S{}", gcode_number(hot_end)));
+    if !w.dry {
+        w.cmd(format!("M109 S{}", gcode_number(hot_end)));
+    }
     w.fan(0.0);
     // A retraction left by the last print given back
-    if m.firmware_retraction {
+    if m.firmware_retraction && !w.dry {
         w.cmd("G11");
     }
     w.pos = [m.min[0], m.min[1], 10.0];
     w.feed = 0.0;
     // The purge, as PrusaSlicer's intro line: two strokes along the front edge, the same amount of
     // plastic whatever the filament, thick lines (the second one thicker) that bring the flow to a
-    // steady pressure. Shorter on a narrow bed (the same amount: thicker, up to a limit)
+    // steady pressure. Shorter on a narrow bed (the same amount: thicker, up to a limit). A dry run
+    // passes along it too, without extruding (see [Writer::line])
     w.comment("purge (intro line)");
     let scale = ((m.max[0] - m.min[0] - 2.0 * MARGIN) / (PRIME_STROKES[0] + PRIME_STROKES[1])).min(1.0);
     let (x0, y) = (m.min[0] + MARGIN, m.min[1] + PRIME_Y);
@@ -1607,9 +1728,15 @@ pub(crate) fn start(w: &mut Writer, hot_end: f64, max_flow: bool) -> [[f64; 2]; 
     w.z(2.0);
     w.travel(x0, y);
     w.z(PRIME_HEIGHT);
-    for (stroke, filament) in PRIME_STROKES.into_iter().zip(PRIME_FILAMENT) {
+    for (k, (stroke, filament)) in PRIME_STROKES.into_iter().zip(PRIME_FILAMENT).enumerate() {
         let length = stroke * scale;
-        let volume = filament * PI * 1.75 * 1.75 / 4.0;
+        // The first stroke also gives back the end retraction of the last print (a thicker line
+        // after a print that did not retract so)
+        let given_back = match k {
+            0 => end_retract_mm(c) * PI * c.filament * c.filament / 4.0,
+            _ => 0.0,
+        };
+        let volume = filament * PI * 1.75 * 1.75 / 4.0 + given_back;
         let width = line_width(volume / length, PRIME_HEIGHT).min(c.nozzle * 10.0);
         widest = widest.max(width);
         x += length;
@@ -1636,6 +1763,8 @@ pub(crate) fn end(w: &mut Writer, kind: Option<TestKind>, restore: &Restore, off
     let (m, c) = (w.m, w.c);
     w.comment("end");
     w.retract();
+    // The filament out of the melt zone: it does not drip while the hot-end cools down
+    w.end_retract();
     w.z((w.top + 10.0).min(m.max[2] - m.min[2]));
     let f = w.f(c.travel);
     w.cmd(format!("G0 X{} Y{}{f}", gcode_number(m.min[0] + MARGIN), gcode_number(m.max[1] - MARGIN)));
@@ -1654,8 +1783,8 @@ pub(crate) fn end(w: &mut Writer, kind: Option<TestKind>, restore: &Restore, off
         && !w.uses(Feature::InputShaping)
         && let Some(shapers) = restore.shapers
     {
-        for (axis, s) in ["X", "Y"].into_iter().zip(shapers) {
-            w.cmd(format!("M593 {axis} F{} D{} T{}", gcode_number(s.frequency), gcode_number(s.damping), s.kind));
+        for (axis, s) in shapers.iter().enumerate() {
+            w.cmd(shaper_command(axis, s));
         }
     }
     if kind == Some(TestKind::Retraction)
@@ -1663,6 +1792,12 @@ pub(crate) fn end(w: &mut Writer, kind: Option<TestKind>, restore: &Restore, off
         && let Some([s, f, z]) = restore.retract
     {
         w.cmd(format!("M207 S{} F{} Z{}", gcode_number(s), gcode_number(f * 60.0), gcode_number(z)));
+    }
+    if kind == Some(TestKind::Ringing) {
+        if let Some(dv) = restore.corner {
+            w.cmd(format!("M205 X{}", gcode_number(dv)));
+        }
+        w.cmd(format!("M220 S{}", gcode_number(restore.feed_rate.unwrap_or(100.0).round())));
     }
     w.cmd(format!("M221 S{}", gcode_number(restore.flow.unwrap_or(100.0).round())));
     if m.volumetric {
@@ -1799,6 +1934,242 @@ fn flow(w: &mut Writer, setup: &TestSetup, values: &[f64]) -> Result<Vec<TestRes
         w.parts.push(block(*lo, [lo[0] + size[0], lo[1] + size[1]], [0.0, top], Some(i)));
     }
     Ok(results(values, &corners, size))
+}
+
+/// The largest bend of a wall of the ringing test (degrees): more is a corner, which the motion
+/// slows down for
+const RINGING_MAX_BEND: f64 = 25.0;
+/// The distance between the walls of the ringing test (mm)
+const RINGING_GAP: f64 = 8.0;
+/// How long a wall of the ringing test shows the ringing at its speed (s): six periods of the
+/// slowest frame (20 Hz), where the ripples fade
+const RINGING_TIME: f64 = 0.3;
+const RINGING_STRAIGHT: f64 = 25.0;
+
+/// The distance to reach `speed` from a stop (mm) at `accel` and `jerk` (a jerk-limited S-curve)
+fn reach_mm(speed: f64, accel: f64, jerk: f64) -> f64 {
+    let time = match speed >= accel * accel / jerk {
+        true => speed / accel + accel / jerk,
+        // The acceleration does not get to its limit
+        false => 2.0 * (speed / jerk).sqrt(),
+    };
+    speed * time / 2.0
+}
+
+/// A path moved `d` to its left (mm), its corners mitered
+fn offset_left(path: &[[f64; 2]], d: f64) -> Vec<[f64; 2]> {
+    let normals: Vec<[f64; 2]> = path
+        .windows(2)
+        .map(|p| {
+            let (x, y) = (p[1][0] - p[0][0], p[1][1] - p[0][1]);
+            let l = x.hypot(y).max(1e-9);
+            [-y / l, x / l]
+        })
+        .collect();
+    (0..path.len())
+        .map(|i| {
+            let (a, b) = (normals[i.saturating_sub(1)], normals[i.min(normals.len() - 1)]);
+            let k = d / (1.0 + a[0] * b[0] + a[1] * b[1]);
+            [path[i][0] + k * (a[0] + b[0]), path[i][1] + k * (a[1] + b[1])]
+        })
+        .collect()
+}
+
+/// L-shaped walls, one inside the other (the first one outside, at the front right), each at its
+/// speed. Each side runs up to the speed at a slight angle, bends once into its axis and goes on
+/// straight. The bend changes the speed across the axis at once (no ramp: the junctions allow it,
+/// `M205 X`), which makes the frame ring at its frequency, and the straight wall records it. An
+/// acceleration would not: its jerk is limited. The angle is the one of the kick
+/// ([TestSetup::speed]) at the fastest wall, the same for all of them (they stay parallel)
+fn ringing(w: &mut Writer, setup: &TestSetup, values: &[f64], restore: &Restore, checked: bool) -> Result<Vec<TestResult>, String> {
+    let c = w.c;
+    let fastest = values.iter().copied().fold(0.0, f64::max);
+    let kick = setup.speed;
+    if checked {
+        if !w.m.chaining {
+            return Err(crate::t!("This build lacks with-motion-chaining: the head stops at every corner, and nothing makes the frame ring. Add it in Tools & features, then build and flash again."));
+        }
+        if let Some([x, y]) = restore.max_speed
+            && fastest > x.min(y) + 1e-9
+        {
+            return Err(crate::t!("The fastest wall ({speed} mm/s) is over the max speed of X or Y ({max} mm/s, M203): the ripples would not be where the speed says. Take the speeds down.", speed = gcode_number(fastest), max = gcode_number(x.min(y))));
+        }
+        let flow = fastest * line_area(c.width, c.layer);
+        if let Some(limit) = restore.flow_limit.filter(|l| w.m.volumetric && *l > 0.0 && flow > *l) {
+            return Err(crate::t!("The fastest wall needs {flow} mm\u{b3}/s, over the flow limit of the board ({limit} mm\u{b3}/s, M200 L), which would slow it down. Take the speeds down.", flow = gcode_number((flow * 10.0).round() / 10.0), limit = gcode_number(limit)));
+        }
+    }
+    // The kick is the change of the velocity at the bend: 2 v sin(angle / 2)
+    let half = kick / (2.0 * fastest.max(1.0));
+    let most = (RINGING_MAX_BEND / 2.0).to_radians().sin();
+    if half > most {
+        return Err(crate::t!("A kick of {kick} mm/s bends a wall of {speed} mm/s too much: up to {max} mm/s, or faster walls.", kick = gcode_number(kick), speed = gcode_number(fastest), max = gcode_number((2.0 * most * fastest).floor())));
+    }
+    let (sin, cos) = (2.0 * half.asin()).sin_cos();
+    // The run up to the speed, and some more for the ringing of the start to fade; as much to brake
+    let positive = |v: Option<f64>| v.filter(|v| *v > 0.0);
+    let slowest = |v: Option<[f64; 2]>| positive(v.map(|[x, y]| x.min(y)));
+    let accel = slowest(restore.max_accel).unwrap_or(w.m.accel).min(positive(restore.print_accel).unwrap_or(f64::INFINITY));
+    let reach = reach_mm(fastest, accel, slowest(restore.max_jerk).unwrap_or(f64::INFINITY));
+    let run = (reach + 0.1 * fastest).max(12.0);
+    let straight = (RINGING_TIME * fastest).max(RINGING_STRAIGHT) + reach;
+    let edge = c.width / 2.0;
+    // The outside line of a wall: the side along X, the corner, the side along Y
+    let outside = |lo: [f64; 2]| {
+        let y = lo[1] + edge;
+        let a = [lo[0] + edge, y + run * sin];
+        let bend = [a[0] + run * cos, y];
+        let corner = [bend[0] + straight, y];
+        let bend_y = [corner[0] + run * sin, y + run * cos];
+        [a, bend, corner, bend_y, [bend_y[0], bend_y[1] + straight]]
+    };
+    let end = outside([0.0, 0.0])[4];
+    let size = [end[0] + edge, end[1] + edge];
+    let spread = RINGING_GAP * (values.len() - 1) as f64;
+    let lo = grid(w.m, 1, [size[0] + spread, size[1] + spread], [0.0, 0.0])?[0];
+    let corners: Vec<[f64; 2]> = (0..values.len())
+        .map(|i| {
+            let d = RINGING_GAP * i as f64;
+            [lo[0] + spread - d, lo[1] + d]
+        })
+        .collect();
+    // The bends at their speed (a bit of margin for the rounding), no feed rate override
+    w.cmd(format!("M205 X{}", gcode_number((kick * 11.0).ceil() / 10.0)));
+    w.cmd("M220 S100");
+    for layer in 0..setup.layers {
+        w.layer(layer, c.layer * (layer + 1) as f64);
+        if layer == 0 {
+            tab(w, corners[0]);
+        }
+        for (i, (lo, v)) in corners.iter().zip(values).enumerate() {
+            w.comment(format!("result {}: {} mm/s", i + 1, gcode_number(*v)));
+            // From the inside, back and forth: the outside line, the one to look at, the last one
+            // and always the same way. One more line on the bed
+            for n in (0..if layer == 0 { 3 } else { 2 }).rev() {
+                let mut path = offset_left(&outside(*lo), c.width * n as f64);
+                if n % 2 == 1 {
+                    path.reverse();
+                }
+                let speed = match (layer, n) {
+                    (0, _) => c.first_layer_speed,
+                    (_, 0) => *v,
+                    _ => c.speed,
+                };
+                w.travel(path[0][0], path[0][1]);
+                for [x, y] in &path[1..] {
+                    w.line(*x, *y, c.width, c.layer, speed, 1.0);
+                }
+            }
+        }
+    }
+    let top = c.layer * setup.layers as f64;
+    for (i, lo) in corners.iter().enumerate() {
+        w.parts.push(Part::Wall { points: offset_left(&outside(*lo), edge), z: [0.0, top], result: Some(i) });
+    }
+    Ok(results(values, &corners, size))
+}
+
+/// The ripples counted on a straight wall of the ringing test: `count` of them (from a crest to
+/// another) in `mm`. 0: not measured
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ripples {
+    pub count: f64,
+    pub mm: f64,
+}
+
+/// What is measured on the ringing test: the wall looked at (its speed, mm/s), the ripples of each
+/// axis, and the type of the shaper (`M593 T`, `None`: the one the machine has)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RingingMeasure {
+    pub speed: f64,
+    /// The ringing of X (on the side along Y) and of Y (on the side along X)
+    pub ripples: [Ripples; 2],
+    pub kind: Option<u8>,
+}
+
+/// The frequencies a frame rings at (Hz): from what `M593` takes to a stiff, light one
+pub const RINGING_FREQUENCIES: (f64, f64) = (20.0, 150.0);
+/// The type of a shaper without one of the machine (`M593 T`: ZVD) and its damping, the defaults
+/// of printhor
+const SHAPER_KIND: u8 = 3;
+const SHAPER_DAMPING: f64 = 0.15;
+
+/// The resonance of an axis from the ripples on a wall printed at `speed` mm/s (Hz, to the tenth):
+/// the ripples come at the damped frequency, `speed · count / mm`, the shaper takes the natural one.
+/// `None`: not measured
+pub fn ringing_frequency(speed: f64, ripples: Ripples, damping: f64) -> Result<Option<f64>, String> {
+    if !(ripples.count > 0.0 && ripples.mm > 0.0 && speed > 0.0) {
+        return Ok(None);
+    }
+    let f = speed * ripples.count / ripples.mm / (1.0 - damping * damping).max(0.01).sqrt();
+    let f = (f * 10.0).round() / 10.0;
+    let (lo, hi) = RINGING_FREQUENCIES;
+    match (lo..=hi).contains(&f) {
+        true => Ok(Some(f)),
+        false => Err(crate::t!(
+            "{count} ripples in {mm} mm at {speed} mm/s are {f} Hz: a frame rings between {lo} and {hi} Hz. Count and measure them again.",
+            count = gcode_number(ripples.count),
+            mm = gcode_number(ripples.mm),
+            speed = gcode_number(speed),
+            f = gcode_number(f),
+            lo = gcode_number(lo),
+            hi = gcode_number(hi)
+        )),
+    }
+}
+
+/// The shapers a measurement of the ringing asks for (X, Y; `None`: not measured): the frequency
+/// measured, the damping of the machine (`restore`) and the type chosen, else the machine's
+pub fn ringing_shapers(measure: &RingingMeasure, restore: &Restore) -> Result<[Option<Shaper>; 2], String> {
+    let mut out = [None; 2];
+    for (k, shaper) in out.iter_mut().enumerate() {
+        let now = restore.shapers.map(|s| s[k]);
+        let damping = now.map_or(SHAPER_DAMPING, |s| s.damping);
+        let kind = measure.kind.or(now.map(|s| s.kind)).unwrap_or(SHAPER_KIND);
+        *shaper = ringing_frequency(measure.speed, measure.ripples[k], damping)?.map(|frequency| Shaper { frequency, damping, kind });
+    }
+    Ok(out)
+}
+
+/// What the ringing test says (`None`: nothing measured yet): the shapers of the axes measured on
+/// the board, when its firmware has the input shaping (`board`: its settings, when read; else as the
+/// configuration), and in the configuration, which gets the feature if it lacks it
+pub fn ringing_outcome(m: &Machine, measure: &RingingMeasure, restore: &Restore, board: Option<&Restore>) -> Result<Option<Outcome>, String> {
+    let shapers = ringing_shapers(measure, restore)?;
+    let measured: Vec<(usize, Shaper)> = shapers.into_iter().enumerate().filter_map(|(k, s)| Some((k, s?))).collect();
+    let Some((_, first)) = measured.first().copied() else { return Ok(None) };
+    let on_board = board.map_or(m.input_shaping, |b| b.has(Feature::InputShaping));
+    let mut commands: Vec<String> = Vec::new();
+    if on_board {
+        commands.extend(measured.iter().map(|(k, s)| shaper_command(*k, s)));
+        commands.push("M500".to_string());
+    }
+    let mut values: Vec<(&'static str, f64)> = Vec::new();
+    for (k, s) in &measured {
+        values.push((["DEFAULT_INPUT_SHAPING_FREQ_X", "DEFAULT_INPUT_SHAPING_FREQ_Y"][*k], s.frequency));
+        values.push((["DEFAULT_INPUT_SHAPING_DAMPING_X", "DEFAULT_INPUT_SHAPING_DAMPING_Y"][*k], s.damping));
+    }
+    values.push(("DEFAULT_INPUT_SHAPING_TYPE", f64::from(first.kind)));
+    let (config, slicer) = match (m.input_shaping, on_board) {
+        (true, true) => (ConfigChange::Scalars(values), crate::t!("Nothing in the slicer: printhor applies it. Then print the validation: the ripples must be gone, or much fainter.")),
+        (true, false) => (ConfigChange::Scalars(values), crate::t!("The firmware of the board has no input shaping yet: set it in the configuration, build and flash.")),
+        (false, true) => (ConfigChange::Feature(Feature::InputShaping.cargo(), values), crate::t!("The board has input shaping, the configuration does not: add it there too, or the next build loses it.")),
+        (false, false) if board.is_none() => (
+            ConfigChange::Feature(Feature::InputShaping.cargo(), values),
+            crate::t!("The configuration has no input shaping (with-input-shaping): add it with these values, then build and flash. If the firmware of the board has it already, read the board's settings (test profile) to apply this on it now. The measurement is kept here meanwhile."),
+        ),
+        (false, false) => (
+            ConfigChange::Feature(Feature::InputShaping.cargo(), values),
+            crate::t!("This firmware has no input shaping (with-input-shaping), so this cannot be applied on the board yet. Add it to the configuration with these values, then build and flash. The measurement is kept here meanwhile."),
+        ),
+    };
+    Ok(Some(Outcome { commands, config: Some(config), slicer }))
+}
+
+/// The command that sets the shaper of an axis (0: X, 1: Y)
+fn shaper_command(axis: usize, s: &Shaper) -> String {
+    format!("M593 {} F{} D{} T{}", ["X", "Y"][axis], gcode_number(s.frequency), gcode_number(s.damping), s.kind)
 }
 
 /// The stop at the tip of each chevron of the pressure advance test
@@ -2075,6 +2446,8 @@ pub fn current(m: &Machine, c: &Common, setup: &TestSetup, source: Source, confi
         },
         Variable::Temperature => (c.hot_end, None),
         Variable::FlowPercent => (settings()?.and_then(|s| s.flow).unwrap_or(100.0), None),
+        // The fastest wall: the strongest kick, the ripples farthest apart
+        Variable::WallSpeed => (setup.series.values().into_iter().fold(setup.series.start, f64::max), None),
         Variable::PaK => (settings()?.and_then(|s| s.pa_k).ok_or_else(unknown)?, None),
         Variable::RetractLength | Variable::RetractSpeed => {
             let [s, f] = match settings()? {
@@ -2097,6 +2470,9 @@ pub fn current(m: &Machine, c: &Common, setup: &TestSetup, source: Source, confi
         _ => None,
     };
     match setup.variable {
+        Variable::WallSpeed if board.and_then(|b| b.shapers).is_some_and(|s| !s.iter().any(Shaper::is_on)) => {
+            Err(crate::t!("Input shaping is off on the board (M593 F0): print the calibration, apply what it says, then validate it."))
+        }
         Variable::PaK if value <= 0.0 => Err(crate::t!("Pressure advance is off (K0): a single result would show nothing. Calibrate it (Print the calibration), or take the other source.")),
         Variable::VolumetricFlow if value <= 0.0 => Err(crate::t!("The board has no flow limit (M200 L0): calibrate the maximum flow, apply the best result, then validate it.")),
         _ if length.is_some_and(|l| l <= 0.0) => Err(crate::t!("No retraction (0 mm): a single result would show nothing. Set a retraction length first.")),
@@ -2141,6 +2517,7 @@ pub struct BoardCheck {
 /// the profile takes, as the configuration (`m`) has them. What the profile takes but the board has
 /// off (a factor of 0...), or the board has but the configuration lacks, is a warning
 pub fn check_board(m: &Machine, c: &Common, kind: TestKind, validation: bool, board: &Restore) -> BoardCheck {
+    let c = &profiled(c, kind, validation);
     let mut check = BoardCheck::default();
     let needs = match validation {
         true => kind.validation_needs(),
@@ -2194,6 +2571,8 @@ pub enum ConfigChange {
     Axis(&'static str, &'static str, f64),
     /// Several scalar parameters
     Scalars(Vec<(&'static str, f64)>),
+    /// A feature of the firmware the build lacks, switched on, and its scalar parameters
+    Feature(&'static str, Vec<(&'static str, f64)>),
 }
 
 /// What the best result says: the commands that apply it to the machine, the change of the
@@ -2243,6 +2622,8 @@ pub fn outcome(m: &Machine, c: &Common, setup: &TestSetup, value: f64, restore: 
             config: None,
             slicer: crate::t!("Extrusion multiplier {value} in the slicer (the M221 applied now lasts until the reset).", value = gcode_number(value / 100.0)),
         },
+        // What it says is measured, not picked ([ringing_outcome])
+        (TestKind::Ringing, _) => Outcome { commands: Vec::new(), config: None, slicer: crate::t!("Measure the ripples of this wall.") },
         (TestKind::PressureAdvance, _) => Outcome {
             commands: save(vec![format!("M900 K{v}")]),
             config: Some(ConfigChange::Scalar("DEFAULT_PRESSURE_ADVANCE_K", value)),
@@ -2335,6 +2716,7 @@ mod tests {
             firmware_retraction: true,
             pressure_advance: true,
             input_shaping: true,
+            chaining: true,
             mesh: false,
             probe: true,
             limits: Limits::DEFAULT,
@@ -2352,6 +2734,12 @@ mod tests {
             flow: Some(100.0),
             probe_z: Some(-1.5),
             home_z: Some(0.0),
+            corner: Some(7.0),
+            feed_rate: Some(100.0),
+            max_speed: Some([200.0, 200.0]),
+            max_accel: Some([3000.0, 2500.0]),
+            print_accel: Some(0.0),
+            max_jerk: Some([40000.0, 40000.0]),
         }
     }
 
@@ -2431,7 +2819,8 @@ mod tests {
 
     /// Every test purges as PrusaSlicer's intro line: at Z0.2, along the front edge, 60 mm with 9 mm
     /// of 1.75 mm filament then 40 mm with 12.5 mm (the same plastic with another filament, the
-    /// same volume in the E words of the volumetric extrusion)
+    /// same volume in the E words of the volumetric extrusion). The first stroke also gives back the
+    /// end retraction of the last print (2 mm of the filament: a direct extruder)
     #[test]
     fn every_test_purges_as_prusaslicer() {
         let m = machine();
@@ -2448,9 +2837,13 @@ mod tests {
                         true => PI * 1.75 * 1.75 / 4.0,
                         false => (1.75 / filament) * (1.75 / filament),
                     };
-                    for (line, (x, e)) in purge.iter().zip([(70.0, 9.0), (110.0, 12.5)]) {
+                    let given_back = match volumetric {
+                        true => 2.0 * PI * filament * filament / 4.0,
+                        false => 2.0,
+                    };
+                    for (line, (x, e)) in purge.iter().zip([(70.0, 9.0 * scale + given_back), (110.0, 12.5 * scale)]) {
                         assert!((words(line, 'X') - x).abs() < 1e-6 && words(line, 'Y') == 4.0, "{kind:?}: {line}");
-                        assert!((words(line, 'E') - e * scale).abs() < 0.01, "{kind:?} {filament} {volumetric}: {line}");
+                        assert!((words(line, 'E') - e).abs() < 0.01, "{kind:?} {filament} {volumetric}: {line}");
                     }
                     assert_eq!(p.prime[0][0], 10.0);
                     // The filament used, in mm whatever the E words
@@ -2512,7 +2905,10 @@ mod tests {
         assert!(p.gcode.ends_with("M221 S100\nM200 S1 D1.75\n") && p.gcode.contains("M900 K0.05\nM221"), "{}", &p.gcode[p.gcode.len() - 200..]);
         // The cancel: the motion stopped, the probe stowed, Z raised, the bed presented (X min,
         // Y max), everything off and restored
-        assert_eq!(p.cancel_commands(), ["M410", "M402", "G91", "G0 Z10 F600", "G90", "G0 X10 Y210 F7200", "M104 S0", "M140 S0", "M107", "M900 K0.05", "M221 S100", "M200 S1 D1.75"]);
+        assert_eq!(
+            p.cancel_commands(),
+            ["M410", "M83", "G1 E-4.8106 F2100", "M402", "G91", "G0 Z10 F600", "G90", "G0 X10 Y210 F7200", "M104 S0", "M140 S0", "M107", "M900 K0.05", "M221 S100", "M200 S1 D1.75"]
+        );
         // The retraction test: a firmware retraction per result, restored after
         let setup = TestKind::Retraction.default_setup(&c);
         let p = plan(&m, &c, &setup, &restore()).unwrap();
@@ -2539,10 +2935,10 @@ mod tests {
         let m = Machine { probe: false, ..machine() };
         let setup = TestKind::Flow.default_setup(&c);
         let p = plan(&m, &c, &setup, &restore()).unwrap();
-        assert_eq!(&p.cancel_commands()[..5], ["M410", "G91", "G0 Z10 F600", "G90", "G0 X10 Y210 F7200"]);
+        assert_eq!(&p.cancel_commands()[..7], ["M410", "M83", "G1 E-4.8106 F2100", "G91", "G0 Z10 F600", "G90", "G0 X10 Y210 F7200"]);
         let low = Machine { max: [220.0, 220.0, p.height + 4.0], ..m.clone() };
         let p = plan(&low, &c, &setup, &restore()).unwrap();
-        let lift: f64 = p.cancel_commands()[2].strip_prefix("G0 Z").and_then(|r| r.split(' ').next()).unwrap().parse().unwrap();
+        let lift: f64 = p.cancel_commands()[4].strip_prefix("G0 Z").and_then(|r| r.split(' ').next()).unwrap().parse().unwrap();
         assert!((lift - 4.0).abs() < 1e-9, "{:?}", p.cancel_commands());
     }
 
@@ -2568,7 +2964,7 @@ mod tests {
         let commands = p.commands();
         assert!(!commands.iter().any(|l| l.starts_with("M140") || l.starts_with("M190") || l.starts_with("M106") || l.starts_with("M107")), "{commands:?}");
         assert!(commands.contains(&"M104 S0".to_string()));
-        assert_eq!(p.cancel_commands(), ["M410", "M402", "G91", "G0 Z10 F600", "G90", "G0 X10 Y210 F7200", "M104 S0", "M221 S100"]);
+        assert_eq!(p.cancel_commands(), ["M410", "M83", "G1 E-2 F2100", "M402", "G91", "G0 Z10 F600", "G90", "G0 X10 Y210 F7200", "M104 S0", "M221 S100"]);
         // Too many results for a small bed
         m.max = [100.0, 60.0, 100.0];
         let mut setup = TestKind::Flow.default_setup(&c);
@@ -2594,7 +2990,7 @@ mod tests {
         // Every target from the start: the heaters heat together while the machine homes
         assert!(at("M140 S100") < at("G28") && at("M141 S40") < at("G28") && at("M104 S250") < at("G28") && at("G28") < at("M190 S100"));
         assert!(at("M104 T1 S0") > at("M109 S250") && at("M141 S0") > at("M191 S40"));
-        assert_eq!(&p.cancel_commands()[6..10], ["M104 T1 S0", "M140 S0", "M141 S0", "M107"]);
+        assert_eq!(&p.cancel_commands()[8..12], ["M104 T1 S0", "M140 S0", "M141 S0", "M107"]);
         // The air takes longer than the bed
         let without = plan(&machine(), &Common { extruder: 0, ..c.clone() }, &setup, &restore()).unwrap();
         assert!(p.heat_s > without.heat_s + 60.0, "{} {}", p.heat_s, without.heat_s);
@@ -2680,8 +3076,7 @@ mod tests {
 
     #[test]
     fn the_machine_reads_the_flow_limit_maximum_of_the_build() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
+        let catalog = crate::test_support::real_catalog();
         let mut spec = crate::spec::BuildSpec::new("skr_pico_v1", "skr_pico_v1_fdm");
         let max = |spec: &crate::spec::BuildSpec| Machine::of(&spec.resolve(&catalog).expect("resolves")).flow_limit_max;
         // By default, the flow of the max speed of the extruder (300 mm/s) on 1.75 mm: 721.6
@@ -2698,8 +3093,7 @@ mod tests {
     /// the build (a build-time parameter, the board's default) less 15 °C
     #[test]
     fn the_temperatures_follow_the_max_temperatures_of_the_build() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
+        let catalog = crate::test_support::real_catalog();
         let mut spec = crate::spec::BuildSpec::new("skr_pico_v1", "skr_pico_v1_fdm");
         let machine = |spec: &crate::spec::BuildSpec| Machine::of(&spec.resolve(&catalog).expect("resolves"));
         assert_eq!(machine(&spec).limits, Limits { hot_end: 295.0, bed: 135.0, chamber: 65.0 });
@@ -2729,6 +3123,277 @@ mod tests {
         let m = machine(&spec);
         assert!(plan(&m, &Common { bed: 90.0, ..Common::default() }, &TestKind::Flow.default_setup(&c), &restore()).is_err());
         assert!(plan(&m, &Common { bed: 85.0, ..Common::default() }, &TestKind::Flow.default_setup(&c), &restore()).is_ok());
+    }
+
+    /// Every print that extrudes ends with the filament out of the melt zone, so that the nozzle
+    /// does not drip while it cools down: after the retraction of its travels (the firmware's or an
+    /// E move), 2 mm more (4 mm through a Bowden tube) at the retraction speed, before it goes away
+    /// and turns the hot-end off, the last E move of the print; a cancel as well, right after the
+    /// quick stop (relative E). Not in a dry run
+    #[test]
+    fn every_test_retracts_at_the_end() {
+        let m = machine();
+        for bowden in [false, true] {
+            for firmware_retraction in [true, false] {
+                let mut c = Common { bowden, ..Common::default() };
+                c.profile.firmware_retraction = firmware_retraction;
+                let e = (if bowden { 4.0 } else { 2.0 }) * PI * 1.75 * 1.75 / 4.0;
+                let end = format!("G1 E-{} F{}", gcode_number((e * 1e4).round() / 1e4), gcode_number(c.retract_speed * 60.0));
+                for kind in TestKind::ALL {
+                    let what = format!("{kind:?} bowden {bowden} firmware retraction {firmware_retraction}");
+                    let p = plan(&m, &c, &kind.default_setup(&c), &restore()).unwrap();
+                    let (print, _) = split_restore(&p);
+                    let at = print.iter().rposition(|l| *l == end).unwrap_or_else(|| panic!("{what}: {end} in {:?}", &print[print.len() - 12..]));
+                    // After the retraction of the travels, the last E move, before the hot-end off
+                    let before = &print[at - 1];
+                    assert!(before == "G10" || before.starts_with("G1 E-"), "{what}: {before}");
+                    assert!(!print[at + 1..].iter().any(|l| l.contains(" E")), "{what}: {:?}", &print[at..]);
+                    assert!(at < print.iter().position(|l| l.starts_with("M104") && l.ends_with(" S0")).unwrap(), "{what}");
+                    // A cancel, right after the quick stop
+                    assert_eq!(&p.cancel_commands()[..3], ["M410".to_string(), "M83".to_string(), end.clone()], "{what}");
+                }
+                // Not in a dry run
+                let setup = TestKind::FirstLayer.default_setup(&c);
+                let p = plan(&m, &c, &TestSetup { dry_run: true, ..setup }, &restore()).unwrap();
+                assert!(!p.gcode.contains("G1 E-") && !p.cancel_commands().iter().any(|l| l.contains(" E")), "{}", p.gcode);
+            }
+        }
+    }
+
+    /// The dry run of the first layer: nothing heated, nothing extruded, no retraction, along the
+    /// same path at the same heights as the print (the purge and the results), with the homing and
+    /// the bed leveling of the print; the calibration and the validation alike
+    #[test]
+    fn the_first_layer_dry_run_passes_over_the_bed_without_heating_or_extruding() {
+        let mut m = machine();
+        m.mesh = true;
+        let c = Common { mesh: MeshStart::Stored, ..Common::default() };
+        let setup = TestKind::FirstLayer.default_setup(&c);
+        let dry = TestSetup { dry_run: true, ..setup.clone() };
+        let current = Current { value: 0.0, held: None, source: Some(Source::Board) };
+        for (wet, dry) in [
+            (plan(&m, &c, &setup, &restore()).unwrap(), plan(&m, &c, &dry, &restore()).unwrap()),
+            (validation_plan(&m, &c, &setup, &current, &restore()).unwrap(), validation_plan(&m, &c, &dry, &current, &restore()).unwrap()),
+        ] {
+            let commands = command_lines(&dry.gcode);
+            let heats = |l: &String| ["M104 S", "M140 S", "M141 S"].iter().any(|p| l.starts_with(p) && !l.ends_with(" S0"));
+            assert!(!commands.iter().any(heats), "{commands:?}");
+            assert!(!commands.iter().any(|l| ["M109", "M190", "M191", "G10", "G11"].iter().any(|p| l.starts_with(p))), "{commands:?}");
+            assert!(!commands.iter().any(|l| (l.starts_with("G0 ") || l.starts_with("G1 ")) && l.contains(" E")), "{commands:?}");
+            assert!(commands.contains(&"G28".to_string()) && commands.contains(&"M420 S1".to_string()), "{commands:?}");
+            assert_eq!((dry.heat_s, dry.filament_mm), (0.0, 0.0));
+            // The same path: the moves without the E-only ones (the retractions of the print)
+            let path = |gcode: &str| {
+                let mut p = positions(gcode);
+                p.dedup();
+                p
+            };
+            assert_eq!(path(&dry.gcode), path(&wet.gcode));
+            assert_eq!(dry.results.len(), wet.results.len());
+            assert!(dry.gcode.contains("; Dry run"));
+        }
+        // The other tests print as they are: their dry run would check nothing
+        for kind in TestKind::ALL.into_iter().filter(|k| *k != TestKind::FirstLayer) {
+            assert!(!kind.can_dry_run());
+            let setup = kind.default_setup(&c);
+            let dry = TestSetup { dry_run: true, ..setup.clone() };
+            assert_eq!(plan(&m, &c, &dry, &restore()).unwrap().gcode, plan(&m, &c, &setup, &restore()).unwrap().gcode, "{kind:?}");
+        }
+    }
+
+    /// A printed line: its points and the feed rate of each of its moves (mm/s)
+    type WallLine = (Vec<[f64; 2]>, Vec<f64>);
+
+    /// The lines of a result of the ringing test on a layer
+    fn wall_lines(p: &Plan, layer: usize, result: usize) -> Vec<WallLine> {
+        let block = p.gcode.split("; layer ").nth(layer + 1).unwrap().split("; result ").nth(result + 1).unwrap();
+        let (mut out, mut at, mut feed) = (Vec::<WallLine>::new(), [0.0; 2], 0.0);
+        for line in command_lines(block) {
+            let word = |k: char| line.split_whitespace().skip(1).find_map(|w| w.strip_prefix(k)).and_then(|v| v.parse::<f64>().ok());
+            if line == "G10" || line == "G11" || (word('X').is_none() && word('Y').is_none()) {
+                continue;
+            }
+            at = [word('X').unwrap_or(at[0]), word('Y').unwrap_or(at[1])];
+            feed = word('F').map_or(feed, |f| f / 60.0);
+            match line.starts_with("G0 ") {
+                true => out.push((vec![at], Vec::new())),
+                false => {
+                    let line = out.last_mut().unwrap();
+                    line.0.push(at);
+                    line.1.push(feed);
+                }
+            }
+        }
+        out
+    }
+
+    /// The walls of the ringing test: each one at its speed along its whole outside line, each side
+    /// with a single bend, whose change of velocity is the kick (at the fastest wall) and the
+    /// corners allow; then straight along its axis, long enough; the walls apart from each other
+    #[test]
+    fn the_ringing_walls_kick_the_head_once() {
+        let (m, c) = (machine(), Common::default());
+        let setup = TestKind::Ringing.default_setup(&c);
+        let p = plan(&m, &c, &setup, &restore()).unwrap();
+        assert!(p.gcode.contains("M205 X22\nM220 S100\n"), "{}", &p.gcode[..1200]);
+        let walls: Vec<_> = (0..3).map(|i| wall_lines(&p, 5, i)).collect();
+        for (i, (v, lines)) in setup.series.values().iter().zip(&walls).enumerate() {
+            assert_eq!(lines.len(), 2, "two lines");
+            let (points, feeds) = &lines[1];
+            assert_eq!(points.len(), 5);
+            assert!(feeds.iter().all(|f| (f - v).abs() < 1e-6), "{v}: {feeds:?}");
+            let direction = |k: usize| {
+                let (x, y) = (points[k + 1][0] - points[k][0], points[k + 1][1] - points[k][1]);
+                let l = x.hypot(y);
+                ([x / l, y / l], l)
+            };
+            for (run, axis) in [(0, 0), (2, 1)] {
+                let ((before, l0), (after, l1)) = (direction(run), direction(run + 1));
+                assert!((after[axis] - 1.0).abs() < 1e-6 && after[1 - axis].abs() < 1e-3, "{after:?}");
+                let kick = v * (after[0] - before[0]).hypot(after[1] - before[1]);
+                assert!((kick - 20.0 * v / 100.0).abs() < 0.05, "{v} mm/s: {kick}");
+                // Up to the speed before the bend; 0.3 s of it after it, the braking apart
+                assert!(l0 >= reach_mm(*v, 2500.0, 40000.0) && l1 >= 30.0, "{l0} {l1}");
+            }
+            assert_eq!(p.results[i].value, *v);
+        }
+        // The outside lines, sampled: never closer than 4 mm to the next wall
+        let sample = |points: &[[f64; 2]]| -> Vec<[f64; 2]> {
+            points
+                .windows(2)
+                .flat_map(|s| (0..=40).map(|k| k as f64 / 40.0).map(|t| [0, 1].map(|a| s[0][a] + t * (s[1][a] - s[0][a]))).collect::<Vec<_>>())
+                .collect()
+        };
+        for pair in walls.windows(2) {
+            let (a, b) = (sample(&pair[0][1].0), sample(&pair[1][1].0));
+            let closest = a.iter().flat_map(|p| b.iter().map(move |q| (p[0] - q[0]).hypot(p[1] - q[1]))).fold(f64::INFINITY, f64::min);
+            assert!(closest > 4.0, "{closest}");
+        }
+    }
+
+    /// The ringing test prints with the input shaping or without it: never shaped, whatever the
+    /// profile and the firmware of the board say; its validation does need it
+    #[test]
+    fn the_ringing_prints_with_or_without_input_shaping() {
+        let c = Common::default();
+        let with = machine();
+        let without = Machine { input_shaping: false, ..machine() };
+        let setup = TestKind::Ringing.default_setup(&c);
+        let unshaped = Restore { shapers: None, ..restore() };
+        // The feature: off for the print, restored
+        let p = plan(&with, &c, &setup, &restore()).unwrap();
+        let (print, back) = split_restore(&p);
+        assert!(print.contains(&"M593 F0".to_string()) && back.contains(&"M593 X F40.01 D0.15 T3".to_string()));
+        // No feature: no M593 at all (the board would refuse it)
+        assert_eq!(without.unavailable(TestKind::Ringing, &c.profile), None);
+        assert!(!plan(&without, &c, &setup, &unshaped).unwrap().gcode.contains("M593"));
+        // In the configuration, not on the board yet (nor the other way around): printed too
+        assert!(check_board(&with, &c, TestKind::Ringing, false, &unshaped).errors.is_empty());
+        let (m, c2) = on_board(&with, &c, &unshaped);
+        assert!(!plan(&m, &c2, &setup, &unshaped).unwrap().gcode.contains("M593"));
+        let (m, c2) = on_board(&without, &c, &restore());
+        assert!(plan(&m, &c2, &setup, &restore()).unwrap().gcode.contains("M593 F0\n"));
+        // The validation: one wall, the fastest, with the shapers of the board
+        let cur = current(&with, &c, &setup, Source::Board, &restore(), Some(&restore())).unwrap();
+        assert_eq!((cur.value, cur.source), (100.0, None));
+        let p = validation_plan(&with, &c, &setup, &cur, &restore()).unwrap();
+        assert!(p.results.len() == 1 && !p.gcode.contains("M593"));
+        assert!(without.validation_unavailable(TestKind::Ringing, &c.profile).unwrap().contains("with-input-shaping"));
+        assert!(!check_board(&with, &c, TestKind::Ringing, true, &unshaped).errors.is_empty());
+        let off = Restore { shapers: Some([Shaper { frequency: 0.0, damping: 0.15, kind: 3 }; 2]), ..restore() };
+        assert!(current(&with, &c, &setup, Source::Board, &restore(), Some(&off)).is_err());
+    }
+
+    /// What would put the ripples elsewhere is not printed: a speed the board does not reach, a
+    /// flow limit that slows the wall down, corners that are stops, a bend that is a corner
+    #[test]
+    fn the_ringing_walls_keep_their_speed() {
+        let (m, c) = (machine(), Common::default());
+        let setup = TestKind::Ringing.default_setup(&c);
+        let error = |m: &Machine, setup: &TestSetup, r: Restore| plan(m, &c, setup, &r).unwrap_err();
+        assert!(error(&m, &setup, Restore { max_speed: Some([200.0, 90.0]), ..restore() }).contains("M203"));
+        assert!(error(&m, &setup, Restore { flow_limit: Some(8.0), ..restore() }).contains("M200 L"));
+        assert!(error(&Machine { chaining: false, ..m.clone() }, &setup, restore()).contains("with-motion-chaining"));
+        assert!(error(&m, &TestSetup { speed: 41.0, ..setup.clone() }, restore()).contains("40"));
+        let slow = TestSetup { series: Series { start: 40.0, step: 5.0, count: 2 }, ..setup.clone() };
+        assert!(error(&m, &slow, restore()).contains("up to 19 mm/s"));
+        // Drawn all the same
+        assert!(preview(&Machine { chaining: false, ..m.clone() }, &c, &setup, &restore()).is_ok());
+        // The print acceleration of the board (M204 P) makes the run up longer
+        let length = |r: Restore| plan(&m, &c, &setup, &r).unwrap().results[0].max[0];
+        assert!(length(Restore { print_accel: Some(500.0), ..restore() }) > length(restore()));
+        // An S-curve: the time of the speed and of the jerk; short of the acceleration, the jerk's
+        assert!((reach_mm(100.0, 1000.0, 40000.0) - 100.0 * (0.1 + 0.025) / 2.0).abs() < 1e-9);
+        assert!((reach_mm(100.0, 2500.0, 40000.0) - 5.0).abs() < 1e-9);
+    }
+
+    /// The ripples to the shapers: the spacing at the speed of the wall gives the damped frequency
+    #[test]
+    fn the_ripples_give_the_shapers() {
+        let ripples = |count: f64, mm: f64| Ripples { count, mm };
+        // 5 ripples in 12.5 mm at 100 mm/s: 40 Hz, damped
+        assert_eq!(ringing_frequency(100.0, ripples(5.0, 12.5), 0.0), Ok(Some(40.0)));
+        assert_eq!(ringing_frequency(100.0, ripples(5.0, 12.5), 0.15), Ok(Some(40.5)));
+        assert_eq!(ringing_frequency(100.0, Ripples::default(), 0.15), Ok(None));
+        assert!(ringing_frequency(100.0, ripples(1.0, 12.5), 0.15).is_err());
+        let m = machine();
+        let measure = RingingMeasure { speed: 100.0, ripples: [ripples(5.0, 12.5), ripples(4.0, 8.0)], kind: None };
+        // With the feature: on the board and in the configuration, the damping and the type kept
+        let o = ringing_outcome(&m, &measure, &restore(), None).unwrap().unwrap();
+        assert_eq!(o.commands, ["M593 X F40.5 D0.15 T3", "M593 Y F50.3 D0.1 T2", "M500"]);
+        assert!(matches!(&o.config, Some(ConfigChange::Scalars(v)) if v.contains(&("DEFAULT_INPUT_SHAPING_FREQ_X", 40.5)) && v.contains(&("DEFAULT_INPUT_SHAPING_TYPE", 3.0))), "{o:?}");
+        // One axis, another type
+        let one = RingingMeasure { ripples: [Ripples::default(), ripples(4.0, 8.0)], kind: Some(2), ..measure };
+        let o = ringing_outcome(&m, &one, &restore(), Some(&restore())).unwrap().unwrap();
+        assert_eq!(o.commands, ["M593 Y F50.3 D0.1 T2", "M500"]);
+        // Without it: nothing on the board, the feature and its values in the configuration
+        let without = Machine { input_shaping: false, ..m.clone() };
+        let unshaped = Restore { shapers: None, ..restore() };
+        // (the board not read: it may have it)
+        let unread = ringing_outcome(&without, &measure, &unshaped, None).unwrap().unwrap();
+        assert!(unread.commands.is_empty() && unread.slicer.contains("read the board's settings"));
+        let o = ringing_outcome(&without, &measure, &unshaped, Some(&unshaped)).unwrap().unwrap();
+        assert!(o.commands.is_empty());
+        let Some(ConfigChange::Feature("with-input-shaping", values)) = &o.config else { panic!("{o:?}") };
+        assert!(values.contains(&("DEFAULT_INPUT_SHAPING_FREQ_Y", 50.6)), "{values:?}");
+        // In the configuration, not flashed yet: not on the board
+        assert!(ringing_outcome(&m, &measure, &restore(), Some(&unshaped)).unwrap().unwrap().commands.is_empty());
+        assert_eq!(ringing_outcome(&m, &RingingMeasure::default(), &restore(), None), Ok(None));
+        // Applied: the next build has the feature with the values
+        let catalog = crate::test_support::real_catalog();
+        let mut spec = crate::spec::BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
+        spec.set_purpose(&catalog, crate::machine::Purpose::Fdm);
+        spec.set_feature(&catalog, "with-input-shaping", false);
+        assert!(!spec.resolve(&catalog).unwrap().has_feature("with-input-shaping"));
+        spec.apply(&catalog, o.config.as_ref().unwrap());
+        let r = spec.resolve(&catalog).unwrap();
+        assert!(r.has_feature("with-input-shaping"));
+        assert_eq!(Restore::of(&r).shapers.unwrap().map(|s| (s.frequency, s.kind)), [(40.5, 3), (50.6, 3)]);
+    }
+
+    /// The ringing test prints on every printer of the catalog with its defaults, but where the
+    /// head stops at every corner
+    #[test]
+    fn the_ringing_prints_on_every_printer() {
+        let catalog = crate::test_support::real_catalog();
+        let c = Common::default();
+        let mut printed = Vec::new();
+        for board in catalog.boards.iter().filter(|b| !b.board_features.is_empty()) {
+            if !crate::machine::purpose_support(&catalog, board, crate::machine::Purpose::Fdm).is_supported() {
+                continue;
+            }
+            let mut spec = crate::spec::BuildSpec::new(&board.id, &board.profiles[0].id);
+            spec.set_purpose(&catalog, crate::machine::Purpose::Fdm);
+            let r = spec.resolve(&catalog).unwrap();
+            let (m, config) = (Machine::of(&r), Restore::of(&r));
+            assert!(config.corner.is_some() && config.max_speed.is_some() && config.max_accel.is_some() && config.max_jerk.is_some(), "{}", board.id);
+            let p = plan(&m, &c, &TestKind::Ringing.default_setup(&c), &config);
+            assert_eq!(p.is_ok(), m.chaining, "{}: {:?}", board.id, p.err());
+            if m.chaining {
+                printed.push(board.id.as_str());
+            }
+        }
+        assert!(printed.contains(&"skr_mini_e3_v3") && printed.contains(&"mks_robin_nano_v3_1") && printed.contains(&"skr_pico_v1"), "{printed:?}");
     }
 
     #[test]
@@ -2786,13 +3451,15 @@ mod tests {
     }
 
     /// Checks the retractions of a print made of E moves: each one given back as it was before the
-    /// next extruded line (the last one, at the end, left)
+    /// next extruded line (the last one, at the end, left). The end retraction, the last E move of
+    /// the print, is not one of them (see [Writer::end_retract])
     fn e_move_retractions(commands: &[String]) -> Vec<(f64, f64)> {
         let mut pending: Option<String> = None;
         let mut out = Vec::new();
-        for line in commands {
+        let end = commands.iter().rposition(|l| l.starts_with("G1 ") && l.contains(" E")).filter(|i| commands[*i].starts_with("G1 E-"));
+        for (i, line) in commands.iter().enumerate() {
             let words: Vec<&str> = line.split_whitespace().collect();
-            if words[0] != "G1" {
+            if words[0] != "G1" || Some(i) == end {
                 continue;
             }
             let e = words.iter().find_map(|w| w.strip_prefix('E'));
@@ -2862,9 +3529,14 @@ mod tests {
                     // Pressure advance: K0 for the print when left out, the board's after it
                     assert_eq!(has(&before_homing, "M900 K0"), !profile.pressure_advance, "{what}");
                     assert_eq!(has(&back, "M900 K0.05"), !profile.pressure_advance || kind == TestKind::PressureAdvance, "{what}");
-                    // Input shaping: off for the print when left out, each axis back after it
-                    assert_eq!(has(&print, "M593 F0"), !profile.input_shaping, "{what}");
-                    assert_eq!(has(&back, "M593 X F40.01 D0.15 T3") && has(&back, "M593 Y F55.5 D0.1 T2"), !profile.input_shaping, "{what}");
+                    // Input shaping: off for the print when left out (always for the ringing it
+                    // cancels), each axis back after it
+                    let shaped = profile.input_shaping && kind != TestKind::Ringing;
+                    assert_eq!(has(&print, "M593 F0"), !shaped, "{what}");
+                    assert_eq!(has(&back, "M593 X F40.01 D0.15 T3") && has(&back, "M593 Y F55.5 D0.1 T2"), !shaped, "{what}");
+                    // The corners and the feed rate, only changed by the ringing
+                    assert_eq!(has(&back, "M205 X7") && has(&back, "M220 S100"), kind == TestKind::Ringing, "{what}");
+                    assert_eq!(print.iter().any(|l| l.starts_with("M205") || l.starts_with("M220")), kind == TestKind::Ringing, "{what}");
                     // Volumetric E words with the filament of the tests, or filament lengths
                     let mode = if profile.volumetric { "M200 S1 D1.75" } else { "M200 S0" };
                     assert!(has(&print, mode), "{what}");

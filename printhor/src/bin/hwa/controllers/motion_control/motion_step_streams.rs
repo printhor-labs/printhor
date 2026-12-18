@@ -1202,7 +1202,7 @@ cfg_if::cfg_if! {
             "step-engine-dma: the step ticker only runs the watched plans (TICKER_STOPS_WHEN_IDLE)"
         );
         const _: () = assert!(
-            hwa::CoordSel::all_axis().bits() as u16 & !hwa::step_engine::MOTOR_BITS == 0,
+            hwa::CoordSel::all_axis().bits_u16() & !hwa::step_engine::MOTOR_BITS == 0,
             "step-engine-dma: the step streams drive the motors of E, X, Y and Z only"
         );
         const _: () = assert!(

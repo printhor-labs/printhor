@@ -371,7 +371,7 @@ mod integration_test {
 
         // 2. Spawn the [mocked_main] task
         executor.run(|spawner| {
-            let _tk = spawner.spawn(mocked_main(spawner).unwrap());
+            spawner.spawn(mocked_main(spawner).unwrap());
         });
         hwa::info!("executor gone...");
     }
@@ -392,17 +392,17 @@ mod integration_test {
             let mut pin = MockedIOPin::new(0, _pin_state);
             // Test it does not fail when _pin_state is locked
             pin.set_high();
-            assert_eq!(pin.is_high(), true);
-            assert_eq!(pin.is_low(), false);
+            assert!(pin.is_high());
+            assert!(!pin.is_low());
             pin.set_low();
-            assert_eq!(pin.is_high(), false);
-            assert_eq!(pin.is_low(), true);
+            assert!(!pin.is_high());
+            assert!(pin.is_low());
             pin.toggle();
-            assert_eq!(pin.is_high(), true);
-            assert_eq!(pin.is_low(), false);
+            assert!(pin.is_high());
+            assert!(!pin.is_low());
             pin.toggle();
-            assert_eq!(pin.is_high(), false);
-            assert_eq!(pin.is_low(), true);
+            assert!(!pin.is_high());
+            assert!(pin.is_low());
         }
     }
 }

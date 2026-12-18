@@ -168,6 +168,9 @@ pub async fn task_trinamic(processor: processing::GCodeProcessor) {
     let mut next_check: usize = 0;
     // The drivers are only checked once the machine has been idle for a while (see [IdleGate])
     let mut idle_gate = IdleGate::new();
+    // The axes whose position a driver reset lost, until the motion resumes: the moves queued
+    // meanwhile (planned from that position) are discarded then (see [forget_position])
+    let mut lost = hwa::CoordSel::empty();
 
     hwa::info!(
         "[task_trinamic] Started (health check: {})",
@@ -207,16 +210,32 @@ pub async fn task_trinamic(processor: processing::GCodeProcessor) {
             }
             // Requests made from now on are not covered by this configuration
             CONFIGURATION_REQUESTED.store(false, core::sync::atomic::Ordering::Release);
-            match configure(&processor).await {
+            let (outcome, resets) = configure(&processor).await;
+            // Drivers found reset (also by a configuration that failed): the position of their
+            // axes is lost
+            lost = lost.union(forget_position(&processor, resets).await);
+            match outcome {
                 Outcome::Done(Ok(())) => {
                     // Unless the status changed meanwhile (power off, a new M80/M502 request)
                     if still_powered(&processor).await
                         && !CONFIGURATION_REQUESTED.load(core::sync::atomic::Ordering::Acquire)
                     {
                         hwa::info!("[task_trinamic] Drivers configured");
+                        // The moves queued from the lost position (they wait for the drivers) are
+                        // discarded as the motion resumes, not executed
+                        let discard = !lost.is_empty() && !is_idle(event_bus.get_status().await);
+                        if discard {
+                            crate::tasks::task_stepper::abort_motion(true);
+                        }
                         event_bus
                             .publish_event(EventStatus::containing(EventFlags::TMC_OK))
                             .await;
+                        if discard {
+                            processor.quick_stop().await;
+                            // A move interrupted may have left its (stale) position as known
+                            forget(processor.motion_planner.motion_status(), lost);
+                        }
+                        lost = hwa::CoordSel::empty();
                         if failure_reported {
                             processor.write_all("echo: TMC drivers configured\n").await;
                         }
@@ -371,10 +390,11 @@ async fn clear_tmc_ok(processor: &processing::GCodeProcessor) {
         .await;
 }
 
-/// Configures every driver, bounded (see [Outcome])
+/// Configures every driver, bounded (see [Outcome]). Also the drivers it found reset (see
+/// `TrinamicController::take_resets`), whatever the outcome
 async fn configure(
     processor: &processing::GCodeProcessor,
-) -> Outcome<Result<(), hwa::controllers::TrinamicError>> {
+) -> (Outcome<Result<(), hwa::controllers::TrinamicError>>, hwa::CoordSel) {
     let motion_driver = processor.motion_planner.motion_driver();
     let mut driver = match with_timeout(
         Duration::from_millis(TMC_LOCK_TIMEOUT_MS),
@@ -383,9 +403,9 @@ async fn configure(
     .await
     {
         Ok(driver) => driver,
-        Err(_) => return Outcome::Busy,
+        Err(_) => return (Outcome::Busy, hwa::CoordSel::empty()),
     };
-    match with_timeout(
+    let outcome = match with_timeout(
         Duration::from_millis(TMC_OPERATION_TIMEOUT_MS),
         driver.trinamic_controller.init(),
     )
@@ -393,7 +413,61 @@ async fn configure(
     {
         Ok(result) => Outcome::Done(result),
         Err(_) => Outcome::Timeout,
+    };
+    (outcome, driver.trinamic_controller.take_resets())
+}
+
+/// The axes whose position a reset of `drivers` loses: theirs (the extruder has no position to
+/// home); on a Core-XY X and Y together, as each motor moves both
+fn lost_axes(drivers: hwa::CoordSel) -> hwa::CoordSel {
+    let lost = drivers.intersection(hwa::CoordSel::motion_relevant_axis());
+    #[cfg(feature = "with-motion-core-xy-kinematics")]
+    if lost.intersects(hwa::CoordSel::xy()) {
+        return lost.union(hwa::CoordSel::xy());
     }
+    lost
+}
+
+/// The axes `lost` are not homed any more, and the position not known: a homing is required
+/// before any move (as after `M84`)
+fn forget(status: &hwa::controllers::MotionStatus, lost: hwa::CoordSel) {
+    status.set_homed_axes(status.homed_axes().difference(lost));
+    status.set_position_unknown();
+}
+
+/// Drivers found reset (`GSTAT.reset`, `uv_cp`: a supply dip, the supply off and on, see
+/// `TrinamicController::take_resets`): unpowered meanwhile, their motors turned freely, and stepped
+/// at the micro-steps of the driver pins until configured again. The position of their axes is
+/// forgotten ([forget]) and the hosts are told, when it was known (homed, or set by `G92`): not at
+/// power-on. Returns the axes forgotten
+async fn forget_position(processor: &processing::GCodeProcessor, resets: hwa::CoordSel) -> hwa::CoordSel {
+    if resets.is_empty() {
+        return hwa::CoordSel::empty();
+    }
+    let status = processor.motion_planner.motion_status();
+    let lost = lost_axes(resets);
+    let known = status.get_last_planned_position().is_set || status.homed_axes().intersects(lost);
+    hwa::warn!("[task_trinamic] Drivers found reset: {:?} (position lost: {})", resets, known && !lost.is_empty());
+    if lost.is_empty() || !known {
+        return hwa::CoordSel::empty();
+    }
+    forget(status, lost);
+    // "echo: TMC driver reset (X Z). Homing (G28) is required\n"
+    let mut msg = processing::LineBuf::<{ 26 + 2 * 4 + 29 }>::new();
+    msg.push_str("echo: TMC driver reset (");
+    let mut first = true;
+    for axis in hwa::controllers::TrinamicController::axes() {
+        if resets.contains(*axis) {
+            if !first {
+                msg.push_str(" ");
+            }
+            msg.push_str(axis.name());
+            first = false;
+        }
+    }
+    msg.push_str("). Homing (G28) is required\n");
+    processor.write_all(msg.as_str()).await;
+    lost
 }
 
 /// Writes the run currents of `axes`, bounded (see [Outcome])
@@ -516,5 +590,28 @@ mod idle_gate_tests {
         // Any motion starts the wait again
         let allowed = allowed_at(&[(true, 1500), (false, 50), (true, 2500)], 2000);
         assert_eq!(allowed.first(), Some(&3600));
+    }
+}
+
+#[cfg(all(test, feature = "with-x-axis", feature = "with-y-axis", feature = "with-z-axis"))]
+mod lost_axes_tests {
+    use super::lost_axes;
+    use crate::hwa::CoordSel;
+
+    #[test]
+    fn a_driver_reset_loses_the_axes_its_motor_moves() {
+        assert_eq!(lost_axes(CoordSel::empty()), CoordSel::empty());
+        // Z alone, on every kinematics
+        assert_eq!(lost_axes(CoordSel::Z), CoordSel::Z);
+        // The extruder has no position to home
+        #[cfg(feature = "with-e-axis")]
+        assert_eq!(lost_axes(CoordSel::E), CoordSel::empty());
+        // A motor of X or Y: that axis, or both of them on a Core-XY (A and B move X and Y)
+        #[cfg(not(feature = "with-motion-core-xy-kinematics"))]
+        assert_eq!(lost_axes(CoordSel::X), CoordSel::X);
+        #[cfg(feature = "with-motion-core-xy-kinematics")]
+        assert_eq!(lost_axes(CoordSel::X), CoordSel::X | CoordSel::Y);
+        #[cfg(feature = "with-motion-core-xy-kinematics")]
+        assert_eq!(lost_axes(CoordSel::Y | CoordSel::Z), CoordSel::X | CoordSel::Y | CoordSel::Z);
     }
 }

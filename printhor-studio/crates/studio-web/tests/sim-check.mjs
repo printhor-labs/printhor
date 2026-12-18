@@ -279,6 +279,8 @@ try {
 
   // The board console on the simulated USB port: identify, a move seen in the panel
   await evaluate("location.hash = '#/flash/console'");
+  await waitFor("document.getElementById('flash-open-console')", 10000);
+  await click("document.getElementById('flash-open-console')");
   await waitFor("document.getElementById('console-connect')", 10000);
   await sleep(600);
   await click("document.getElementById('console-connect')");

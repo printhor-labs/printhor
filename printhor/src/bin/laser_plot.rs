@@ -311,10 +311,10 @@ fn laser_job(source: &str, mode: LaserMode, power: u32) -> (String, bool) {
             // controller (GRBL) would take them as the power. With the F of the pen moves before
             // it, when it has none
             let mut w: Vec<(char, String)> = w.into_iter().filter(|(l, _)| *l != 'S').collect();
-            if let Some(f) = pending_f.take() {
-                if !w.iter().any(|(l, _)| *l == 'F') {
-                    w.push(('F', f));
-                }
+            if let Some(f) = pending_f.take()
+                && !w.iter().any(|(l, _)| *l == 'F')
+            {
+                w.push(('F', f));
             }
             job.push_str(&line_of(&w));
         } else {
@@ -616,7 +616,7 @@ async fn run_job(c: &instrumentation::machinery::SplotContext, gcode: &str, spot
                                 t = t_window_start + dt;
                                 v_window_start = v_window_end;
                             }
-                            let mut pos = current.clone();
+                            let mut pos = current;
                             pos.update_from_space_coordinates(&segment.dest_pos);
                             motion_planner.motion_status().update_current_position(order_num, &pos);
                         }
@@ -715,22 +715,22 @@ fn spots(samples: &[Sample], spot: f64) -> Vec<Spot> {
     type Measure = ((f64, f64), f64, f64, f64, f64, f64, f64);
     let mut current: Option<Measure> = None;
     let flush = |current: &mut Option<Measure>, spots: &mut Vec<Spot>, s: f64, stroke: u32| {
-        if let Some((from, length, energy, nominal, t, x, y)) = current.take() {
-            if energy > 0.0 || nominal > 0.0 {
-                spots.push(Spot {
-                    s,
-                    length,
-                    t,
-                    x,
-                    y,
-                    from,
-                    stroke,
-                    relative: match nominal > 0.0 {
-                        true => 100.0 * energy / nominal,
-                        false => f64::INFINITY,
-                    },
-                });
-            }
+        if let Some((from, length, energy, nominal, t, x, y)) = current.take()
+            && (energy > 0.0 || nominal > 0.0)
+        {
+            spots.push(Spot {
+                s,
+                length,
+                t,
+                x,
+                y,
+                from,
+                stroke,
+                relative: match nominal > 0.0 {
+                    true => 100.0 * energy / nominal,
+                    false => f64::INFINITY,
+                },
+            });
         }
     };
     for sample in samples {

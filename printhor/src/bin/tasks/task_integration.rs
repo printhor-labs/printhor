@@ -218,7 +218,7 @@ pub async fn task_integration(
             processor
                 .execute(
                     CommChannel::Internal,
-                    &processing::GCodeCmd::new(0, None, processing::GCodeValue::M114),
+                    &processing::GCodeCmd::new(0, None, processing::GCodeValue::M114(processing::H::new())),
                     true,
                 )
                 .await
@@ -379,9 +379,11 @@ pub async fn task_integration(
                     &processing::GCodeCmd::new(
                         0,
                         None,
-                        processing::GCodeValue::M104(processing::HotEndS {
-                            s: hwa::make_optional_real!(1.0),
-                            ..processing::HotEndS::new()
+                        // `S` alone (the `T` word, too, with more than one extruder)
+                        processing::GCodeValue::M104({
+                            let mut words = processing::HotEndS::new();
+                            words.s = hwa::make_optional_real!(1.0);
+                            words
                         }),
                     ),
                     false,
@@ -484,15 +486,17 @@ pub async fn task_integration(
         end_test(test_name);
     }
 
-    // The health check of the Trinamic drivers (task_trinamic), on the simulated drivers
-    #[cfg(all(feature = "native", feature = "with-trinamic", feature = "with-serial-port-1"))]
+    // The health check of the Trinamic drivers (task_trinamic), on the simulated drivers (its
+    // M122 talks to the host port: the test build only)
+    #[cfg(all(test, feature = "native", feature = "with-trinamic", feature = "with-serial-port-1"))]
     {
         let test_name = "T3b [TMC drivers health]";
         begin_test(test_name);
         use printhor_hwi_native::test_hooks;
         macro_rules! ensure {
             ($cond:expr, $what:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}", test_name, $what);
                     test_hooks::trinamic_clear_injections();
                     finish_task(Err(test_name));
@@ -601,13 +605,125 @@ pub async fn task_integration(
         end_test(test_name);
     }
 
+    // T3c: a driver reset forgets the homing of the axes its motor moves (unpowered meanwhile, it
+    // turned freely), and the hosts are told. Found by the health check, and by the configuration
+    // of a driver lost for a while (its supply off: it does not answer) that comes back reset
+    #[cfg(all(
+        test,
+        feature = "native",
+        feature = "with-trinamic",
+        feature = "with-serial-port-1",
+        feature = "with-homing",
+        feature = "with-x-axis",
+        feature = "with-y-axis",
+        feature = "with-z-axis"
+    ))]
+    {
+        let test_name = "T3c [A TMC driver reset forgets the homing]";
+        begin_test(test_name);
+        use embassy_time::{Duration, Instant, Timer};
+        use hwa::CoordSel;
+        use printhor_hwi_native::test_hooks;
+        let status = processor.motion_planner.motion_status();
+        let all = hwa::controllers::HomingPlan::homing_axes();
+        macro_rules! fail {
+            ($what:expr, $out:expr) => {{
+                hwa::error!("{}: {}: {:?}", test_name, $what, $out);
+                test_hooks::trinamic_clear_injections();
+                finish_task(Err(test_name));
+                return;
+            }};
+        }
+        // Homed, then the driver of `$axis` reset as `$reset` does: once configured again, the
+        // hosts were told (`$told`) and the homed axes are `$homed`
+        macro_rules! reset_forgets {
+            ($axis:expr, $reset:block, $told:expr, $homed:expr) => {{
+                #[cfg(feature = "with-ps-on")]
+                let _ = serial_until("M80\n", "ok", Duration::from_secs(5)).await;
+                let _ = serial_until("G28\n", "ok", Duration::from_secs(30)).await;
+                let out = serial_until("M400\n", "ok", Duration::from_secs(30)).await;
+                if !status.is_homed() {
+                    fail!("G28 did not home", (out, status.homed_axes()));
+                }
+                test_hooks::serial_port_1_capture_start();
+                $reset
+                let deadline = Instant::now() + Duration::from_secs(40);
+                while Instant::now() < deadline
+                    && !(test_hooks::serial_port_1_captured().contains($told) && event_bus.has_flags(EventFlags::TMC_OK).await)
+                {
+                    Timer::after_millis(20).await;
+                }
+                let out = test_hooks::serial_port_1_capture_stop();
+                if !out.contains($told) || !event_bus.has_flags(EventFlags::TMC_OK).await {
+                    fail!(alloc::format!("{:?} reset: not told {:?}, or not configured again", $axis, $told), out);
+                }
+                if status.homed_axes().intersection(all) != $homed {
+                    fail!(alloc::format!("{:?} reset: the homed axes", $axis), (status.homed_axes(), $homed));
+                }
+                // A move requires the homing now, also along an axis still homed
+                expect_err("a move after a driver reset (HomingRequired)");
+                let out = serial_until("G1 X5 Y5 F3000\n", "HomingRequired", Duration::from_secs(10)).await;
+                if !out.contains("HomingRequired") {
+                    fail!(alloc::format!("{:?} reset: a move without homing", $axis), out);
+                }
+            }};
+        }
+        // Z: found by the health check (once the machine rests). M114 H tells the axes still homed
+        reset_forgets!(
+            CoordSel::Z,
+            { test_hooks::trinamic_inject_reset(CoordSel::Z); },
+            "echo: TMC driver reset (Z). Homing (G28) is required\n",
+            all.difference(CoordSel::Z)
+        );
+        let out = serial_until("M114 H\n", "ok", Duration::from_secs(10)).await;
+        if !out.contains("echo:Homed axes: X Y\n") {
+            fail!("M114 H after the Z driver reset", out);
+        }
+        // X: its supply off (it does not answer: lost), then on again (reset). Its axes: X, and Y on
+        // a Core-XY (each motor moves both)
+        #[cfg(not(feature = "with-motion-core-xy-kinematics"))]
+        let lost = CoordSel::X;
+        #[cfg(feature = "with-motion-core-xy-kinematics")]
+        let lost = CoordSel::X | CoordSel::Y;
+        reset_forgets!(
+            CoordSel::X,
+            {
+                expect_err("a TMC driver does not answer (its supply off): it is lost");
+                test_hooks::trinamic_set_mute(CoordSel::X, true);
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while Instant::now() < deadline && event_bus.has_flags(EventFlags::TMC_OK).await {
+                    Timer::after_millis(20).await;
+                }
+                if event_bus.has_flags(EventFlags::TMC_OK).await {
+                    fail!("the X driver not answering was not lost", status.homed_axes());
+                }
+                // Lost, the position is kept: the driver may answer again without a reset (noise)
+                if !status.homed_axes().contains(all) {
+                    fail!("the X driver lost (not found reset yet) forgot the homing", status.homed_axes());
+                }
+                test_hooks::trinamic_inject_reset(CoordSel::X);
+                test_hooks::trinamic_set_mute(CoordSel::X, false);
+            },
+            "echo: TMC driver reset (X). Homing (G28) is required\n",
+            all.difference(lost)
+        );
+        test_hooks::trinamic_clear_injections();
+        // Homed again, nothing to tell
+        let _ = serial_until("G28\n", "ok", Duration::from_secs(30)).await;
+        let out = serial_until("M400\n", "ok", Duration::from_secs(30)).await;
+        if !status.is_homed() || out.contains("TMC driver reset") {
+            fail!("G28 after the driver resets", (out, status.homed_axes()));
+        }
+        end_test(test_name);
+    }
+
     #[cfg(feature = "with-motion")]
     {
         let test_name = "T4 [G28 (Homming)]";
         let homing_gcode = processing::GCodeCmd::new(
             0,
             None,
-            processing::GCodeValue::G28(processing::EXYZ::new()),
+            processing::GCodeValue::G28(processing::OEXYZ::new()),
         );
 
         begin_test(test_name);
@@ -1386,7 +1502,7 @@ pub async fn task_integration(
             // The firmware identifies itself (never as Marlin), with its compiled version
             ("M115\n", &["FIRMWARE_NAME", "PrinThor", env!("CARGO_PKG_VERSION")], &["Marlin"]),
             // CRLF end of line: a single response
-            ("M114\r\n", &["X:", "Y:", "Z:", "Count:"], &[]),
+            ("M114\r\n", &["X:", "Y:", "Z:", " Count "], &[]),
             // A line number with a valid checksum is accepted
             (checksummed.as_str(), &["FIRMWARE_NAME"], &[]),
             // A wrong checksum is rejected without executing the command
@@ -1549,7 +1665,8 @@ pub async fn task_integration(
         let mut failures: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
         macro_rules! check {
             ($cond:expr, $what:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: check failed: {}", test_name, $what);
                     failures.push(alloc::string::String::from($what));
                 }
@@ -1759,6 +1876,31 @@ pub async fn task_integration(
             check!(!status.is_retracted(), "G11 recovers");
             check!((step_trace::extruder().0 - e0).abs() <= 1, "G11 recovers what G10 took, not M207 S4");
             check!((step_trace::current()[2] - z0).abs() <= 1, "G11 lowers the lift of G10");
+            // An absolute Z commanded while retracted keeps the lift, as Marlin: G11 lowers the nozzle
+            // to that Z (it went a lift below it: into the bed, on the first layer). M114 reports the
+            // Z of the G-code. After a stop (M410) there is nothing left to lower
+            {
+                send!("M207 S2 F1800 Z2\n", &[]);
+                let z = status.get_last_planned_position().world_pos.z.map_or(0.0, |v| v.to_f64());
+                let steps = |mm: f64| ((step_trace::current()[2] - z0) as f64 - mm * z_spm).abs() <= 1.0;
+                send!("G10\n", &[]);
+                send!(alloc::format!("G1 Z{:.3} F600\n", z + 1.0).as_str(), &[]);
+                send!("M400\n", &[]);
+                check!(steps(3.0), "G1 Z while retracted keeps the lift of G10");
+                send!("M114\n", &[alloc::format!("Z:{:.2}", z + 1.0).as_str()]);
+                send!("G11\n", &[]);
+                send!("M400\n", &[]);
+                check!(steps(1.0), "G11 lowers the nozzle to the Z commanded while retracted, not below");
+                send!("G10\n", &[]);
+                send!("M400\n", &[]);
+                send!("M410\n", &[]);
+                send!("G11\n", &[]);
+                send!("M400\n", &[]);
+                check!(steps(3.0), "G11 after M410 recovers the filament alone");
+                send!(alloc::format!("G1 Z{:.3} F600\n", z).as_str(), &[]);
+                send!("M400\n", &[]);
+                check!(steps(0.0), "G1 Z after the recover is the Z commanded");
+            }
             // With pressure advance, only the extrusions are advanced: G10 releases the lead of the
             // extrusion before it (along the retraction), G11, which moves E along with Z when it
             // lowers the lift, is not advanced: it never pushes beyond the recover (a blob where the
@@ -1810,6 +1952,15 @@ pub async fn task_integration(
         expect_err("moves are rejected while the machine is halted");
         let out = serial_exchange("G1 X10\n").await;
         check!(out.contains("halted"), "Moves are rejected while halted");
+        // M114 H tells a host that connects now (Printhor Studio offers M999 then); a plain M114
+        // stays Marlin's
+        #[cfg(feature = "with-homing")]
+        {
+            let out = serial_exchange("M114 H\n").await;
+            check!(out.contains("echo: Printer halted. Send M999 to resume"), "M114 H reports the alarm mode");
+            let out = serial_exchange("M114\n").await;
+            check!(!out.contains("halted"), "a plain M114 does not report the alarm mode");
+        }
         send!("M999\n", &["G28"]);
         check!(!event_bus.has_flags(EventFlags::SYS_ALARM).await, "M999 clears SYS_ALARM");
         expect_err("moves require homing after M112 (HomingRequired)");
@@ -2033,7 +2184,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}", test_name, $what);
                     finish_task(Err(test_name));
                     return;
@@ -2377,7 +2529,8 @@ pub async fn task_integration(
         use embassy_time::Duration;
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out.as_str());
                     finish_task(Err(test_name));
                     return;
@@ -2593,7 +2746,8 @@ pub async fn task_integration(
         use printhor_hwi_native::test_hooks::{self, sd_card_set_inserted};
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     event_gate::allow(-1);
                     sd_card_set_inserted(true);
@@ -3138,7 +3292,7 @@ pub async fn task_integration(
         }
         let failed: alloc::vec::Vec<_> = report
             .iter()
-            .filter(|(_, euclidean, axis, end)| !(*euclidean < bound) || !(*axis < bound) || !(*end <= 0.5))
+            .filter(|(_, euclidean, axis, end)| !(*euclidean < bound && *axis < bound && *end <= 0.5))
             .collect();
         if !failed.is_empty() {
             fail!(
@@ -3185,7 +3339,7 @@ pub async fn task_integration(
             // Longer than a USB packet (64 bytes): it must arrive complete
             ("M115\n", &["FIRMWARE_NAME", uuid], &[]),
             ("M105\n", &["ok T:"], &[]),
-            ("M114\r\n", &["X:", "Count:"], &[]),
+            ("M114\r\n", &["X:", " Count "], &[]),
             (checksummed.as_str(), &["X:"], &[]),
             // A wrong checksum asks to resend the line after the last accepted one
             ("N8 M114*1\n", &["Error:checksum mismatch, Last Line: 7", "Resend: 8"], &["X:"]),
@@ -3705,7 +3859,7 @@ pub async fn task_integration(
             lines.push_str(if k % 2 == 1 { "G1 X0\n" } else { "G1 X100\n" });
         }
         // Its center towards the middle of the bed, from the end of the last move (X0 or X100)
-        let i = if size % 2 == 0 { 20 } else { -20 };
+        let i = if size.is_multiple_of(2) { 20 } else { -20 };
         lines.push_str(&alloc::format!("G2 I{} J0\nG1 X50 F3000\n", i));
         test_hooks::serial_port_1_capture_start();
         test_hooks::serial_port_1_input(lines.as_bytes()).await;
@@ -4014,9 +4168,11 @@ pub async fn task_integration(
     // Separator
     hwa::info!("##");
 
-    // T25: the drivers disabled by the inactivity park or by M84 are enabled again by the next
-    // move, even when it drives the same axes as the move before (regression: the step executor
-    // kept its cached enable flags and stepped disabled drivers).
+    // T25: the motors at rest after the inactivity park: TMC drivers hold every one (their
+    // standstill current: no position lost); other drivers release every one but Z while homed,
+    // and none while the machine is in use (a heater on). The drivers disabled by the park or by
+    // M84 are enabled again by the next move, even when it drives the same axes as the move before
+    // (regression: the step executor kept its cached enable flags and stepped disabled drivers).
     #[cfg(all(
         test,
         feature = "native",
@@ -4080,25 +4236,107 @@ pub async fn task_integration(
         if !drivers.contains(hwa::CoordSel::X) {
             fail!("X driver disabled while moving", drivers);
         }
-
-        // The inactivity park disables every driver...
-        let t0 = Instant::now();
-        while !enabled_drivers!().is_empty() {
-            if t0.elapsed() > Duration::from_secs(20) {
-                fail!("the drivers were not parked", enabled_drivers!());
+        // Homed: M114 H reports it (a plain M114 is Marlin's, without it: hosts and displays poll
+        // M114 and show the `echo:` lines they do not know), and `G28 O` (Marlin's: only when the
+        // position is not known) moves nothing
+        #[cfg(feature = "with-homing")]
+        {
+            let out = serial_until("M114\n", "ok", Duration::from_secs(10)).await;
+            if !out.contains(" Count ") || out.contains("echo:") {
+                fail!("a plain M114 is not Marlin's", out);
             }
-            Timer::after(Duration::from_millis(250)).await;
+            let out = serial_until("M114 H\n", "ok", Duration::from_secs(10)).await;
+            if !out.contains(" Count ") || !out.contains("echo:Homed axes: X Y Z\n") {
+                fail!("M114 H did not report the homed axes", out);
+            }
+            let out = serial_until("G28 O\n", "ok", Duration::from_secs(30)).await;
+            if !out.contains("echo:Homed already (G28 O)") || (x_of(status.get_current_position()) - 10.0).abs() > 1e-3 {
+                fail!("G28 O homed again", (out, x_of(status.get_current_position())));
+            }
+        }
+
+        // The heaters off: the machine not in use (an earlier scenario may have left a target)
+        #[cfg(feature = "with-hot-end")]
+        let _ = serial_until("M104 S0\n", "ok", Duration::from_secs(5)).await;
+        #[cfg(feature = "with-hot-bed")]
+        let _ = serial_until("M140 S0\n", "ok", Duration::from_secs(5)).await;
+        // Parked: the ticker paused once idle (after the inactivity timeout), and one more timeout
+        // for the release at rest, if any
+        macro_rules! rest {
+            () => {{
+                let t0 = Instant::now();
+                while hwa::controllers::motion_control::ticker_running() {
+                    if t0.elapsed() > Duration::from_secs(20) {
+                        fail!("the stepping was not parked", enabled_drivers!());
+                    }
+                    Timer::after(Duration::from_millis(250)).await;
+                }
+                Timer::after(Duration::from_millis(3500)).await;
+                enabled_drivers!()
+            }};
+        }
+        let all = enabled_drivers!();
+        let rested = rest!();
+        // TMC drivers: every motor held at rest (at their standstill current)
+        if cfg!(feature = "with-trinamic") && rested != all {
+            fail!("TMC drivers released at rest", (all, rested));
+        }
+        // Other drivers: released, but Z (homed: it would sink or tilt on its own)
+        if !cfg!(feature = "with-trinamic") && rested != all.intersection(hwa::CoordSel::Z) {
+            fail!("at rest, every motor but Z released", (all, rested));
         }
         // ...and the next move on the same axis enables X again
         let drivers = move_x!(20);
         if !drivers.contains(hwa::CoordSel::X) {
             fail!("X driver not enabled again after the park", drivers);
         }
+        // In use (a heater on, as waiting to heat): no motor released at rest...
+        #[cfg(all(not(feature = "with-trinamic"), any(feature = "with-hot-end", feature = "with-hot-bed")))]
+        {
+            #[cfg(feature = "with-hot-bed")]
+            let (on, off) = ("M140 S40\n", "M140 S0\n");
+            #[cfg(not(feature = "with-hot-bed"))]
+            let (on, off) = ("M104 S40\n", "M104 S0\n");
+            let _ = serial_until(on, "ok", Duration::from_secs(5)).await;
+            let drivers = move_x!(25);
+            let rested = rest!();
+            if rested != drivers {
+                fail!("a motor released at rest with a heater on", (drivers, rested));
+            }
+            // ...and released once off
+            let _ = serial_until(off, "ok", Duration::from_secs(5)).await;
+            let t0 = Instant::now();
+            while enabled_drivers!().contains(hwa::CoordSel::X) {
+                if t0.elapsed() > Duration::from_secs(10) {
+                    fail!("X not released at rest once the heater is off", enabled_drivers!());
+                }
+                Timer::after(Duration::from_millis(250)).await;
+            }
+        }
 
         // M84 disables them right away...
         let out = serial_until("M84\n", "ok", Duration::from_secs(10)).await;
         if !out.contains("ok") || !enabled_drivers!().is_empty() {
             fail!("M84 did not disable the drivers", (out, enabled_drivers!()));
+        }
+        // ...it forgets the position (the axes move by hand once released, Marlin's untrusted
+        // axes): a move is refused until it is known again...
+        expect_err("a move after M84 (HomingRequired)");
+        let out = serial_until("G1 X30 F3000\n", "HomingRequired", Duration::from_secs(10)).await;
+        if !out.contains("HomingRequired") || status.homed_axes() != hwa::CoordSel::empty() {
+            fail!("M84 kept the position", (out, status.homed_axes()));
+        }
+        #[cfg(feature = "with-homing")]
+        {
+            let out = serial_until("M114 H\n", "ok", Duration::from_secs(10)).await;
+            if !out.contains("echo:Homed axes: none\n") {
+                fail!("M114 H did not report the homing lost", out);
+            }
+        }
+        // ...here by `G28 O`, which homes now
+        let out = serial_until("G28 O\n", "ok", Duration::from_secs(30)).await;
+        if !out.lines().any(answered) || out.contains("Homed already") || !status.is_homed() {
+            fail!("G28 O did not home", (out, status.homed_axes()));
         }
         // ...and the next move on the same axis enables X again
         let drivers = move_x!(30);
@@ -4139,7 +4377,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     finish_task(Err(test_name));
                     return;
@@ -4858,7 +5097,7 @@ pub async fn task_integration(
                 .find_map(|l| l.strip_prefix("SD printing byte "))
                 .and_then(|rest| rest.split_once('/'))
                 .and_then(|(pos, size)| Some((pos.trim().parse::<u32>().ok()?, size.trim().parse::<u32>().ok()?)))
-                .map_or(false, |(pos, size)| size > 0 && pos > 0 && pos <= size);
+                .is_some_and(|(pos, size)| size > 0 && pos > 0 && pos <= size);
             if !progress_ok {
                 hwa::error!("{}: bad M27 report: {:?}", test_name, out);
                 finish_task(Err(test_name));
@@ -5010,15 +5249,26 @@ pub async fn task_integration(
         };
         // Sent right after G28: G30 waits for the homing
         let _ = hwa::controllers::take_deployed_while_moving();
+        let _ = hwa::controllers::take_probe_commands();
+        let at_rest = printhor_hwi_native::simulation::motor_position();
         printhor_hwi_native::test_hooks::serial_port_1_input(b"G28\n").await;
         let out = expect!("G30\n", "Bed X", [homed.as_str()]);
+        // The first thing the homing does: the alarm of the probe released (160º), then the probe
+        // stowed (90º), before any move (a probe left deployed or in alarm is never dragged)
+        let commands = hwa::controllers::take_probe_commands();
+        let first: alloc::vec::Vec<u16> = commands.iter().take(2).map(|(angle, _)| *angle).collect();
+        if first != [160, 90] || commands.iter().take(2).any(|(_, motors)| *motors != at_rest) {
+            hwa::error!("{}: the homing did not release and stow the probe before moving: {:?} (at rest {:?})", test_name, commands, at_rest);
+            finish_task(Err(test_name));
+            return;
+        }
         // Z0 is the bed (the plane where the probe triggers at homing), as in Marlin: a flat bed
         // probes at Z 0
         let z = out
             .lines()
             .find_map(|l| l.split("Z: ").nth(1))
             .and_then(|v| v.trim().parse::<f32>().ok());
-        if !z.map_or(false, |z| z.abs() < 0.05) {
+        if !z.is_some_and(|z| z.abs() < 0.05) {
             hwa::error!("{}: unexpected probed Z: {:?}", test_name, out);
             finish_task(Err(test_name));
             return;
@@ -5065,6 +5315,38 @@ pub async fn task_integration(
             hwa::error!("{}: the probe was deployed while moving", test_name);
             finish_task(Err(test_name));
             return;
+        }
+        // A probe that triggers below the nozzle tip (M851 Z-4.8, as a BLTouch): stowed, it stops
+        // nothing, the nozzle goes on down to the bed (the paper test, a corner of the tramming).
+        // G30 from Z0 raises Z first and finds the bed at Z0 (it read -4.80 while the simulator
+        // stopped the nozzle where the probe triggers: the steps below were lost). The simulated
+        // bed 4.8 mm below where the probe triggers
+        {
+            use printhor_hwi_native::simulation;
+            let spm = processor.motion_planner.motion_config().get_steps_per_space_unit_as_vector();
+            let below = (4.8 * spm.z.map(|v| v.to_f64()).unwrap_or(0.0)).round() as i64;
+            simulation::configure_probe_below(Some(below));
+            expect!("M851 Z-4.8\n", "ok", ["ok"]);
+            expect!("G28\n", "ok", ["ok"]);
+            expect!("G1 Z0 F600\n", "ok", ["ok"]);
+            expect!("M400\n", "ok", ["ok"]);
+            let at_bed = simulation::head_position()[2];
+            let out = expect!("G30\n", "Bed X", ["Bed X: "]);
+            let z = out
+                .lines()
+                .find_map(|l| l.split("Z: ").nth(1))
+                .and_then(|v| v.trim().parse::<f32>().ok());
+            // Back to the probe of the other checks, homed with it (and left the clearance above
+            // the bed by a G30, as before)
+            simulation::configure_probe_below(None);
+            expect!("M851 Z0\n", "ok", ["ok"]);
+            expect!("G28\n", "ok", ["ok"]);
+            expect!("G30\n", "ok", [homed.as_str()]);
+            if (at_bed + below).abs() > 1 || !z.is_some_and(|z| z.abs() < 0.05) {
+                hwa::error!("{}: G30 after the nozzle went down to the bed (Z0 at {} steps, the bed at {}): {:?}", test_name, at_bed, -below, out);
+                finish_task(Err(test_name));
+                return;
+            }
         }
         // A G30 after another one: the nozzle is already the clearance above the bed, no raise
         // (Marlin's do_z_clearance: up to it, never up from it). The descent starts at once
@@ -5195,7 +5477,7 @@ pub async fn task_integration(
             .lines()
             .find_map(|l| l.split("Z: ").nth(1))
             .and_then(|v| v.trim().parse::<f32>().ok());
-        if !z.map_or(false, |z| z.abs() < 0.05) {
+        if !z.is_some_and(|z| z.abs() < 0.05) {
             hwa::error!("{}: unexpected probed Z with a probe offset: {:?}", test_name, out);
             finish_task(Err(test_name));
             return;
@@ -5209,7 +5491,7 @@ pub async fn task_integration(
             .lines()
             .find_map(|l| l.split("Z: ").nth(1))
             .and_then(|v| v.trim().parse::<f32>().ok());
-        if !z.map_or(false, |z| z.abs() < 0.05) {
+        if !z.is_some_and(|z| z.abs() < 0.05) {
             hwa::error!("{}: unexpected probed Z with a home offset (M206 Z5): {:?}", test_name, out);
             finish_task(Err(test_name));
             return;
@@ -5643,7 +5925,8 @@ pub async fn task_integration(
         }
         for k in 1..4 {
             let (before, after) = (segments[k], segments[k + 1]);
-            if !(before.v_exit > before.v_rest * 1.05) || (before.v_exit - after.v_enter).abs() > 1e-3 {
+            let kept_moving = before.v_exit > before.v_rest * 1.05;
+            if !kept_moving || (before.v_exit - after.v_enter).abs() > 1e-3 {
                 fail!(alloc::format!("the motion stopped at the junction {}", k), segments);
             }
         }
@@ -5697,17 +5980,9 @@ pub async fn task_integration(
         // With the steppers parked (the step executor idle and its ticker paused): applied right
         // away as well
         let t0 = Instant::now();
-        while !processor
-            .motion_planner
-            .motion_driver()
-            .lock()
-            .await
-            .step_actuator()
-            .enabled_steppers()
-            .is_empty()
-        {
+        while hwa::controllers::motion_control::ticker_running() {
             if t0.elapsed() > Duration::from_secs(20) {
-                fail!("the drivers were not parked", ());
+                fail!("the stepping was not parked", ());
             }
             Timer::after(Duration::from_millis(250)).await;
         }
@@ -6119,7 +6394,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {} ({:?})", test_name, $what, cfg.get_volumetric());
                     finish_task(Err(test_name));
                     return;
@@ -6343,7 +6619,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     finish_task(Err(test_name));
                     return;
@@ -6511,7 +6788,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     finish_task(Err(test_name));
                     return;
@@ -6622,7 +6900,8 @@ pub async fn task_integration(
         use hwa::controllers::step_trace;
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     finish_task(Err(test_name));
                     return;
@@ -6717,7 +6996,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     finish_task(Err(test_name));
                     return;
@@ -6903,7 +7183,8 @@ pub async fn task_integration(
         use printhor_hwi_native::test_hooks;
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     test_hooks::trinamic_clear_injections();
                     finish_task(Err(test_name));
@@ -7075,7 +7356,8 @@ pub async fn task_integration(
         use printhor_hwi_native::simulation;
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     finish_task(Err(test_name));
                     return;
@@ -7262,7 +7544,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     simulation::configure_bed(None);
                     finish_task(Err(test_name));
@@ -7327,7 +7610,7 @@ pub async fn task_integration(
         ensure!(!hwa::controllers::take_deployed_while_moving(), "the probe deployed while moving", out);
         let area = out.lines().find_map(|l| l.strip_prefix("echo:Mesh X:")).unwrap_or_default();
         let bounds: alloc::vec::Vec<f64> = area
-            .split(|c: char| c == ' ' || c == ':' || c == 'Y')
+            .split([' ', ':', 'Y'])
             .flat_map(|w| w.split(".."))
             .filter_map(|v| v.parse::<f64>().ok())
             .collect();
@@ -7540,8 +7823,11 @@ pub async fn task_integration(
     // mesh mirrored or shifted along X would leave tenths), through the steps of the leveling of
     // Printhor Studio: G28 (the probe over the Z probe point), the paper test there (the nozzle over
     // the point the probe touched), G29, then the nozzle at Z0 with the mesh applied, over the probe
-    // point, the corners of the probed area and the tramming corners: the same gap to the bed under
-    // the nozzle everywhere within the probed area
+    // point, the corners of the probed area, the tramming corners and points beyond the probed area
+    // (extrapolated: a bilinear bed is followed exactly): the same gap to the bed under the nozzle
+    // everywhere, and the Count of M114 the motors (the correction at Z0). The fade height changes
+    // neither G30 nor G29: the same measures, the motors where they were (the mesh is not applied
+    // while probing)
     #[cfg(all(
         test,
         feature = "native",
@@ -7573,7 +7859,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     simulation::configure_bed(None);
                     finish_task(Err(test_name));
@@ -7663,15 +7950,26 @@ pub async fn task_integration(
             let out = expect!("G29\n", "ok", ["Bilinear Leveling Grid:", "Bed Leveling ON"]);
             let area = out.lines().find_map(|l| l.strip_prefix("echo:Mesh X:")).unwrap_or_default();
             let bounds: alloc::vec::Vec<f64> = area
-                .split(|c: char| c == ' ' || c == ':' || c == 'Y')
+                .split([' ', ':', 'Y'])
                 .flat_map(|w| w.split(".."))
                 .filter_map(|v| v.parse::<f64>().ok())
                 .collect();
             ensure!(bounds.len() == 4, "the probed area", out);
             let (lo, hi) = ([bounds[0], bounds[2]], [bounds[1], bounds[3]]);
+            // The grid as reported (the corrections, three decimals), to compare with the next ones
+            let grid_of = |out: &str| -> alloc::vec::Vec<f64> {
+                out.lines()
+                    .skip_while(|l| !l.starts_with("Bilinear Leveling Grid:"))
+                    .skip(2)
+                    .take(hwa::controllers::motion_control::bed_mesh::POINTS_Y)
+                    .flat_map(|l| l.split_whitespace().skip(1).filter_map(|v| v.parse::<f64>().ok()).collect::<alloc::vec::Vec<f64>>())
+                    .collect()
+            };
+            let first_grid = grid_of(&out);
             // With the mesh applied (the fade height: the whole correction at Z0), the nozzle at Z0
             // touches the bed alike everywhere: the probe point, the corners of the probed area, the
-            // tramming corners of Printhor Studio (30 mm inside the bed) when within it, points between
+            // tramming corners of Printhor Studio (30 mm inside the bed), points between, and points
+            // beyond the probed area (extrapolated) the nozzle reaches
             let mut points: alloc::vec::Vec<[f64; 2]> = alloc::vec![
                 probe_point,
                 [lo[0], lo[1]],
@@ -7682,16 +7980,87 @@ pub async fn task_integration(
                 [lo[0] + (hi[0] - lo[0]) * 0.9, lo[1] + (hi[1] - lo[1]) * 0.15],
             ];
             points.extend([[30.0, 30.0], [190.0, 30.0], [190.0, 190.0], [30.0, 190.0]]);
-            // Outside the probed area the mesh holds the height of its edge (the probe point of
-            // the native build, the frame origin, may be): not where it must match
-            points.retain(|c| (lo[0] - 1e-6..=hi[0] + 1e-6).contains(&c[0]) && (lo[1] - 1e-6..=hi[1] + 1e-6).contains(&c[1]));
-            ensure!(points.len() >= 6, "points within the probed area", (points.len(), lo, hi));
+            // Where the nozzle reaches (the travel, 1 mm inside)
+            let (min, max) = config.get_logical_travel();
+            let reach = |c: hwa::CoordSel, v: f64| {
+                min.get_coord(c).is_none_or(|m| v >= m.to_f64() + 1.0) && max.get_coord(c).is_none_or(|m| v <= m.to_f64() - 1.0)
+            };
+            // Beyond the probed area: halfway from each edge of the grid to the end of the travel,
+            // on each side and past the corners
+            let bound = |c: hwa::CoordSel, low: bool, edge: f64| -> f64 {
+                let end = match low {
+                    true => min.get_coord(c).map_or(edge - 20.0, |m| m.to_f64() + 1.0),
+                    false => max.get_coord(c).map_or(edge + 20.0, |m| m.to_f64() - 1.0),
+                };
+                (edge + end) / 2.0
+            };
+            let (bx, by) = (
+                [bound(hwa::CoordSel::X, true, lo[0]), bound(hwa::CoordSel::X, false, hi[0])],
+                [bound(hwa::CoordSel::Y, true, lo[1]), bound(hwa::CoordSel::Y, false, hi[1])],
+            );
+            let middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+            points.extend([[bx[0], middle[1]], [bx[1], middle[1]], [middle[0], by[0]], [middle[0], by[1]], [bx[0], by[0]], [bx[1], by[1]]]);
+            let within = |c: &[f64; 2]| (lo[0] - 1e-6..=hi[0] + 1e-6).contains(&c[0]) && (lo[1] - 1e-6..=hi[1] + 1e-6).contains(&c[1]);
+            // How far beyond the probed area (mm): an edge at the end of the travel leaves none
+            let beyond = |c: &[f64; 2]| (lo[0] - c[0]).max(c[0] - hi[0]).max(lo[1] - c[1]).max(c[1] - hi[1]);
+            points.retain(|c| within(c) || beyond(c) > 0.5);
+            points.retain(|c| reach(hwa::CoordSel::X, c[0]) && reach(hwa::CoordSel::Y, c[1]));
+            ensure!(points.iter().filter(|c| within(c)).count() >= 6, "points within the probed area", (points, lo, hi));
+            ensure!(points.iter().filter(|c| !within(c)).count() >= 2, "points beyond the probed area", (points, lo, hi));
+            // The Count of M114 (the motors in steps, as Marlin): the correction at Z0, nothing at
+            // the probe point (the first one)
+            let mut z0_steps = None;
             for p in points.iter() {
                 let gap = gap_at!(p[0], p[1]);
                 ensure!(gap.abs() <= 3, alloc::format!("Z0 with the mesh at X{} Y{}: {gap} steps ({} mm) off the bed", p[0], p[1], gap as f64 / z_spm), (lo, hi));
                 let out = expect!("M114\n", "ok", ["X:"]);
                 ensure!(word(&out, "Z:").is_some_and(|z| z.abs() < 0.005), "M114 reports Z0", out);
+                let head_z = simulation::head_position()[2];
+                let z0 = *z0_steps.get_or_insert(head_z);
+                let count_z = out.split(" Count ").nth(1).and_then(|c| word(c, "Z:"));
+                ensure!(
+                    count_z.is_some_and(|c| (c as i64 - (head_z - z0)).abs() <= 1),
+                    alloc::format!("the Count of M114 at X{} Y{}: the motors, {} steps from Z0 at the probe point", p[0], p[1], head_z - z0),
+                    out
+                );
             }
+            // The fade height changes no probing: G30 (the mesh applied) measures the same and
+            // leaves the motors where it left them with any fade height (none, 1, 10 and 50 mm)
+            let mut probed: alloc::vec::Vec<(f64, i64, f64)> = alloc::vec::Vec::new();
+            for fade in [0.0, 1.0, 10.0, 50.0] {
+                let line = alloc::format!("M420 S1 Z{fade:.1}\n");
+                expect!(line.as_str(), "Fade Height", ["Bed Leveling ON"]);
+                for (px, py) in [(hi[0], lo[1]), (lo[0], hi[1])] {
+                    let line = alloc::format!("G30 X{px:.2} Y{py:.2}\n");
+                    let out = expect!(line.as_str(), "ok", ["Bed X: "]);
+                    let z = out.split("Z: ").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|v| v.parse::<f64>().ok());
+                    let count = expect!("M114\n", "ok", ["X:"]);
+                    let count_z = count.split(" Count ").nth(1).and_then(|c| word(c, "Z:"));
+                    let (Some(z), Some(count_z)) = (z, count_z) else {
+                        ensure!(false, "G30 and M114", (out, count));
+                        return;
+                    };
+                    probed.push((z, simulation::head_position()[2], count_z));
+                }
+            }
+            for (k, (z, head_z, count_z)) in probed.iter().enumerate() {
+                let (z1, head_z1, count_z1) = probed[k % 2];
+                ensure!(
+                    (z - z1).abs() < 0.003 && (head_z - head_z1).abs() <= 1 && (count_z - count_z1).abs() <= 1.0,
+                    "G30 alike with any fade height (measure, motors, Count)",
+                    probed
+                );
+            }
+            // Nor G29: the same mesh with a fade height of 1 mm as with the default one
+            expect!("M420 Z1\n", "Fade Height", ["Fade Height 1.00"]);
+            let out = expect!("G29\n", "ok", ["Bilinear Leveling Grid:", "Bed Leveling ON"]);
+            let grid = grid_of(&out);
+            ensure!(
+                grid.len() == first_grid.len() && grid.iter().zip(first_grid.iter()).all(|(a, b)| (a - b).abs() <= 0.003),
+                alloc::format!("G29 alike with any fade height: {first_grid:?} then {grid:?}"),
+                out
+            );
+            expect!("M420 Z10\n", "Fade Height", ["Fade Height 10.00"]);
             // G30 at a corner (the probe there): the bed above the plane of the homing
             let line = alloc::format!("G30 X{:.2} Y{:.2}\n", hi[0], lo[1]);
             let out = expect!(line.as_str(), "ok", ["Bed X: "]);
@@ -7700,6 +8069,25 @@ pub async fn task_integration(
             let expected = (bed(sx, sy) - bed(px, py)) as f64 / z_spm;
             let probed = out.split("Z: ").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|v| v.parse::<f64>().ok());
             ensure!(probed.is_some_and(|z| (z - expected).abs() < 0.01), alloc::format!("G30 at a corner: {expected} expected"), out);
+            // The start of a print with the mesh kept (the first layer test of Printhor Studio with
+            // the stored mesh): a new homing, then `M420 S1`. With the mesh on while homing (left on
+            // by the boot or the last print) and with it off: the same gap to the bed everywhere
+            let checked: alloc::vec::Vec<[f64; 2]> =
+                points.iter().take(5).chain(points.iter().filter(|c| !within(c)).take(2)).copied().collect();
+            for mesh_while_homing in ["M420 S1\n", "M420 S0\n"] {
+                expect!(mesh_while_homing, "Fade Height", ["Fade Height"]);
+                expect!("G28\n", "ok", ["ok"]);
+                expect!("M400\n", "ok", ["ok"]);
+                expect!("M420 S1\n", "Fade Height", ["Bed Leveling ON"]);
+                for p in checked.iter() {
+                    let gap = gap_at!(p[0], p[1]);
+                    ensure!(
+                        gap.abs() <= 3,
+                        alloc::format!("Z0 after G28 ({}) and M420 S1 at X{} Y{}: {gap} steps ({} mm) off the bed", mesh_while_homing.trim(), p[0], p[1], gap as f64 / z_spm),
+                        (lo, hi)
+                    );
+                }
+            }
             expect!("M420 S0\n", "Fade Height", ["Bed Leveling OFF"]);
         }
         expect!("M502\n", "ok", ["ok"]);
@@ -7737,7 +8125,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     simulation::configure_heater(Heater::Chamber, ThermalProfile::CHAMBER);
                     finish_task(Err(test_name));
@@ -7829,7 +8218,8 @@ pub async fn task_integration(
         }
         macro_rules! ensure {
             ($cond:expr, $what:expr, $out:expr) => {
-                if !$cond {
+                let ok: bool = $cond;
+                if !ok {
                     hwa::error!("{}: {}: {:?}", test_name, $what, $out);
                     restore();
                     finish_task(Err(test_name));
@@ -8795,7 +9185,7 @@ mod integration_test {
 
                 // 2. Spawn the [mocked_main] task
                 executor.run(|spawner| {
-                    let _tk = spawner.spawn(mocked_main(spawner).unwrap());
+                    spawner.spawn(mocked_main(spawner).unwrap());
                 });
             })
             .unwrap();

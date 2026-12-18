@@ -261,6 +261,12 @@ impl PressureAdvance {
     }
 }
 
+impl Default for PressureAdvance {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The constraints of a move (path units) such that, when it is advanced with `k` (see
 /// [PressureAdvance::is_advanced]), its extruder motor stays within its own limits. The motor runs
 /// at `|u_e|·(v + K·a)` and accelerates at `|u_e|·(a + K·ȧ)`, so that, with `V`, `A`, `J` the
@@ -301,13 +307,13 @@ pub fn motor_constraints(
     } = constraints;
     // The motor acceleration
     let a_hat = e_accel.filter(|a| a.is_defined_positive()).map(|a| a / u_e);
-    if let Some(a_hat) = a_hat {
-        if a_max + k * j_max > a_hat {
-            let tau = (displacement_su.max(math::ZERO) * k * math::HALF / a_hat).cbrt();
-            let a_split = a_hat * tau / (tau + k);
-            a_max = a_max.min(a_split.max(a_hat - k * j_max));
-            j_max = j_max.min((a_hat - a_max) / k);
-        }
+    if let Some(a_hat) = a_hat
+        && a_max + k * j_max > a_hat
+    {
+        let tau = (displacement_su.max(math::ZERO) * k * math::HALF / a_hat).cbrt();
+        let a_split = a_hat * tau / (tau + k);
+        a_max = a_max.min(a_split.max(a_hat - k * j_max));
+        j_max = j_max.min((a_hat - a_max) / k);
     }
     // The motor speed: `v + c·a ≤ w`
     let mut within = |w: Real, c: Real| {
@@ -745,7 +751,7 @@ mod tests {
                     false => direction_xz(0.0, z, e),
                 };
                 let mut pa = PressureAdvance::new();
-                assert!(run_move(&mut pa, k, mv.clone(), (2.5, 2.5)).is_none(), "K{k} Z{z} E{e}");
+                assert!(run_move(&mut pa, k, mv, (2.5, 2.5)).is_none(), "K{k} Z{z} E{e}");
                 assert!(!pa.is_leading());
                 let c = motor_constraints(real(k), &mv.0, mv.1, base, Some(real(300.0)), Some(real(3000.0)), &spm, 36_000);
                 assert!(c == base, "K{k} Z{z} E{e}: {c:?}");

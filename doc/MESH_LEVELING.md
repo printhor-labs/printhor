@@ -43,6 +43,13 @@ by mistake.
 The state is reported after every `M420` (`echo:Bed Leveling ON`/`OFF`, `echo:Fade Height`).
 `M115` reports the capabilities `AUTOLEVEL` and `LEVELING_DATA`.
 
+**The mesh holds while the motors keep their position.** It is measured against the X gantry as it
+stands: a gantry on two Z motors that tilts afterwards (one of them turned while released, or a step
+lost) leaves one side of the bed too close and the other too far. The motors at rest are never
+released on their own with TMC drivers (held at their standstill current), and never Z while homed
+with other drivers (see the [architecture](system_architecture.md)). `M84`/`M18` release them and
+forget the homing: `G28` again, and `G29` again if the gantry may have moved meanwhile.
+
 ### Build-time parameters
 
 | Parameter | Default | |
@@ -59,27 +66,30 @@ travel), or as near as the nozzle could take the probe. `G29` probes it again as
 the grid, and the correction is relative to the height it reads there (section 2): exactly zero at
 the probe point, as the homing left it.
 
-**The area** is the bed within the margin where the probe can go, each side as far as it can (as
-Marlin's bilinear `G29`). The bed is the world size box (`DEFAULT_WORLD_SIZE_FU`) around the world
+**The area** is centered on the bed, within the margin and where the probe can go: each side as far
+from the center as the nearer one can go, so that the points are centered on the bed (the side the
+probe can not get to limits the other one too; Marlin's bilinear `G29` takes each side as far as it
+can, which shifts the grid towards the side of the probe). The bed is the world size box (`DEFAULT_WORLD_SIZE_FU`) around the world
 center (`DEFAULT_WORLD_CENTER_FU`, the middle of the bed: printhor-studio sets it so); on an FDM,
 from X0 Y0 when the offset to origin (`DEFAULT_WORLD_ORIGIN_WU`) puts the corner of the bed there.
 With a probe offset (`M851 X Y`), the nozzle must reach the point minus the offset within the travel,
 which limits the side the probe can not get to. The travel itself is not the bed: it reaches the
 end-stops, which may be off the bed (an offset to origin of −18 mm puts the end-stop 18 mm before
-X0). A probe point within the margin extends the area up to it.
+X0). A probe point within the margin extends the area up to it (it must be a point of the grid).
+A probe that can not reach the center of the bed leaves no grid.
 
 **The points** are evenly spaced over the area, but the one nearest to the probe point, which is moved
 onto it: the cells next to it are up to half a spacing longer or shorter (the grid is rectilinear:
 the X of its columns and the Y of its rows, each set on its own). On an odd grid whose middle is the
 probe point nothing moves.
 
-For instance, a P3Steel (220 × 220 bed, the end-stops at X −18.2 Y −21, the probe at X +33 Y −4 of
-the nozzle, the probe point at 110, 110) is probed on the columns X 14.8, 110, 210 (the probe
-reaches 14.8 on the left; the middle one, 112.4, moved onto 110) and the rows Y 10, 110, 195 (it
-reaches 195 at the back; 102.5 moved onto 110). A Sapphire Pro (235 × 235, the probe at X −30 Y −10,
-the probe point at 82, 112) on X 10, 82, 205 and Y 10, 112, 225: centered on the world center
-instead, its probe point would not be one of its points and its grid would leave 51 mm of the bed
-out. Outside the probed area, the height of the nearest edge applies. A probe that can not reach the
+For instance, a P3Steel (220 × 220 bed, the nozzle within X −1..219 Y −18..202, the probe at X +33
+Y −4 of the nozzle, the probe point at 110, 110) is probed on the columns X 32, 110, 188 (the probe
+reaches 32 on the left, 78 mm from the center: as far on the right) and the rows Y 22, 110, 198 (it
+reaches 198 at the back). A Sapphire Pro (235 × 235, the probe at X −30 Y −10, the probe point at
+82, 112) on X 30, 82, 205 (30..205 around 117.5, its middle line moved onto the probe point) and Y
+10, 112, 225. Outside the probed area the mesh is extrapolated (see section 2): the edges of the bed
+the probe can not reach follow the tilt it measured. A probe that can not reach the center of the
 bed, or the probe point out of its reach, leaves no grid (`?Mesh area out of reach`). A 3×3 grid is
 enough for a tilted bed (a plane is exact with 2×2); a warped bed (a bowl, a twist) needs 5×5 or
 more.
@@ -105,8 +115,12 @@ $$
 h = (1-u)(1-v)\,h_{i,j} + u(1-v)\,h_{i+1,j} + (1-u)v\,h_{i,j+1} + uv\,h_{i+1,j+1}
 $$
 
-Outside the probed area, the height of the nearest edge (Klipper's behaviour: Marlin extrapolates,
-which may go far off near the corners of the bed).
+Outside the probed area, extrapolated (Marlin's `EXTRAPOLATE_BEYOND_GRID`): the cell at the edge
+goes on as it is, $u < 0$ before the first column and $u > 1$ after the last one (the same for
+$v$), linear along X and along Y. A tilted bed (a plane) or a twisted one (bilinear) is followed
+exactly up to the edges of the bed; a warped one as its outer cells lean. The farther from the
+grid, the more a reading error of its edge points weighs: keep the grid as wide as the probe
+reaches.
 
 The correction is the height **relative to the probe point** $P$, where the homing found Z0, as
 Klipper's `zero_reference_position`: $m(x, y) = h(x, y) - h(P)$, zero at $P$ whatever the probe read
@@ -147,6 +161,13 @@ linear). So:
 * Applying the mesh or not (`M420 S`, `G29`, `M501`, `M502`, the fade height) does not move the
   motors: once the queued moves are done, the current and the planned positions are projected back
   from their motors with the new mesh (their logical Z follows the new correction).
+* The probing ignores the mesh and its fade: `G29` starts a new mesh (not applied) before its first
+  point and `G30` takes the mesh off while it probes, so their travels, their descents and the
+  heights they measure are the same with any fade height (`T45b` checks it). The homing measures
+  at the probe point, where the correction is zero at any height.
+* `M114` reports the logical position, and its `Count` the motors in steps (as Marlin: the
+  physical position, the correction included): at Z0 over a corner, `Z:0.00` and the Z count the
+  correction there times the Z steps/mm.
 * The homing keeps the state of the leveling (as Marlin's `RESTORE_LEVELING_AFTER_G28`): it starts
   from where the motors are and ends at the logical position of its end.
 
@@ -157,11 +178,21 @@ both pieces meet at $H$). Without a fade, $z = z_{motors} - m$.
 ### Splitting the moves
 
 A move is a straight line in the motors: its Z correction goes linearly from one end to the other.
-On a tilted bed (a plane) that is exact; on a warped bed the line would leave the mesh in the
-middle of a cell. The moves are split where they cross the lines of the grid, but only as much as
-needed: the crossings are merged greedily while the line between two of them stays within 0.01 mm
-(1/20 of a 0.2 mm layer) of the mesh at every crossing and at the middle of every cell in between.
-A flat or tilted bed needs no split at all; a bowl splits the long moves in a few pieces.
+On a tilted bed (a plane) that is exact; on a warped bed the line would leave the mesh. The mesh
+bends where the move crosses a line of the grid, and within a cell too when the move is not along
+a line of the grid: along a move, a bilinear cell is a parabola. Its chord bulges by up to a quarter
+of the cell twist ($h_{00} + h_{11} - h_{10} - h_{01}$), across the diagonal. The candidate split
+points are the crossings, plus, within each cell, the even pieces that keep that bulge within
+0.01 mm (1/20 of a 0.2 mm layer). The bulge falls with the square of the piece length, so 2 to 4
+pieces are enough. The candidates are merged greedily while the line between two of them stays
+within 0.01 mm of the mesh all along. On each piece between candidates the check uses the exact
+peak of the parabola, not samples.
+
+The tolerance applies to the correction as faded at the move's height (at its lower end, the larger
+share). A move at half the fade height bends half as much, and at the fade height and above there is
+no correction, so no split. A flat or tilted bed needs no split at all; a bowl splits the long moves
+into a few pieces, and so does a diagonal across a twisted cell (on the P3Steel of 2026-12-19,
+0.018 mm off the mesh unsplit: Marlin's bilinear leveling splits at the cell edges only).
 
 The pieces are planned as one move (the extrusion shared by their length), chained by the
 look-ahead as any other moves. With the mesh applied, the moves of a host are planned on the motion
@@ -232,11 +263,16 @@ motors. Change the heights for the ones of your bed to see where the nozzle goes
 ## 4. Verification
 
 * Unit tests (`bed_mesh.rs`): the grid (the probe point always a point of it, every point within
-  the reach of the probe, the area the bed within its margin where the probe reaches, for several
-  machines, end-stops and offsets); the correction zero at the probe point and relative to it
-  elsewhere; a plane interpolated exactly (also on a grid whose cells differ) and held outside the
-  grid; the fade and its inverse; tilted beds as tables of the motors; a capture of the debug report;
-  an invalid mesh never applied; the persistence; the splitting of a warped bed.
+  the reach of the probe, the area centered on the bed within its margin where the probe reaches,
+  for several machines, end-stops and offsets); the correction zero at the probe point and relative to it
+  elsewhere; a plane and a twisted bed interpolated exactly (also on a grid whose cells differ) and
+  extrapolated exactly outside the grid; the fade and its inverse; tilted beds as tables of the motors; a capture of the debug report;
+  an invalid mesh never applied; the persistence; the splitting of a warped bed and of a diagonal
+  across a twisted cell, faded. The precision of the backend
+  (`the_mesh_is_as_exact_as_f64_on_every_backend`, on a measured bed): the Z of the motors and its
+  inverse within 1e-5 mm of f64 over the whole travel and the fade, the same step, the same splits
+  as f64 at every height, and the motors within the tolerance of the mesh (in f64) all along each
+  piece. It runs on every backend of the build (f32, Qfplib, i64, f64).
 * Integration scenario `T45` (native simulator, `with-mesh-leveling`): the simulator has a tilted bed
   under the probe; `G29` measures it (each height within 0.01 mm of the surface), the probe point is
   a point of the grid with no correction, the nozzle follows the bed at a logical `Z0.3` at the
@@ -245,8 +281,10 @@ motors. Change the heights for the ones of your bed to see where the nozzle goes
   `debug-mesh-leveling` (the Core-XY run of `run_all_tests.sh`), its report: a `probe` and a `point`
   line per point, every correction relative to the probe point.
 * `T45b`: the probe beside the nozzle, on either side, over a tilted and twisted bed: with the mesh
-  applied the nozzle at Z0 touches the bed alike at the probe point, the corners of the probed area
-  and the tramming corners.
+  applied the nozzle at Z0 touches the bed alike at the probe point, the corners of the probed area,
+  the tramming corners and points beyond the probed area (extrapolated), the `Count` of `M114` the
+  motors there; `G30` and `G29` measure the same and leave the motors alike with fade heights of 0,
+  1, 10 and 50 mm.
 
 The settings image of the mesh changed with the grid of its own lines (the extended layout bit
 `LAYOUT_EXT_MESH_GRID`): an image stored by an older firmware with the mesh is not restored (the

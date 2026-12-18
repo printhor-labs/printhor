@@ -41,7 +41,11 @@ enum Lock {
     None,
     Profile,
     Purpose,
-    Implied,
+    /// On because of these features, which require it: not before them ([ResolvedSpec::required_by];
+    /// none known in an older catalog)
+    ///
+    /// [ResolvedSpec::required_by]: studio_core::ResolvedSpec::required_by
+    Implied(Vec<String>),
     /// Set by the studio from what requires it (the SD over SPI), on or off
     Automatic,
 }
@@ -51,7 +55,8 @@ fn lock_reason(lock: &Lock) -> Option<String> {
     match lock {
         Lock::Profile => Some(t!("Mandatory in the profile of the board (read-only)")),
         Lock::Purpose => Some(t!("Required by the purpose or the kinematics: change them in their step")),
-        Lock::Implied => Some(t!("Another feature enabled requires it (read-only)")),
+        Lock::Implied(by) if by.is_empty() => Some(t!("Another feature enabled requires it (read-only)")),
+        Lock::Implied(by) => Some(t!("Required by {features}: switch that off first (read-only)", features = by.join(", "))),
         Lock::Automatic => Some(t!("Set by the studio: on with the SD card, off without it (read-only)")),
         Lock::None => None,
     }
@@ -91,25 +96,27 @@ pub fn FeaturesPage() -> impl IntoView {
         let advanced = studio.advanced.get();
         let purpose = studio.purpose();
         // What the advanced view keeps for this board and purpose; an enabled feature always shows
-        let Some((board, enabled)) = studio.with_resolved(|r| {
-            let enabled: Vec<String> = catalog.features.iter().filter(|f| r.has_feature(&f.name)).map(|f| f.name.clone()).collect();
-            (r.board.clone(), enabled)
+        let Some((board, enabled, chosen)) = studio.with_resolved(|r| {
+            let names = |keep: &dyn Fn(&str) -> bool| catalog.features.iter().filter(|f| keep(&f.name)).map(|f| f.name.clone()).collect::<Vec<String>>();
+            (r.board.clone(), names(&|f| r.has_feature(f)), names(&|f| r.has_feature(f) && r.is_chosen(f)))
         }) else {
             return Vec::new();
         };
         let visible = |name: &str| advanced || enabled.iter().any(|e| e == name) || !machine::feature_is_advanced(&board, purpose, name);
         GROUPS
             .into_iter()
-            .filter(|(_, adv)| advanced || !adv)
-            .filter_map(|(group, _)| {
+            .filter_map(|(group, adv)| {
                 // The native backend's own features are never offered for a board
                 let all: Vec<&studio_core::catalog::Feature> = catalog
                     .features
                     .iter()
                     .filter(|f| f.group == group && (enabled.iter().any(|e| e == &f.name) || !machine::feature_is_hidden(&board, &f.name)))
                     .collect();
+                // A group of the advanced view still shows what the user switched on in it: it goes in
+                // the build, and it can be switched off here
+                let shown = |name: &str| if adv && !advanced { chosen.iter().any(|c| c == name) } else { visible(name) };
                 let features: Vec<(String, String)> =
-                    all.iter().filter(|f| visible(&f.name)).map(|f| (f.name.clone(), f.description.clone())).collect();
+                    all.iter().filter(|f| shown(&f.name)).map(|f| (f.name.clone(), f.description.clone())).collect();
                 let hidden = all.len() - features.len();
                 (!features.is_empty()).then_some(GroupShape { group, features, hidden })
             })
@@ -124,6 +131,7 @@ pub fn FeaturesPage() -> impl IntoView {
         let Ok(current) = spec.resolve(&catalog) else { return out };
         let fine = current.fine_grained();
         let footprint = studio.footprint.get();
+        let required_by = if fine { current.required_by() } else { BTreeMap::new() };
         for f in &catalog.features {
             let enabled = current.has_feature(&f.name);
             let extra = spec.extra_features.contains(&f.name);
@@ -136,8 +144,11 @@ pub fn FeaturesPage() -> impl IntoView {
                     Lock::Purpose
                 } else if enabled && current.is_profile_required(&f.name) {
                     Lock::Profile
-                } else if enabled && !current.is_chosen(&f.name) {
-                    Lock::Implied
+                } else if let Some(by) = required_by.get(&f.name).filter(|_| enabled) {
+                    // Also when it is chosen itself: off, it would stay on
+                    Lock::Implied(by.clone())
+                } else if enabled && !current.is_chosen(&f.name) && !current.can_switch_off(&f.name) {
+                    Lock::Implied(Vec::new())
                 } else {
                     Lock::None
                 }
@@ -146,7 +157,7 @@ pub fn FeaturesPage() -> impl IntoView {
             } else if extra && current.is_purpose_feature(&f.name) {
                 Lock::Purpose
             } else if enabled && !extra {
-                Lock::Implied
+                Lock::Implied(Vec::new())
             } else {
                 Lock::None
             };
@@ -286,14 +297,7 @@ fn ExtrudersPicker() -> impl IntoView {
                             title=(max <= 1 && n <= 1).then(|| t!("This board drives one extruder."))
                             on:change=move |ev| {
                                 if let Ok(k) = event_target_value(&ev).parse::<usize>() {
-                                    studio.update_spec(|s| match k == default {
-                                        true => {
-                                            s.overrides.remove("NUM_EXTRUDERS");
-                                        }
-                                        false => {
-                                            s.overrides.insert("NUM_EXTRUDERS".into(), ParamValue::Scalar(k.to_string()));
-                                        }
-                                    });
+                                    studio.update_spec(|s| s.set_scalar("NUM_EXTRUDERS", &k.to_string(), Some(&default.to_string())));
                                 }
                             }
                         >
@@ -462,7 +466,7 @@ fn FeatureRow(
         let (text, route) = match s.lock {
             Lock::Profile => (t!("profile"), Some(Route::step(Step::Purpose))),
             Lock::Purpose => (t!("purpose"), Some(Route::step(Step::Purpose))),
-            Lock::Implied => (t!("required"), None),
+            Lock::Implied(_) => (t!("required"), None),
             Lock::Automatic => (t!("automatic"), None),
             Lock::None if s.default => (t!("profile"), None),
             Lock::None => return None,

@@ -7,17 +7,17 @@ use leptos::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use studio_core::catalog::{ParamKind, ParamValue};
 use studio_core::footprint::Slope;
-use studio_core::BuildSpec;
 use studio_core::layout::{self, Columns, Derived, PANELS, Panel, Row};
 use studio_core::machine::{Kinematics, Purpose};
 use studio_core::settings::runtime_code;
-use studio_core::spec::{check_value, parse_number};
+use studio_core::spec::check_value;
 use studio_core::validate;
 
 use crate::app::{Studio, use_studio};
 use crate::footprint_ui::{FootprintMeters, slope_chip};
 use crate::pages::{IndexEntry, Issues, NextButton, PageHead, SectionIndex};
 use crate::route::Step;
+use crate::ui::{CellInput, empty_cell, hot_handlers, info_button, matrix, matrix_input, matrix_reset};
 
 /// A parameter of this build, with what its inputs need
 #[derive(Clone, Debug, PartialEq)]
@@ -82,13 +82,6 @@ struct PanelView {
     /// The geometry panel of a machine: the operating area, margins and origin editor instead of
     /// the derived parameters (a robot keeps them: joint space)
     geometry_editor: bool,
-}
-
-fn same_value(a: &str, b: &str) -> bool {
-    match (parse_number(a), parse_number(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => a.trim() == b.trim(),
-    }
 }
 
 /// The panels of this build: the parameters compiled in it (the advanced ones only on request)
@@ -372,7 +365,7 @@ fn PanelSection(view: PanelView) -> impl IntoView {
     let matrix = if view.geometry_editor {
         Some(view! { <crate::pages::geometry::GeometryEditor /> }.into_any())
     } else {
-        (!view.rows.is_empty()).then(|| matrix(&view).into_any())
+        (!view.rows.is_empty()).then(|| panel_matrix(&view).into_any())
     };
     let scalars = (!view.scalars.is_empty()).then(|| {
         view! { <div class="scalars">{view.scalars.iter().cloned().map(|info| view! { <ScalarRow info=info /> }).collect_view()}</div> }
@@ -417,9 +410,7 @@ fn PanelIssues(names: Vec<String>) -> impl IntoView {
     }
 }
 
-fn matrix(view: &PanelView) -> impl IntoView + use<> {
-    let n = view.columns.len();
-    let template = format!("--mx-n: {n}");
+fn panel_matrix(view: &PanelView) -> impl IntoView + use<> {
     let header = view
         .columns
         .iter()
@@ -442,18 +433,7 @@ fn matrix(view: &PanelView) -> impl IntoView + use<> {
             }
         })
         .collect_view();
-    view! {
-        <div class="matrix-wrap">
-            <div class="matrix" style=template>
-                <div class="mx-row mx-header">
-                    <div class="mx-label"></div>
-                    {header}
-                    <div></div>
-                </div>
-                {rows}
-            </div>
-        </div>
-    }
+    matrix(view.columns.len(), header, rows)
 }
 
 /// The label block of a parameter: name, unit, runtime G-code, `[env]` badge, variable
@@ -473,19 +453,7 @@ fn label_block(info: &Info, open: RwSignal<bool>) -> impl IntoView + use<> {
                 {runtime}
                 {config}
                 {slope}
-                {has_help
-                    .then(|| {
-                        view! {
-                            <button
-                                class="info-btn"
-                                title=t!("Explain")
-                                aria-expanded=move || open.get().to_string()
-                                on:click=move |_| open.update(|o| *o = !*o)
-                            >
-                                "i"
-                            </button>
-                        }
-                    })}
+                {has_help.then(|| info_button(open))}
             </span>
             <code class="p-env">{info.name.clone()}</code>
         </div>
@@ -520,19 +488,6 @@ fn overridden(studio: Studio, name: String) -> impl Fn() -> bool + Clone + Send 
     move || studio.spec.with(|s| s.as_ref().is_some_and(|s| s.overrides.contains_key(&name)))
 }
 
-fn hot_handlers(studio: Studio, name: String) -> (impl Fn() + Clone + 'static, impl Fn() + Clone + 'static) {
-    let enter = {
-        let name = name.clone();
-        move || studio.hot.set(Some(name.clone()))
-    };
-    let leave = move || {
-        if studio.hot.with_untracked(|h| h.as_deref() == Some(name.as_str())) {
-            studio.hot.set(None);
-        }
-    };
-    (enter, leave)
-}
-
 #[component]
 fn VectorRow(info: Info, columns: Vec<(String, String)>) -> impl IntoView {
     let studio = use_studio();
@@ -541,7 +496,7 @@ fn VectorRow(info: Info, columns: Vec<(String, String)>) -> impl IntoView {
     let (enter, leave) = hot_handlers(studio, info.name.clone());
     let reset = {
         let name = info.name.clone();
-        move |_| {
+        move || {
             studio.update_spec(|s| {
                 s.overrides.remove(&name);
             })
@@ -551,7 +506,7 @@ fn VectorRow(info: Info, columns: Vec<(String, String)>) -> impl IntoView {
         .iter()
         .map(|(axis, _)| match info.default_axis(axis) {
             Some(default) => axis_input(studio, &info, axis, default).into_any(),
-            None => view! { <div class="mx-cell mx-empty">"\u{2014}"</div> }.into_any(),
+            None => empty_cell().into_any(),
         })
         .collect_view();
     let label = label_block(&info, open);
@@ -568,13 +523,7 @@ fn VectorRow(info: Info, columns: Vec<(String, String)>) -> impl IntoView {
         >
             <div class="mx-label">{label}</div>
             {cells}
-            <div class="mx-reset">
-                <Show when=is_changed.clone()>
-                    <button class="reset-btn" title=t!("Back to the default") on:click=reset.clone()>
-                        "\u{21ba}"
-                    </button>
-                </Show>
-            </div>
+            {matrix_reset(is_changed.clone(), t!("Back to the default"), reset)}
         </div>
         {help}
     }
@@ -599,7 +548,7 @@ fn axis_input(studio: Studio, info: &Info, axis: &str, default: String) -> impl 
     };
     let set = {
         let (name, axis, default) = (name.clone(), axis.clone(), default.clone());
-        move |value: String| studio.update_spec(|s| set_axis_value(s, &name, &axis, &value, &default))
+        move |value: String| studio.update_spec(|s| s.set_axis(&name, &axis, &value, Some(&default)))
     };
     let shown = default.clone();
     let changed = {
@@ -607,38 +556,16 @@ fn axis_input(studio: Studio, info: &Info, axis: &str, default: String) -> impl 
         move || current().is_some()
     };
     let title = t!("{name}_{axis} (default {default})", name = name, axis = axis.to_uppercase(), default = if default.is_empty() { t!("none") } else { default.clone() });
-    view! {
-        <div class=format!("mx-cell col-{axis}") class:changed=changed class:invalid=invalid>
-            <input
-                id=format!("param-{name}-{axis}")
-                type="text"
-                inputmode="decimal"
-                aria-label=title.clone()
-                title=title
-                placeholder=default.clone()
-                prop:value=move || current().unwrap_or_else(|| shown.clone())
-                on:change=move |ev| set(event_target_value(&ev))
-            />
-        </div>
-    }
-}
-
-/// Sets the value of an axis of a vector parameter: an empty one, or the default, drops its
-/// override (and the override of the parameter with the last one)
-pub(crate) fn set_axis_value(spec: &mut BuildSpec, name: &str, axis: &str, value: &str, default: &str) {
-    let value = value.trim();
-    let mut values = match spec.overrides.remove(name) {
-        Some(ParamValue::Vector(values)) => values,
-        _ => BTreeMap::new(),
+    let cell = CellInput {
+        id: format!("param-{name}-{axis}"),
+        label: title.clone(),
+        title: move || title.clone(),
+        placeholder: Some(default.clone()),
+        value: move || current().unwrap_or_else(|| shown.clone()),
+        changed,
+        invalid,
     };
-    if value.is_empty() || same_value(value, default) {
-        values.remove(axis);
-    } else {
-        values.insert(axis.to_string(), value.to_string());
-    }
-    if !values.is_empty() {
-        spec.overrides.insert(name.to_string(), ParamValue::Vector(values));
-    }
+    matrix_input(axis, cell, set, ())
 }
 
 /// The current override of a scalar, if any
@@ -651,17 +578,9 @@ fn scalar_current(studio: Studio, name: String) -> impl Fn() -> Option<String> +
     }
 }
 
+/// Sets a scalar: an empty value, or the default, drops its override
 fn scalar_setter(studio: Studio, name: String, default: String) -> impl Fn(String) + Clone + 'static {
-    move |value: String| {
-        let value = value.trim().to_string();
-        studio.update_spec(|s| {
-            if value.is_empty() || same_value(&value, &default) {
-                s.overrides.remove(&name);
-            } else {
-                s.overrides.insert(name.clone(), ParamValue::Scalar(value));
-            }
-        });
-    }
+    move |value: String| studio.update_spec(|s| s.set_scalar(&name, &value, Some(&default)))
 }
 
 /// The input of a scalar: a text field, a switch (booleans) or a two-way choice
@@ -675,7 +594,7 @@ fn scalar_input(studio: Studio, info: &Info, id: String, label: String, choices:
     // shown, disabled, with the feature they need
     if let Some(choices) = studio_core::layout::param_choices(&info.name) {
         let options = move || {
-            let enabled = |f: &str| studio.with_resolved(|r| r.has_feature(f)).unwrap_or(false);
+            let enabled = |f: &str| studio.has_feature(f);
             let current = current().unwrap_or_else(|| default.clone());
             choices
                 .iter()
@@ -776,7 +695,7 @@ fn CellsRow(
     };
     let reset = {
         let names = names.clone();
-        move |_| {
+        move || {
             studio.update_spec(|s| {
                 for n in &names {
                     s.overrides.remove(n);
@@ -811,7 +730,7 @@ fn CellsRow(
             } else if let Some((_, note)) = notes.iter().find(|(c, _)| c == col) {
                 view! { <div class="mx-cell mx-note">{note.clone()}</div> }.into_any()
             } else {
-                view! { <div class="mx-cell mx-empty">"\u{2014}"</div> }.into_any()
+                empty_cell().into_any()
             }
         })
         .collect_view();
@@ -823,31 +742,13 @@ fn CellsRow(
                     <span class="p-title">
                         <span class="p-name">{studio_core::i18n::tr(label)}</span>
                         {unit.map(|u| view! { <span class="unit-chip">{u}</span> })}
-                        {(!help.is_empty())
-                            .then(|| {
-                                view! {
-                                    <button
-                                        class="info-btn"
-                                        title=t!("Explain")
-                                        aria-expanded=move || open.get().to_string()
-                                        on:click=move |_| open.update(|o| *o = !*o)
-                                    >
-                                        "i"
-                                    </button>
-                                }
-                            })}
+                        {(!help.is_empty()).then(|| info_button(open))}
                     </span>
                     <code class="p-env">{envs}</code>
                 </div>
             </div>
             {row_cells}
-            <div class="mx-reset">
-                <Show when=is_changed.clone()>
-                    <button class="reset-btn" title=t!("Back to the defaults") on:click=reset.clone()>
-                        "\u{21ba}"
-                    </button>
-                </Show>
-            </div>
+            {matrix_reset(is_changed.clone(), t!("Back to the defaults"), reset)}
         </div>
         {move || {
             open.get()
@@ -915,7 +816,7 @@ fn DerivedRow(derived: Derived, columns: Vec<(String, String)>) -> impl IntoView
                     }
                     .into_any()
                 }
-                None => view! { <div class="mx-cell mx-empty">"\u{2014}"</div> }.into_any(),
+                None => empty_cell().into_any(),
             }
         })
         .collect_view();
@@ -944,7 +845,7 @@ fn ScalarRow(info: Info) -> impl IntoView {
     let (enter, leave) = hot_handlers(studio, info.name.clone());
     let reset = {
         let name = info.name.clone();
-        move |_| {
+        move || {
             studio.update_spec(|s| {
                 s.overrides.remove(&name);
             })
@@ -974,13 +875,7 @@ fn ScalarRow(info: Info) -> impl IntoView {
             </div>
             <div class="srow-input">{input}</div>
             <div class="srow-unit muted small">{unit}</div>
-            <div class="mx-reset">
-                <Show when=is_changed.clone()>
-                    <button class="reset-btn" title=t!("Back to the default") on:click=reset.clone()>
-                        "\u{21ba}"
-                    </button>
-                </Show>
-            </div>
+            {matrix_reset(is_changed.clone(), t!("Back to the default"), reset)}
         </div>
         {help}
     }

@@ -42,7 +42,6 @@ use hwa::math::{CoordSel, Real, TVector};
 ///     hwa::controllers::MotionConfig::new()
 ///  );
 /// ```
-
 pub struct MotionConfig {
     cfg: hwa::StaticSyncController<hwa::types::MotionConfigMutexStrategy>,
 }
@@ -980,6 +979,13 @@ impl RetractionConfig {
     }
 }
 
+#[cfg(feature = "with-firmware-retraction")]
+impl Default for RetractionConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Nominal filament diameter (world units) of the volumetric extrusion until `M200 D` sets it
 /// (Marlin's `DEFAULT_NOMINAL_FILAMENT_DIA`). Overridable at build time
 #[cfg(feature = "with-volumetric-extrusion")]
@@ -1203,6 +1209,13 @@ impl VolumetricConfig {
     }
 }
 
+#[cfg(feature = "with-volumetric-extrusion")]
+impl Default for VolumetricConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MotionConfigContent {
     /// Creates a new `MotionConfig` instance with default values.
     /// See [MotionConfigContent]
@@ -1249,6 +1262,12 @@ impl MotionConfigContent {
             #[cfg(feature = "with-input-shaping")]
             input_shaping: [crate::motion::ShaperConfig::disabled(); 2],
         }
+    }
+}
+
+impl Default for MotionConfigContent {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

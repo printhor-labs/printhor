@@ -34,10 +34,7 @@ impl async_gcode::ByteStream for BufferStream {
     type Item = Result<u8, async_gcode::Error>;
 
     async fn next(&mut self) -> Option<Self::Item> {
-        match self.inner.pop_front() {
-            None => None,
-            Some(_b) => Some(Ok(_b)),
-        }
+        self.inner.pop_front().map(Ok)
     }
 
     async fn recovery_check(&mut self) {}

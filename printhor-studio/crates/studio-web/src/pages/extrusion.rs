@@ -6,18 +6,18 @@
 //! that makes one of them exact (or balanced).
 
 use leptos::prelude::*;
-use studio_core::catalog::ParamValue;
 use studio_core::extrusion::{self, Choice, Line, PerStep, Ratio, Target, Whole};
 use studio_core::machine::Kinematics;
-use studio_core::spec::parse_number;
+use studio_core::format::{significant, trimmed};
+use studio_core::geometry::XYZ;
+use studio_core::spec::{parse_number, same_value};
 
 use crate::app::use_studio;
+use crate::pages::calc::{CalcHead, CalcInput, apply_button, calc_error, calc_help, calc_input, calc_note, segment_button, segmented};
 use crate::storage::{self, ExtrusionLine};
 
 const UNITS: &str = "DEFAULT_UNITS_PER_WU";
 const MICRO_STEPS: &str = "DEFAULT_MICRO_STEPS_PER_AXIS";
-/// The motion axes a line is laid along
-const MOTION_AXES: [&str; 3] = ["x", "y", "z"];
 /// The axes with diagonal lines (in the XY plane)
 const PLANE_AXES: [&str; 2] = ["x", "y"];
 
@@ -78,24 +78,10 @@ impl Field {
     }
 }
 
-/// A length in mm without trailing zeros (`0.4`, `1.75`, `0.342`)
-fn mm(value: f64) -> String {
-    let text = format!("{value:.3}");
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-/// A figure with 4 significant digits, without trailing zeros (`26.95`, `1.188`, `0.03713`, `2`)
-pub(crate) fn sig(value: f64) -> String {
-    let magnitude = if value > 0.0 { value.log10().floor() } else { 0.0 };
-    let decimals = (3.0 - magnitude).clamp(0.0, 6.0) as usize;
-    let text = format!("{value:.decimals$}");
-    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
-}
-
 /// A ratio of motion to E steps (`X : E`): `26.95 : 1` below one E step per motion step, else
 /// `1 : 1.188`
 fn ratio(e_steps: f64) -> String {
-    if e_steps >= 1.0 { format!("1 : {}", sig(e_steps)) } else { format!("{} : 1", sig(1.0 / e_steps)) }
+    if e_steps >= 1.0 { format!("1 : {}", significant(e_steps)) } else { format!("{} : 1", significant(1.0 / e_steps)) }
 }
 
 fn whole(w: Whole) -> String {
@@ -156,18 +142,10 @@ pub fn ExtrusionCalc() -> impl IntoView {
                 let micro = r.vector(MICRO_STEPS);
                 let speeds = r.vector("DEFAULT_MAX_SPEED_PS");
                 let steps = |axis: &str| Some(units.get(axis)? * micro.get(axis)?);
-                let e_micro_default = r
-                    .catalog
-                    .param(MICRO_STEPS)
-                    .and_then(|p| r.default_value(p))
-                    .and_then(|v| match v {
-                        ParamValue::Vector(values) => values.get("e").cloned(),
-                        ParamValue::Scalar(_) => None,
-                    })
-                    .unwrap_or_default();
+                let e_micro_default = r.default_text(MICRO_STEPS, Some("e")).unwrap_or_default();
                 Build {
-                    axes: MOTION_AXES.iter().filter_map(|a| steps(a).map(|s| (*a, s))).collect(),
-                    axis_speeds: MOTION_AXES.iter().filter_map(|a| speeds.get(*a).map(|s| (*a, *s))).collect(),
+                    axes: XYZ.iter().filter_map(|a| steps(a).map(|s| (*a, s))).collect(),
+                    axis_speeds: XYZ.iter().filter_map(|a| speeds.get(*a).map(|s| (*a, *s))).collect(),
                     e_full_steps: units.get("e").copied(),
                     e_micro_steps: micro.get("e").copied(),
                     e_micro_default,
@@ -183,11 +161,11 @@ pub fn ExtrusionCalc() -> impl IntoView {
     // The values of the line: what was typed, else the default (the width follows the nozzle, the
     // filament is the build's)
     let typed_text = move |field: Field| typed.with(|t| field.get(t).clone());
-    let nozzle_default = move || mm(extrusion::DEFAULT_NOZZLE);
+    let nozzle_default = move || trimmed(extrusion::DEFAULT_NOZZLE, 3);
     let nozzle_text = move || typed_text(Field::Nozzle).unwrap_or_else(nozzle_default);
-    let layer_default = move || mm(extrusion::DEFAULT_LAYER);
+    let layer_default = move || trimmed(extrusion::DEFAULT_LAYER, 3);
     let width_default = nozzle_text;
-    let filament_default = move || mm(build.with(|b| b.filament).unwrap_or(extrusion::DEFAULT_FILAMENT));
+    let filament_default = move || trimmed(build.with(|b| b.filament).unwrap_or(extrusion::DEFAULT_FILAMENT), 3);
     let layer_text = move || typed_text(Field::Layer).unwrap_or_else(layer_default);
     let width_text = move || typed_text(Field::Width).unwrap_or_else(width_default);
     let filament_text = move || typed_text(Field::Filament).unwrap_or_else(filament_default);
@@ -224,30 +202,20 @@ pub fn ExtrusionCalc() -> impl IntoView {
     // Typing: an empty value or the default goes back to the default
     let set = move |field: Field, default: String, value: String| {
         let value = value.trim().to_string();
-        let same = match (parse_number(&value), parse_number(&default)) {
-            (Some(a), Some(b)) => a == b,
-            _ => value == default,
-        };
+        let same = same_value(&value, &default);
         typed.update(|t| *field.get_mut(t) = (!value.is_empty() && !same).then_some(value));
     };
     let input = move |field: Field, label: String, title: String, text: Signal<String>, default: Signal<String>| {
-        let changed = move || typed_text(field).is_some();
-        let invalid = move || parse_number(&text.get()).is_none();
-        view! {
-            <label class="xcalc-field" class:changed=changed title=title>
-                <span>{label}</span>
-                <input
-                    id=field.id()
-                    name=field.id()
-                    type="text"
-                    inputmode="decimal"
-                    class:invalid=invalid
-                    placeholder=move || default.get()
-                    prop:value=move || text.get()
-                    on:change=move |ev| set(field, default.get_untracked(), event_target_value(&ev))
-                />
-            </label>
-        }
+        let input = CalcInput {
+            id: field.id(),
+            label,
+            title,
+            value: move || text.get(),
+            placeholder: move || default.get(),
+            changed: move || typed_text(field).is_some(),
+            invalid: move || parse_number(&text.get()).is_none(),
+        };
+        calc_input(input, move |value| set(field, default.get_untracked(), value))
     };
     let fields = view! {
         {input(
@@ -284,17 +252,8 @@ pub fn ExtrusionCalc() -> impl IntoView {
         let current = axis();
         axes.into_iter()
             .map(|a| {
-                let active = current.as_deref() == Some(a);
-                view! {
-                    <button
-                        class:active=active
-                        aria-pressed=active.to_string()
-                        title=t!("The E steps per step of {axis}", axis = a.to_uppercase())
-                        on:click=move |_| typed.update(|t| t.axis = (a != "x").then(|| a.to_string()))
-                    >
-                        {a.to_uppercase()}
-                    </button>
-                }
+                let title = t!("The E steps per step of {axis}", axis = a.to_uppercase());
+                segment_button(current.as_deref() == Some(a), title, a.to_uppercase(), move || typed.update(|t| t.axis = (a != "x").then(|| a.to_string())))
             })
             .collect_view()
     };
@@ -303,22 +262,12 @@ pub fn ExtrusionCalc() -> impl IntoView {
         Target::ALL
             .into_iter()
             .map(|t| {
-                let active = current == t;
                 let title = match t {
                     Target::Straight => t!("Whole ratios on straight lines along the axis"),
                     Target::Diagonal => t!("Whole ratios on diagonal (45°) lines"),
                     Target::Both => t!("Straight and diagonal lines as near as both get"),
                 };
-                view! {
-                    <button
-                        class:active=active
-                        aria-pressed=active.to_string()
-                        title=title
-                        on:click=move |_| typed.update(|line| line.target = (t != Target::Both).then(|| t.id().to_string()))
-                    >
-                        {t.label()}
-                    </button>
-                }
+                segment_button(current == t, title, t.label(), move || typed.update(|line| line.target = (t != Target::Both).then(|| t.id().to_string())))
             })
             .collect_view()
     };
@@ -328,37 +277,21 @@ pub fn ExtrusionCalc() -> impl IntoView {
     let apply = move |micro_steps: u16| {
         let default = build.with_untracked(|b| b.e_micro_default.clone());
         let value = micro_steps.to_string();
-        studio.update_spec(|s| crate::pages::params::set_axis_value(s, MICRO_STEPS, "e", &value, &default));
+        studio.update_spec(|s| s.set_axis(MICRO_STEPS, "e", &value, Some(&default)));
     };
     // A micro-stepping of E: its button, its ratio and what the step clock allows with it
     let choice_view = move |axis: String, axis_steps: f64, choice: Choice, target: Target| {
         let b = build.get();
         let current = b.e_micro_steps.is_some_and(|m| m == f64::from(choice.micro_steps));
         let axis_label = axis.to_uppercase();
-        let button = if current {
-            view! {
-                <button
-                    class="btn btn-small"
-                    disabled=true
-                    title=t!("E already has {m} micro-steps (Micro-steps, above)", m = choice.micro_steps)
-                >
-                    {format!("E \u{d7}{} \u{2713}", choice.micro_steps)}
-                </button>
-            }
-            .into_any()
-        } else {
-            let m = choice.micro_steps;
-            view! {
-                <button
-                    class="btn btn-small btn-primary"
-                    title=t!("Use {m} micro-steps on E (DEFAULT_MICRO_STEPS_PER_AXIS_E)", m = m)
-                    on:click=move |_| apply(m)
-                >
-                    {format!("E \u{d7}{m}")}
-                </button>
-            }
-            .into_any()
-        };
+        let m = choice.micro_steps;
+        let label = format!("E \u{d7}{m}");
+        let button = apply_button(
+            current.then(|| (t!("E already has {m} micro-steps (Micro-steps, above)", m = m), label.clone())),
+            t!("Use {m} micro-steps on E (DEFAULT_MICRO_STEPS_PER_AXIS_E)", m = m),
+            label,
+            move || apply(m),
+        );
         // The step clock: E alone (retractions), and the extruding moves when E steps faster than
         // the axis
         let mut warnings = Vec::new();
@@ -367,8 +300,8 @@ pub fn ExtrusionCalc() -> impl IntoView {
             if let Some(e_max) = b.e_max_speed.filter(|v| *v > e_top) {
                 warnings.push(t!(
                     "the step clock moves E up to {top} mm/s, below its max speed ({max} mm/s): slower retractions",
-                    top = sig(e_top),
-                    max = sig(e_max)
+                    top = significant(e_top),
+                    max = significant(e_max)
                 ));
             }
             let speed = b.axis_speeds.iter().find(|(a, _)| *a == axis).map(|(_, s)| *s);
@@ -380,9 +313,9 @@ pub fn ExtrusionCalc() -> impl IntoView {
                 warnings.push(t!(
                     "extruding, {axis} tops out at {top} mm/s with the step clock (below its {max} mm/s): E steps {times} times faster",
                     axis = axis_label.clone(),
-                    top = sig(top),
-                    max = sig(max),
-                    times = sig(e_steps)
+                    top = significant(top),
+                    max = significant(max),
+                    times = significant(e_steps)
                 ));
             }
         }
@@ -390,13 +323,13 @@ pub fn ExtrusionCalc() -> impl IntoView {
             {button}
             " "
             {ratios_view(&axis_label, &choice, target, true)}
-            {warnings.into_iter().map(|w| view! { <span class="xcalc-note xcalc-warn">{w}</span> }).collect_view()}
+            {warnings.into_iter().map(|w| calc_note(w, true)).collect_view()}
         }
     };
 
     let results = move || {
         if let Err(error) = line.get() {
-            return view! { <p class="xcalc-error" role="status">{error}</p> }.into_any();
+            return calc_error(error).into_any();
         }
         let Some((axis, axis_steps, p)) = figures.get() else {
             return view! { <p class="muted small">{t!("Needs the steps per mm of the axis and of E (above).")}</p> }.into_any();
@@ -404,20 +337,20 @@ pub fn ExtrusionCalc() -> impl IntoView {
         let b = build.get();
         let axis_label = axis.to_uppercase();
         let target = p.target;
-        let now_micro = b.e_micro_steps.map(sig).unwrap_or_default();
-        let full = b.e_full_steps.map(sig).unwrap_or_default();
-        let micro_of = |steps_per_mm: f64| b.e_full_steps.map(|f| sig(steps_per_mm / f)).unwrap_or_default();
+        let now_micro = b.e_micro_steps.map(significant).unwrap_or_default();
+        let full = b.e_full_steps.map(significant).unwrap_or_default();
+        let micro_of = |steps_per_mm: f64| b.e_full_steps.map(|f| significant(steps_per_mm / f)).unwrap_or_default();
         // One to one: on straight lines, on diagonal ones, and balanced for both
         let ideal = match p.diagonal_steps_per_mm {
             None => t!(
                 "{steps} E steps/mm: E \u{d7}{micro} on its {full} full steps/mm (a driver takes powers of two)",
-                steps = sig(p.ideal_steps_per_mm),
-                micro = sig(p.ideal_micro_steps),
+                steps = significant(p.ideal_steps_per_mm),
+                micro = significant(p.ideal_micro_steps),
                 full = full.clone()
             ),
             Some(diagonal) => {
                 let one = |words: String, steps: f64| {
-                    t!("{words}: {steps} E steps/mm (E \u{d7}{micro})", words = words, steps = sig(steps), micro = micro_of(steps))
+                    t!("{words}: {steps} E steps/mm (E \u{d7}{micro})", words = words, steps = significant(steps), micro = micro_of(steps))
                 };
                 let balanced = one(t!("both, balanced"), p.straight_steps_per_mm / 2f64.powf(0.25));
                 format!(
@@ -432,7 +365,7 @@ pub fn ExtrusionCalc() -> impl IntoView {
         // The better alternative: the line that makes a micro-stepping exact (or balanced)
         let alternative = p.alternative.map(|a| {
             let width = a.width.map(|w| {
-                let text = mm(w);
+                let text = trimmed(w, 3);
                 let value = text.clone();
                 view! {
                     <button
@@ -445,7 +378,7 @@ pub fn ExtrusionCalc() -> impl IntoView {
                 }
             });
             let layer = a.layer.map(|h| {
-                let text = mm(h);
+                let text = trimmed(h, 3);
                 let value = text.clone();
                 view! {
                     <button
@@ -479,7 +412,7 @@ pub fn ExtrusionCalc() -> impl IntoView {
                         {width}
                         {or}
                         {layer}
-                        <span class="xcalc-note">{note}</span>
+                        {calc_note(note, false)}
                     </dd>
                 </div>
             }
@@ -498,9 +431,7 @@ pub fn ExtrusionCalc() -> impl IntoView {
                     <dt>{t!("Now (E \u{d7}{m})", m = now_micro)}</dt>
                     <dd>
                         {ratios_view(&axis_label, &p.now, target, false)}
-                        <span class="xcalc-note">
-                            {t!("{e} E steps per {axis} step", e = sig(p.now.straight.e_steps), axis = axis_label.clone())}
-                        </span>
+                        {calc_note(t!("{e} E steps per {axis} step", e = significant(p.now.straight.e_steps), axis = axis_label.clone()), false)}
                     </dd>
                 </div>
                 <div>
@@ -520,61 +451,24 @@ pub fn ExtrusionCalc() -> impl IntoView {
 
     view! {
         <div class="xcalc" role="group" aria-labelledby="xcalc-title">
-            <div class="xcalc-head">
-                <span class="p-title">
-                    <span class="p-name" id="xcalc-title">{t!("Extrusion per step")}</span>
-                    <span class="badge">"FDM"</span>
-                    <span class="badge">{t!("calculator")}</span>
-                    <button
-                        class="info-btn"
-                        title=t!("Explain")
-                        aria-expanded=move || open.get().to_string()
-                        on:click=move |_| open.update(|o| *o = !*o)
-                    >
-                        "i"
-                    </button>
-                </span>
-                <span class="muted small">{t!("Motion and extrusion steps in a whole ratio: one to one, or a multiple.")}</span>
-                <Show when=changed>
-                    <button class="reset-btn xcalc-reset" title=t!("Back to the defaults") on:click=move |_| typed.set(ExtrusionLine::default())>
-                        "\u{21ba}"
-                    </button>
-                </Show>
-            </div>
-            {move || {
-                open.get()
-                    .then(|| {
-                        view! {
-                            <div class="p-help">
-                                <p>
-                                    {t!("Each mm of travel of a line takes its cross-section (Slic3r's: layer height \u{d7} line width, with round sides) divided by the filament's, in mm of filament. Times the E steps per mm, divided by those of the axis, it gives the E steps each step of the axis lays (X : E, motion steps to extrusion steps): 1 : 1 is one to one, every motion step with its extrusion step; a whole multiple (1 : 2, 3 : 1) keeps them in step too.")}
-                                </p>
-                                <p>
-                                    {t!("A diagonal (45°) line lays \u{221a}2 times the E steps per motion step of a straight one on a Cartesian machine (X and Y step together, each step is \u{221a}2 times longer along the line), and 1/\u{221a}2 on a Core-XY (one motor turns, \u{221a}2 times faster than the line). No stepping makes both one to one: tuned for both, each is 19% off at best, and the pairs of whole ratios that match \u{221a}2 (7 : 1 straight with 5 : 1 diagonal, 1 : 5 with 1 : 7) come nearer.")}
-                                </p>
-                                <p>
-                                    {t!("The proposal is the micro-stepping of E (a power of two up to 256, as a TMC2209 takes; a driver set with jumpers may take less) closest to one to one; the most exact multiple, when one is closer to a whole ratio (up to 8). As micro-stepping moves in factors of two, the line width or the layer height that makes the proposal exact is the better alternative: set it in the slicer.")}
-                                </p>
-                            </div>
-                        }
-                    })
-            }}
+            <CalcHead
+                id="xcalc-title"
+                name=t!("Extrusion per step")
+                badge="FDM"
+                summary=t!("Motion and extrusion steps in a whole ratio: one to one, or a multiple.")
+                open=open
+                changed=Signal::derive(changed)
+                reset=move |_| typed.set(ExtrusionLine::default())
+            />
+            {calc_help(open, vec![
+                t!("Each mm of travel of a line takes its cross-section (Slic3r's: layer height \u{d7} line width, with round sides) divided by the filament's, in mm of filament. Times the E steps per mm, divided by those of the axis, it gives the E steps each step of the axis lays (X : E, motion steps to extrusion steps): 1 : 1 is one to one, every motion step with its extrusion step; a whole multiple (1 : 2, 3 : 1) keeps them in step too."),
+                t!("A diagonal (45°) line lays \u{221a}2 times the E steps per motion step of a straight one on a Cartesian machine (X and Y step together, each step is \u{221a}2 times longer along the line), and 1/\u{221a}2 on a Core-XY (one motor turns, \u{221a}2 times faster than the line). No stepping makes both one to one: tuned for both, each is 19% off at best, and the pairs of whole ratios that match \u{221a}2 (7 : 1 straight with 5 : 1 diagonal, 1 : 5 with 1 : 7) come nearer."),
+                t!("The proposal is the micro-stepping of E (a power of two up to 256, as a TMC2209 takes; a driver set with jumpers may take less) closest to one to one; the most exact multiple, when one is closer to a whole ratio (up to 8). As micro-stepping moves in factors of two, the line width or the layer height that makes the proposal exact is the better alternative: set it in the slicer."),
+            ])}
             <div class="xcalc-inputs">
                 {fields}
-                <div class="xcalc-field">
-                    <span id="xcalc-axis-label">{t!("Motion axis")}</span>
-                    <div class="segmented xcalc-axes" role="group" aria-labelledby="xcalc-axis-label">
-                        {axis_picker}
-                    </div>
-                </div>
-                <Show when=has_diagonals>
-                    <div class="xcalc-field">
-                        <span id="xcalc-target-label">{t!("Optimize for")}</span>
-                        <div class="segmented xcalc-axes" role="group" aria-labelledby="xcalc-target-label">
-                            {target_picker}
-                        </div>
-                    </div>
-                </Show>
+                {segmented("xcalc-axis-label", t!("Motion axis"), axis_picker)}
+                <Show when=has_diagonals>{segmented("xcalc-target-label", t!("Optimize for"), target_picker)}</Show>
             </div>
             {results}
         </div>

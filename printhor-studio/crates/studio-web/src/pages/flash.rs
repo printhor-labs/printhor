@@ -14,11 +14,12 @@ use studio_core::validate::{Severity, check_image_size, flash_bank_issue};
 use wasm_bindgen::JsCast;
 
 use crate::app::{LoadedFile, use_studio};
-use crate::console::{ConsolePanel, reboot_to_bootsel};
+use crate::console::reboot_to_bootsel;
 use crate::glue;
 use crate::helper::{run_picotool, run_probe_rs};
 use crate::pages::{IndexEntry, Issues, PageHead, RouteLink, SectionIndex, SyncStatus};
 use crate::route::{Route, Step};
+use crate::ui::ActButton;
 
 #[component]
 pub fn FlashPage() -> impl IntoView {
@@ -174,7 +175,20 @@ pub fn FlashPage() -> impl IntoView {
             </div>
         </section>
         {analysis}
-        <ConsolePanel />
+        // The console is beside every page: this says what it is for after flashing
+        <section class="panel" id="section-console" data-spy>
+            <header class="panel-head"><h2>{t!("Board console")}</h2></header>
+            <div class="panel-body">
+                <p class="muted small">
+                    {t!("Once flashed, connect to the board in the console: it tells what runs on the board, applies the \
+                     runtime settings of this configuration and saves them (M500), checks them (M503) and sends G-code. \
+                     It stays beside every page.")}
+                </p>
+                <button class="btn btn-primary" id="flash-open-console" on:click=move |_| studio.show_console()>
+                    {t!("Open the console")}
+                </button>
+            </div>
+        </section>
         </div>
         </div>
     }
@@ -323,29 +337,29 @@ fn MethodCard(index: usize, method: FlashMethod, firmware: Firmware) -> impl Int
                                 <p class="small muted">{t!("The helper downloads picotool into its sandbox the first time.")}</p>
                             })}
                             <div class="row-actions">
-                                <button
+                                <ActButton
                                     class="btn btn-primary"
                                     id="picotool-load"
-                                    disabled=move || busy().is_some()
-                                    title=move || busy().is_some().then(|| t!("Wait: the helper is flashing or rebooting the board."))
-                                    on:click=move |_| {
+                                    label=t!("Flash over USB with the helper")
+                                    busy_label=t!("Flashing\u{2026}")
+                                    busy=Signal::derive(move || busy() == Some("load"))
+                                    blocked=Signal::derive(move || busy().is_some().then(|| t!("Wait: the helper is flashing or rebooting the board.")))
+                                    on_click=move |_| {
                                         if let Some(file) = studio.firmware.get_untracked() {
                                             run_picotool(studio, load_board.clone(), Some(file.bytes.clone()));
                                         }
                                     }
-                                >
-                                    {move || if busy() == Some("load") { t!("Flashing\u{2026}") } else { t!("Flash over USB with the helper") }}
-                                </button>
+                                />
                                 {(reset && !glue::usb_supported()).then(|| view! {
-                                    <button
+                                    <ActButton
                                         class="btn"
                                         id="picotool-reboot"
-                                        disabled=move || busy().is_some()
-                                        title=move || busy().is_some().then(|| t!("Wait: the helper is flashing or rebooting the board."))
-                                        on:click=move |_| run_picotool(studio, reboot_board.clone(), None)
-                                    >
-                                        {move || if busy() == Some("reboot") { t!("Rebooting\u{2026}") } else { t!("Reboot into BOOTSEL (helper)") }}
-                                    </button>
+                                        label=t!("Reboot into BOOTSEL (helper)")
+                                        busy_label=t!("Rebooting\u{2026}")
+                                        busy=Signal::derive(move || busy() == Some("reboot"))
+                                        blocked=Signal::derive(move || busy().is_some().then(|| t!("Wait: the helper is flashing or rebooting the board.")))
+                                        on_click=move |_| run_picotool(studio, reboot_board.clone(), None)
+                                    />
                                 })}
                             </div>
                             {log}
@@ -424,19 +438,19 @@ fn MethodCard(index: usize, method: FlashMethod, firmware: Firmware) -> impl Int
                                 }.into_any(),
                             }}
                             <div class="row-actions">
-                                <button
+                                <ActButton
                                     class="btn btn-primary"
                                     id="probe-rs-download"
-                                    disabled=busy
-                                    title=move || busy().then(|| t!("Wait: the helper is flashing the board."))
-                                    on:click=move |_| {
+                                    label=t!("Flash with the debug probe (helper)")
+                                    busy_label=t!("Flashing\u{2026}")
+                                    busy=Signal::derive(busy)
+                                    blocked=Signal::derive(move || busy().then(|| t!("Wait: the helper is flashing the board.")))
+                                    on_click=move |_| {
                                         if let Some(file) = studio.firmware.get_untracked() {
                                             run_probe_rs(studio, board.clone(), file.bytes.clone());
                                         }
                                     }
-                                >
-                                    {move || if busy() { t!("Flashing\u{2026}") } else { t!("Flash with the debug probe (helper)") }}
-                                </button>
+                                />
                             </div>
                             {progress}
                             {log}

@@ -24,6 +24,9 @@ pub use gcode_processor::{LASER_SPINDLE_TOOL, laser_spindle_selected};
 pub(crate) use gcode_processor::M105_CAPACITY;
 #[cfg(feature = "with-fan-extra-1")]
 pub use gcode_processor::{fan_extra1_power, FAN_EXTRA1_AUTO_POWER, FAN_EXTRA1_MANUAL_POWER};
+/// Whether a heater is on: the machine in use (see the idle release of the stepper task)
+#[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
+pub use gcode_processor::HEATERS_ON;
 /// The drivers wait it after the power on at boot (see `task_trinamic`)
 #[cfg(all(feature = "with-ps-on", feature = "with-ps-on-default-on", feature = "with-motion", feature = "with-trinamic"))]
 pub(crate) use gcode_processor::PSU_POWERUP_DELAY_MS;
@@ -93,6 +96,12 @@ impl S {
     }
 }
 
+impl Default for S {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub struct SJ {
@@ -111,6 +120,12 @@ impl SJ {
     }
 }
 
+impl Default for SJ {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub struct N {
@@ -123,11 +138,38 @@ impl N {
     }
 }
 
+impl Default for N {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The words of `M114`: `H` (printhor), then the axes homed. Only when asked: hosts and displays
+/// poll `M114` and show every `echo:` line they do not know (a BTT TFT pops each one up)
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct H {
+    /// `H`: the axes homed after the position (`echo:Homed axes: X Y Z`, or `none`)
+    pub h: bool,
+}
+
+impl H {
+    pub const fn new() -> Self {
+        Self { h: false }
+    }
+}
+
+impl Default for H {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Declares a simple GCode argument holder made of optional [Real] words.
 macro_rules! gcode_args {
     ($(#[$meta:meta])* $name:ident { $($field:ident),+ $(,)? }) => {
         $(#[$meta])*
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Default)]
         #[cfg_attr(test, derive(PartialEq))]
         pub struct $name {
             $(pub $field: Option<Real>,)+
@@ -294,6 +336,13 @@ impl ARC {
     }
 }
 
+#[cfg(all(feature = "with-arcs", feature = "with-motion"))]
+impl Default for ARC {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Cubic Bézier spline move (G5) in the XY plane (only with G17, as LinuxCNC).
 ///
 /// `I`/`J`: offset of the first control point relative to the start point. `P`/`Q`: offset of the
@@ -319,6 +368,13 @@ impl BEZIER {
             p: None,
             q: None,
         }
+    }
+}
+
+#[cfg(all(feature = "with-beziers", feature = "with-motion"))]
+impl Default for BEZIER {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -394,44 +450,73 @@ impl EXYZ {
     }
 }
 
-impl Into<TVector<Real>> for &EXYZ {
-    fn into(self) -> TVector<Real> {
-        self.clone().into()
+impl Default for EXYZ {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-impl Into<TVector<Real>> for EXYZ {
-    fn into(self) -> TVector<Real> {
+/// The words of `G28`: the axes to home (flags, see [EXYZ]) and `O`, as Marlin's: home only when
+/// the position is not known (an axis the homing finds is not homed), else nothing moves
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
+pub struct OEXYZ {
+    /// `O`: nothing to do when every axis the homing finds is homed already
+    pub o: bool,
+    /// The axes given: none means all of them
+    pub axes: EXYZ,
+}
+
+impl OEXYZ {
+    pub const fn new() -> Self {
+        Self { o: false, axes: EXYZ::new() }
+    }
+}
+
+impl Default for OEXYZ {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl From<&EXYZ> for TVector<Real> {
+    fn from(val: &EXYZ) -> Self {
+        val.clone().into()
+    }
+}
+
+impl From<EXYZ> for TVector<Real> {
+    fn from(val: EXYZ) -> Self {
         TVector::from_coords(
             #[cfg(feature = "with-e-axis")]
-            self.e,
+            val.e,
             #[cfg(feature = "with-x-axis")]
-            self.x,
+            val.x,
             #[cfg(feature = "with-y-axis")]
-            self.y,
+            val.y,
             #[cfg(feature = "with-z-axis")]
-            self.z,
+            val.z,
             //
             #[cfg(feature = "with-a-axis")]
-            self.a,
+            val.a,
             #[cfg(feature = "with-b-axis")]
-            self.b,
+            val.b,
             #[cfg(feature = "with-c-axis")]
-            self.c,
+            val.c,
             //
             #[cfg(feature = "with-i-axis")]
-            self.i,
+            val.i,
             #[cfg(feature = "with-j-axis")]
-            self.j,
+            val.j,
             #[cfg(feature = "with-k-axis")]
-            self.k,
+            val.k,
             //
             #[cfg(feature = "with-u-axis")]
-            self.u,
+            val.u,
             #[cfg(feature = "with-v-axis")]
-            self.v,
+            val.v,
             #[cfg(feature = "with-w-axis")]
-            self.w,
+            val.w,
         )
     }
 }
@@ -549,45 +634,51 @@ impl FXYZ {
     }
 }
 
-impl Into<TVector<Real>> for &FXYZ {
-    fn into(self) -> TVector<Real> {
-        self.clone().into()
+impl Default for FXYZ {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-impl Into<TVector<Real>> for FXYZ {
-    fn into(self) -> TVector<Real> {
+impl From<&FXYZ> for TVector<Real> {
+    fn from(val: &FXYZ) -> Self {
+        val.clone().into()
+    }
+}
+
+impl From<FXYZ> for TVector<Real> {
+    fn from(val: FXYZ) -> Self {
         TVector::from_coords(
             #[cfg(feature = "with-e-axis")]
             None,
             //
             #[cfg(feature = "with-x-axis")]
-            self.x,
+            val.x,
             #[cfg(feature = "with-y-axis")]
-            self.y,
+            val.y,
             #[cfg(feature = "with-z-axis")]
-            self.z,
+            val.z,
             //
             #[cfg(feature = "with-a-axis")]
-            self.a,
+            val.a,
             #[cfg(feature = "with-b-axis")]
-            self.b,
+            val.b,
             #[cfg(feature = "with-c-axis")]
-            self.c,
+            val.c,
             //
             #[cfg(feature = "with-i-axis")]
-            self.i,
+            val.i,
             #[cfg(feature = "with-j-axis")]
-            self.j,
+            val.j,
             #[cfg(feature = "with-k-axis")]
-            self.k,
+            val.k,
             //
             #[cfg(feature = "with-u-axis")]
-            self.u,
+            val.u,
             #[cfg(feature = "with-v-axis")]
-            self.v,
+            val.v,
             #[cfg(feature = "with-w-axis")]
-            self.w,
+            val.w,
         )
     }
 }
@@ -872,7 +963,7 @@ pub enum GCodeValue {
 
     #[cfg(feature = "with-motion")]
     /// Move to Origin (Home)
-    G28(EXYZ),
+    G28(OEXYZ),
 
     /// Detailed Z-Probe
     #[cfg(feature = "with-motion")]
@@ -1060,9 +1151,9 @@ pub enum GCodeValue {
     /// Full emergency stop
     M112,
 
-    /// Get current position
+    /// Get current position (`H`, printhor: then the axes homed)
     #[cfg(feature = "with-motion")]
-    M114,
+    M114(H),
 
     /// Get Firmware Version and Capabilities
     M115,

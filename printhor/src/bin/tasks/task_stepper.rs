@@ -2,7 +2,8 @@
 //!
 //! The IS algorithm works the following way:
 //! - Try to retrieve an execution-ready motion segment from the motion queue
-//!   - If no motion segment is present within [`STEPPER_INACTIVITY_TIMEOUT`] seconds, disable all steppers
+//!   - If no motion segment is present within [`STEPPER_INACTIVITY_TIMEOUT`] seconds, park the
+//!     ticker: the motors rest (see [idle_release] for which ones are released)
 //!   - If motion segment is execution-ready, dequeue it and then:
 //!     - Enable all steppers
 //!     - Evaluate the motion profile displacement at [`Contract::STEP_PLANNER_CLOCK_FREQUENCY`]
@@ -29,8 +30,9 @@ use hwa::{Contract, HwiContract};
 use hwa::{EventFlags, EventStatus};
 
 ///
-/// This constant defines the duration of inactivity after which the stepper motors
-/// are automatically disabled to save power and prevent overheating.
+/// This constant defines the duration of inactivity after which the stepper task parks its ticker
+/// and the motors rest: held at their standstill current by TMC drivers, else released as
+/// [idle_release] lets (to save power and prevent overheating).
 ///
 /// # Value
 /// The timeout is set to [STEPPER_INACTIVITY_TIMEOUT] seconds, represented using `embassy_time::Duration`.
@@ -144,7 +146,8 @@ pub const PRESSURE_ADVANCE_BUILD_US: u32 = 2 * STEPPER_PLANNER_MICROSEGMENT_PERI
 /// # Behavior
 ///
 /// - Waits for the `ATX_ON` signal to proceed.
-/// - Disables steppers upon inactivity or `SYS_ALARM`.
+/// - Parks the ticker upon inactivity (the motors at rest: see [idle_release]), disables the
+///   steppers upon `SYS_ALARM`.
 /// - Retrieves and processes motion segments to drive the stepper motors.
 /// - Handles homing procedure if no segments are available.
 /// - This task feeds watchdog to ensure no reset happen due high CPU starvation when feed rate is very high
@@ -268,10 +271,24 @@ pub async fn task_stepper(
                     park(&motion_planner).await;
                     steppers_off = true;
                 }
+                // The motors at rest, released as `idle_release` lets: at every timeout (a print
+                // job, a heater may end meanwhile). Again and again while idle: harmless. With TMC
+                // drivers none (held at their standstill current)
+                #[cfg(not(feature = "with-trinamic"))]
+                {
+                    let release = idle_release(
+                        motion_planner.motion_status().homed_axes(),
+                        machine_in_use(&event_bus).await,
+                    );
+                    if !release.is_empty() {
+                        // Not through the motion driver (as M84)
+                        motion_planner.step_actuator().disable_steppers(release);
+                    }
+                }
                 #[cfg(test)]
                 if crate::tasks::task_integration::INTEGRATION_STATUS.signaled() {
                     hwa::info!("[task_stepper] Ending gracefully");
-                    return ();
+                    return ;
                 }
                 ConsumedPlan {
                     moves_left,
@@ -396,15 +413,15 @@ pub async fn task_stepper(
                 let mut whole_deviation = position_offset;
                 let mut fraction_steps: TVector<Real> = TVector::new();
                 position_offset.foreach_values(|coord, offset| {
-                    if let (true, Some(spu)) = (motion_axes.contains(coord), deviation_spu.get_coord(coord)) {
-                        if spu.is_defined_positive() {
-                            let (whole, fraction) = motion::split_start_deviation(*offset * spu);
-                            whole_deviation.set_coord(
-                                coord,
-                                Some(if whole == math::ZERO { math::ZERO } else { whole / spu }),
-                            );
-                            fraction_steps.set_coord(coord, Some(fraction));
-                        }
+                    if let (true, Some(spu)) = (motion_axes.contains(coord), deviation_spu.get_coord(coord))
+                        && spu.is_defined_positive()
+                    {
+                        let (whole, fraction) = motion::split_start_deviation(*offset * spu);
+                        whole_deviation.set_coord(
+                            coord,
+                            Some(if whole == math::ZERO { math::ZERO } else { whole / spu }),
+                        );
+                        fraction_steps.set_coord(coord, Some(fraction));
                     }
                 });
                 segment.fix_deviation(&whole_deviation);
@@ -889,8 +906,8 @@ pub async fn task_stepper(
                         // The residue the interpolator leaves the extruder with (also when
                         // interrupted: where its last window ended)
                         #[cfg(feature = "with-e-axis")]
-                        if let Some(u) = extruder_dir {
-                            if let Some(ahead) = micro_segment_interpolator
+                        if let Some(u) = extruder_dir
+                            && let Some(ahead) = micro_segment_interpolator
                                 .deviation_steps(CoordSel::E, segment_iterator.current_position())
                             {
                                 let residue = if u < math::ZERO { -ahead } else { ahead };
@@ -901,7 +918,6 @@ pub async fn task_stepper(
                                     extruder_residue = residue;
                                 }
                             }
-                        }
 
                         metrics::record_interp(
                             metrics::now_us()
@@ -971,7 +987,7 @@ pub async fn task_stepper(
                                 &micro_segment_interpolator.advanced_steps(),
                                 &segment.unit_vector_dir,
                             );
-                            let mut pos = current_real_pos.clone();
+                            let mut pos = current_real_pos;
                             pos.update_from_space_coordinates(&next_real_pos);
 
                             #[cfg(feature = "debug-motion")]
@@ -1180,6 +1196,9 @@ pub async fn task_stepper(
                 }
                 if homing_failed {
                     park(&motion_planner).await;
+                    // Every motor released: the alarm (as M112), or the axes where the homing left
+                    // them, not homed
+                    motion_planner.step_actuator().disable_steppers(CoordSel::all_axis());
                     steppers_off = true;
                     // The position is unknown: the homing moved the axes (stopped, or its end-stop
                     // never found), or it never could (not ready)
@@ -1340,10 +1359,10 @@ fn abort_shaping(input_shaper: &mut motion::InputShaper, motion_planner: &hwa::c
     let mut position = status.get_current_position();
     let mut space = position.space_pos;
     for (k, axis) in motion::SHAPED_AXES.iter().enumerate() {
-        if let (Some(p), Some(spu)) = (space.get_coord(*axis), steps_per_su.get_coord(*axis)) {
-            if spu.is_defined_positive() {
-                space.set_coord(*axis, Some(p + Real::from_lit(lag[k] as i64, 0) / spu));
-            }
+        if let (Some(p), Some(spu)) = (space.get_coord(*axis), steps_per_su.get_coord(*axis))
+            && spu.is_defined_positive()
+        {
+            space.set_coord(*axis, Some(p + Real::from_lit(lag[k] as i64, 0) / spu));
         }
     }
     position.update_from_space_coordinates(&space.rdp(6));
@@ -1560,18 +1579,71 @@ pub fn motion_aborted() -> bool {
     MOTION_ABORT.load(core::sync::atomic::Ordering::Acquire)
 }
 
-async fn park(motion_planner: &hwa::controllers::MotionPlanner) {
+/// Parks the stepping once idle: the step executor flushed and reset (the next move enables its
+/// drivers again), its ticker paused. The motors stay as they are: powered, resting at their
+/// standstill current with TMC drivers (see [idle_release])
+async fn park(_motion_planner: &hwa::controllers::MotionPlanner) {
     #[cfg(feature = "trace-commands")]
     hwa::info!("[trace-commands] [task_stepper] Stepping parked");
     STEP_DRIVER.flush().await;
-    motion_planner
-        .motion_driver()
-        .lock()
-        .await
-        .step_actuator()
-        .disable_steppers(CoordSel::all_axis());
     STEP_DRIVER.reset();
     hwa::controllers::motion_control::pause_ticker();
+}
+
+/// The motors the release at rest turns off (at rest for [STEPPER_INACTIVITY_TIMEOUT]) on a board
+/// whose drivers can not lower their current at standstill (to save power, prevent overheating).
+/// The TMC drivers (`with-trinamic`) lower it on their own (`IHOLD`, see the trinamic controller):
+/// none released there, so that a motor at rest keeps its position. A released motor turns freely
+/// and, powered again, snaps to the nearest position in phase with its driver: a multiple of 4
+/// full steps away from where it was, if it was turned by more than 2 (a gantry on two Z motors
+/// tilts so). So nothing while the machine is in use (`in_use`: see [machine_in_use]), and never Z
+/// while homed (it sinks or tilts on its own): Marlin's `DISABLE_IDLE_Z` off. `M84`/`M18` release
+/// every motor (and forget the homing)
+#[cfg(not(feature = "with-trinamic"))]
+fn idle_release(homed: CoordSel, in_use: bool) -> CoordSel {
+    if in_use {
+        return CoordSel::empty();
+    }
+    // Z, homed: it would sink or tilt on its own
+    #[cfg(feature = "with-z-axis")]
+    let held = homed.intersection(CoordSel::Z);
+    #[cfg(not(feature = "with-z-axis"))]
+    let held = {
+        let _ = homed;
+        CoordSel::empty()
+    };
+    CoordSel::all_axis().difference(held)
+}
+
+/// Whether the machine is in use, its motors held at rest (see [idle_release]): a print job open
+/// (printing or paused), a heater on (a target, an autotune: waiting to heat, `M109`/`M190`). A
+/// dwell (`G4`) runs here: never at rest meanwhile
+#[cfg(not(feature = "with-trinamic"))]
+async fn machine_in_use(event_bus: &hwa::types::EventBus) -> bool {
+    #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
+    if crate::processing::HEATERS_ON.load(core::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    event_bus.has_flags(EventFlags::JOB_PRINTING).await || event_bus.has_flags(EventFlags::JOB_PAUSED).await
+}
+
+#[cfg(all(test, not(feature = "with-trinamic"), feature = "with-z-axis"))]
+mod idle_release_tests {
+    use super::*;
+
+    #[test]
+    fn the_motors_at_rest_are_released_but_z_while_homed_and_none_while_in_use() {
+        let all = CoordSel::all_axis();
+        // Idle, not homed: every motor (moved by hand, nothing to lose)
+        assert_eq!(idle_release(CoordSel::empty(), false), all);
+        // Idle, homed: every one but Z, which would sink or tilt on its own
+        assert_eq!(idle_release(all, false), all.difference(CoordSel::Z));
+        // Z not homed (the others are): Z released too
+        assert_eq!(idle_release(all.difference(CoordSel::Z), false), all);
+        // In use (a print job open, a heater on): none, homed or not
+        assert_eq!(idle_release(all, true), CoordSel::empty());
+        assert_eq!(idle_release(CoordSel::empty(), true), CoordSel::empty());
+    }
 }
 
 async fn unpark(motion_planner: &hwa::controllers::MotionPlanner, enable_steppers: bool) {

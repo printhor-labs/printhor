@@ -594,7 +594,7 @@ impl MotionQueue {
             }
         }
         rb.data[head as usize] = PlanEntry::Empty;
-        rb.head = match head + 1 < Contract::SEGMENT_QUEUE_SIZE as u8 {
+        rb.head = match head + 1 < Contract::SEGMENT_QUEUE_SIZE {
             true => head + 1,
             false => 0u8,
         };
@@ -849,54 +849,51 @@ impl MotionQueue {
                                 super::motion_metrics::record_move_period(rb.move_period_us);
                             }
 
-                            if let Ok(prev_index) = rb.index_from_tail(1) {
-                                match &mut rb.data[prev_index as usize] {
-                                    PlanEntry::PlannedMove(prev_segment, _, _, _, _) => {
+                            if let Ok(prev_index) = rb.index_from_tail(1)
+                                && let PlanEntry::PlannedMove(prev_segment, _, _, _, _) = &mut rb.data[prev_index as usize]
+                            {
+                                #[cfg(feature = "with-motion-chaining")]
+                                {
+                                    // Of the motion axes, the extruder excluded (see
+                                    // `motion::junction_projection`)
+                                    let proj: Real = motion::junction_projection(
+                                        &prev_segment.unit_vector_dir,
+                                        &curr_segment.unit_vector_dir,
+                                    );
+                                    // Always recorded: a reversal (proj <= 0) caps the
+                                    // junction to zero when the chaining runs over it.
+                                    // Further limited by the velocity jump the corner
+                                    // causes (see `motion::corner_speed_factor`)
+                                    let v_ref = prev_segment
+                                        .speed_target_su_s
+                                        .min(curr_segment.speed_target_su_s);
+                                    curr_segment.proj_prev = motion::corner_speed_factor(
+                                        proj,
+                                        v_ref,
+                                        self.motion_config.get_corner_speed_change(),
+                                    );
+                                    if proj.is_defined_positive() {
+                                        hwa::debug!(
+                                            "RingBuffer [{:?}, {:?}] chained: ({:?}) proj ({:?}) = ({:?})",
+                                            prev_index,
+                                            curr_insert_index,
+                                            prev_segment.unit_vector_dir,
+                                            curr_segment.unit_vector_dir,
+                                            proj
+                                        );
                                         #[cfg(feature = "with-motion-chaining")]
-                                        {
-                                            // Of the motion axes, the extruder excluded (see
-                                            // `motion::junction_projection`)
-                                            let proj: Real = motion::junction_projection(
-                                                &prev_segment.unit_vector_dir,
-                                                &curr_segment.unit_vector_dir,
-                                            );
-                                            // Always recorded: a reversal (proj <= 0) caps the
-                                            // junction to zero when the chaining runs over it.
-                                            // Further limited by the velocity jump the corner
-                                            // causes (see `motion::corner_speed_factor`)
-                                            let v_ref = prev_segment
-                                                .speed_target_su_s
-                                                .min(curr_segment.speed_target_su_s);
-                                            curr_segment.proj_prev = motion::corner_speed_factor(
-                                                proj,
-                                                v_ref,
-                                                self.motion_config.get_corner_speed_change(),
-                                            );
-                                            if proj.is_defined_positive() {
-                                                hwa::debug!(
-                                                    "RingBuffer [{:?}, {:?}] chained: ({:?}) proj ({:?}) = ({:?})",
-                                                    prev_index,
-                                                    curr_insert_index,
-                                                    prev_segment.unit_vector_dir,
-                                                    curr_segment.unit_vector_dir,
-                                                    proj
-                                                );
-                                                #[cfg(feature = "with-motion-chaining")]
-                                                hwa::debug!(
-                                                    "\ts : vi = [{:?} < {:?}] - vtarget = {:?} - vo = [{:?} < {:?}]:",
-                                                    prev_segment.speed_enter_su_s,
-                                                    prev_segment.speed_enter_constrained_su_s,
-                                                    prev_segment.speed_target_su_s,
-                                                    prev_segment.speed_exit_su_s,
-                                                    prev_segment.speed_exit_constrained_su_s,
-                                                );
-                                                hwa::debug!("\t\tproj = {:?}", proj);
-                                                do_adjust = true;
-                                                prev_segment.proj_next = proj;
-                                            }
-                                        }
+                                        hwa::debug!(
+                                            "\ts : vi = [{:?} < {:?}] - vtarget = {:?} - vo = [{:?} < {:?}]:",
+                                            prev_segment.speed_enter_su_s,
+                                            prev_segment.speed_enter_constrained_su_s,
+                                            prev_segment.speed_target_su_s,
+                                            prev_segment.speed_exit_su_s,
+                                            prev_segment.speed_exit_constrained_su_s,
+                                        );
+                                        hwa::debug!("\t\tproj = {:?}", proj);
+                                        do_adjust = true;
+                                        prev_segment.proj_next = proj;
                                     }
-                                    _ => {}
                                 }
                             }
 
@@ -1147,7 +1144,7 @@ impl MotionQueue {
                     "G0",
                     channel,
                     hwa::DeferAction::RapidMove,
-                    t.into(),
+                    self.lift_z(t.into()),
                     t.f,
                     None,
                     blocking,
@@ -1161,7 +1158,7 @@ impl MotionQueue {
                     "G1",
                     channel,
                     hwa::DeferAction::LinearMove,
-                    t.as_vector(),
+                    self.lift_z(t.as_vector()),
                     t.f,
                     None,
                     blocking,
@@ -1233,7 +1230,8 @@ impl MotionQueue {
                         #[cfg(all(feature = "with-motion", feature = "with-homing"))]
             processing::GCodeValue::G28(_x) => {
                 // The axes given (with or without a value, as Marlin): none means all of them
-                let requested = TVector::<Real>::from(_x.into()).not_nan_coords();
+                let axes: TVector<Real> = (&_x.axes).into();
+                let requested = axes.not_nan_coords();
                 let plan = self
                     .plan_homing(requested)
                     .ok_or(processing::CodeExecutionFailure::HomingRequired)?;
@@ -1252,6 +1250,11 @@ impl MotionQueue {
                         gc.line_tag,
                     )
                     .await?;
+                // Z is where the homing leaves it, not a lift above the one of the G-code
+                #[cfg(feature = "with-z-axis")]
+                if plan.axes.contains(hwa::CoordSel::Z) {
+                    self.motion_status.forget_lift();
+                }
                 // The park right behind it (discarded with it when the homing fails: SYS_ALARM, or
                 // a stop). G28 is answered when the homing ends: what comes next is queued after
                 // the park (M400 waits for it, M114 reports it)
@@ -1262,14 +1265,14 @@ impl MotionQueue {
                 Ok(homing)
             }
             processing::GCodeValue::G92(t) => {
-                let new_coords: TVector<Real> = TVector::from(t.into());
+                let new_coords: TVector<Real> = t.into();
                 #[cfg(feature = "with-e-axis")]
                 if let Some(e) = new_coords.get_coord(hwa::CoordSel::E) {
                     // The logical extruder position is a planning-time state
                     self.motion_status.set_logical_e(e);
                 }
                 let mut position = self.motion_status.get_last_planned_position();
-                position.update_from_world_coordinates(&new_coords);
+                position.update_from_world_coordinates(&self.with_lift(new_coords));
                 Ok(self
                     .schedule_raw_move(
                         "G92",
@@ -1293,11 +1296,11 @@ impl MotionQueue {
     /// Converts a `F` word (world units per minute, as in standard GCode) to world units per
     /// second and updates the modal feed rate. Returns the feed rate to apply to the move.
     fn update_feed_rate(&self, f_wu_min: Option<Real>) -> Option<Real> {
-        if let Some(f) = f_wu_min {
-            if f.is_defined_positive() {
-                self.motion_status
-                    .set_feed_rate(f / Real::from_lit(60, 0));
-            }
+        if let Some(f) = f_wu_min
+            && f.is_defined_positive()
+        {
+            self.motion_status
+                .set_feed_rate(f / Real::from_lit(60, 0));
         }
         self.motion_status.get_feed_rate()
     }
@@ -1353,6 +1356,10 @@ impl MotionQueue {
             false => math::ONE,
         };
         let given = jog.coords.as_vector().selecting(hwa::CoordSel::motion_relevant_axis()) * scale;
+        let given = match jog.relative.unwrap_or(!self.motion_status.is_absolute_positioning()) {
+            true => given,
+            false => self.with_lift(given),
+        };
         // In the modal distance mode, as `schedule_move` takes the coordinates
         let p1_wu = match jog.relative {
             // A displacement while the modal mode is absolute: its target
@@ -1473,6 +1480,56 @@ impl MotionQueue {
         }
     }
 
+    /// The coordinates of a G-code move (in the current G90/G91 mode): an absolute Z with the lift
+    /// of the firmware retraction (see [Self::with_lift]). A relative one moves the lifted nozzle as
+    /// it is. The internal moves (a park, the raise of a probing) are from the position of the
+    /// nozzle, the lift included: not through here
+    #[inline]
+    fn lift_z(&self, p1_wu: TVector<Real>) -> TVector<Real> {
+        match self.motion_status.is_absolute_positioning() {
+            true => self.with_lift(p1_wu),
+            false => p1_wu,
+        }
+    }
+
+    /// The absolute coordinates of a G-code with the Z lift of the firmware retraction in effect
+    /// (`G10`, `M207 Z`) added to its Z, as Marlin: the nozzle stays lifted over a Z commanded while
+    /// retracted (a layer change, a travel between parts), and the recover (`G11`) lowers it to that
+    /// Z. Without it the recover lowered the nozzle a lift below the Z commanded: into the bed, or
+    /// the part
+    #[allow(unused_mut)]
+    fn with_lift(&self, mut absolute_wu: TVector<Real>) -> TVector<Real> {
+        #[cfg(all(feature = "with-firmware-retraction", feature = "with-z-axis"))]
+        if let Some(z) = absolute_wu.get_coord(hwa::CoordSel::Z)
+            && let Some(retracted) = self.motion_status.get_retracted()
+            && !retracted.z_hop.is_zero()
+        {
+            let (lifted, z_hop) = self.lifted(z, retracted.z_hop);
+            if z_hop != retracted.z_hop {
+                self.motion_status
+                    .set_retracted(Some(motion_control::Retracted { z_hop, ..retracted }));
+            }
+            absolute_wu.set_coord(hwa::CoordSel::Z, Some(lifted));
+        }
+        absolute_wu
+    }
+
+    /// `z` lifted by `z_hop`, and the lift that the top of the Z travel leaves room for (the soft
+    /// end-stops, see [Self::clip_to_travel]): what the recover takes back. The whole one would leave
+    /// the nozzle below `z`
+    #[cfg(all(feature = "with-firmware-retraction", feature = "with-z-axis"))]
+    fn lifted(&self, z: Real, z_hop: Real) -> (Real, Real) {
+        let whole = z + z_hop;
+        let clipped = self
+            .clip_to_travel(&TVector::new().with_coord(hwa::CoordSel::Z, Some(whole)))
+            .get_coord(hwa::CoordSel::Z)
+            .unwrap_or(whole);
+        match clipped < whole {
+            true => (clipped.max(z), (clipped - z).max(math::ZERO)),
+            false => (whole, z_hop),
+        }
+    }
+
     /// The E word of a move as a displacement from the logical extruder position, and the logical
     /// position it leaves (when given, in the current M82/M83 mode)
     fn extruder_target(&self, p1_wu: TVector<Real>) -> (Real, Option<Real>) {
@@ -1490,7 +1547,8 @@ impl MotionQueue {
     }
 
     /// A `G0`/`G1` over a bed that is not a plane, with the bed leveling: split where the straight
-    /// line of the motors would leave the mesh (see [motion_control::bed_mesh::BedMesh::splits]),
+    /// line of the motors would leave the mesh, as faded at its height (see
+    /// [motion_control::bed_mesh::BedMesh::splits]),
     /// as the arcs, the pieces as internal moves (the issuer gets the response of the last one), the
     /// extrusion shared by their length. `None`: not needed (planned as any move)
     #[cfg(feature = "with-mesh-leveling")]
@@ -1519,7 +1577,9 @@ impl MotionQueue {
         let xy = |p: &TVector<Real>| -> Option<[Real; 2]> {
             Some([p.get_coord(hwa::CoordSel::X)?, p.get_coord(hwa::CoordSel::Y)?])
         };
-        let splits = motion_control::bed_mesh::splits(xy(&p0_pos.world_pos)?, xy(&end)?);
+        // The logical Z of its ends: the correction fades with it
+        let z = |p: &TVector<Real>| p.get_coord(hwa::CoordSel::Z).unwrap_or(math::ZERO);
+        let splits = motion_control::bed_mesh::splits(xy(&p0_pos.world_pos)?, xy(&end)?, [z(&p0_pos.world_pos), z(&end)]);
         if splits.is_empty() {
             return None;
         }
@@ -1592,7 +1652,7 @@ impl MotionQueue {
                 _ => return Err(processing::CodeExecutionFailure::NotYetImplemented),
             };
         let (prepared, _e_target) =
-            self.prepare_move(mnemonic, action, p1_wu, f_wu_min, None, gc.order_num, gc.line_tag)?;
+            self.prepare_move(mnemonic, action, self.lift_z(p1_wu), f_wu_min, None, gc.order_num, gc.line_tag)?;
         #[cfg(feature = "with-e-axis")]
         if let Some(e) = _e_target {
             self.motion_status.set_logical_e(e);
@@ -1636,6 +1696,7 @@ impl MotionQueue {
     /// Plans a firmware retraction (G10) or recover (G11) according to M207/M208 settings. The
     /// recover gives back what the retraction took (its length and Z lift, as Marlin), plus the
     /// recover extra of M208. A retraction while retracted (or a recover while not) does nothing.
+    /// The lift stays over the Z commanded meanwhile (see [Self::with_lift]).
     /// A single move with its Z lift: the filament at the speed of `M207 F` (`M208 F`) and the
     /// retract acceleration (`M204 R`), as Marlin, the lift along (Marlin lifts after it).
     ///
@@ -1660,31 +1721,32 @@ impl MotionQueue {
             return Err(processing::CodeExecutionFailure::HomingRequired);
         }
         let cfg = self.motion_config.get_retraction();
-        let (e_delta, feed_rate, z_hop, state) = match retracted {
-            None => (
-                -cfg.length,
-                cfg.feed_rate,
-                cfg.z_hop,
-                Some(motion_control::Retracted {
-                    length: cfg.length,
-                    z_hop: cfg.z_hop,
-                }),
-            ),
-            Some(r) => (r.length + cfg.recover_extra, cfg.recover_feed_rate, -r.z_hop, None),
-        };
         #[allow(unused_mut)]
         let mut target_wu = TVector::new();
+        // The lift done, or taken back: of where the nozzle is (the lift of `G10` included in it)
         #[cfg(feature = "with-z-axis")]
-        if !z_hop.is_zero() {
-            target_wu.set_coord(
-                hwa::CoordSel::Z,
-                p0_pos
-                    .world_pos
-                    .get_coord(hwa::CoordSel::Z)
-                    .map(|z| z + z_hop),
-            );
-        }
-        let _ = z_hop;
+        let z = p0_pos.world_pos.get_coord(hwa::CoordSel::Z);
+        let (e_delta, feed_rate, state) = match retracted {
+            None => {
+                #[allow(unused_mut)]
+                let mut z_hop = math::ZERO;
+                #[cfg(feature = "with-z-axis")]
+                if let (Some(z), false) = (z, cfg.z_hop.is_zero()) {
+                    let (lifted, done) = self.lifted(z, cfg.z_hop);
+                    target_wu.set_coord(hwa::CoordSel::Z, Some(lifted));
+                    z_hop = done;
+                }
+                let state = motion_control::Retracted { length: cfg.length, z_hop };
+                (-cfg.length, cfg.feed_rate, Some(state))
+            }
+            Some(r) => {
+                #[cfg(feature = "with-z-axis")]
+                if let (Some(z), false) = (z, r.z_hop.is_zero()) {
+                    target_wu.set_coord(hwa::CoordSel::Z, Some(z - r.z_hop));
+                }
+                (r.length + cfg.recover_extra, cfg.recover_feed_rate, None)
+            }
+        };
         let result = self
             .schedule_displacement(
                 if retract { "G10" } else { "G11" },
@@ -1754,21 +1816,8 @@ impl MotionQueue {
         // The first and second axes of the plane, and the normal one (the linear axis of a helix)
         let (first, second, normal) = plane.axes();
         // The coordinate word of an axis (only those of the machine exist)
-        let word = |_axis: CoordSel| -> Option<Real> {
-            #[cfg(feature = "with-x-axis")]
-            if _axis == CoordSel::X {
-                return arc.coords.x;
-            }
-            #[cfg(feature = "with-y-axis")]
-            if _axis == CoordSel::Y {
-                return arc.coords.y;
-            }
-            #[cfg(feature = "with-z-axis")]
-            if _axis == CoordSel::Z {
-                return arc.coords.z;
-            }
-            None
-        };
+        let words = self.lift_z(arc.coords.as_vector());
+        let word = |axis: CoordSel| words.get_coord(axis);
 
         let start = p0_pos.world_pos;
         let origin = |axis: CoordSel| start.get_coord(axis).unwrap_or(math::ZERO);
@@ -1934,7 +1983,7 @@ impl MotionQueue {
         #[cfg(feature = "with-z-axis")]
         let z0 = start.get_coord(CoordSel::Z).unwrap_or(math::ZERO);
         #[cfg(feature = "with-z-axis")]
-        let z1 = resolve(bz.coords.z, z0);
+        let z1 = resolve(self.lift_z(bz.coords.as_vector()).z, z0);
 
         // The control polygon length is an upper bound of the curve length
         let dist = |ax: Real, ay: Real, bx: Real, by: Real| {
@@ -2059,10 +2108,10 @@ impl MotionQueue {
                 let clip_low = coord != hwa::CoordSel::Z;
                 #[cfg(not(feature = "with-z-axis"))]
                 let clip_low = true;
-                if clip_low {
-                    if let Some(low) = min.get_coord(coord) {
-                        clipped = clipped.max(low);
-                    }
+                if clip_low
+                    && let Some(low) = min.get_coord(coord)
+                {
+                    clipped = clipped.max(low);
                 }
                 if let Some(high) = max.get_coord(coord) {
                     clipped = clipped.min(high);
@@ -2377,7 +2426,8 @@ impl MotionQueue {
             (c.v_max, c.a_max, c.j_max)
         };
 
-        let move_result = if module_target_distance.is_negligible() {
+
+        if module_target_distance.is_negligible() {
             #[cfg(feature = "debug-motion")]
             hwa::info!(
                 "[MotionPlanner] order_num:{:?} L:{:?} Discarding plan. src: [{:?}], dest: [{:?}], vmax: [ {:?}, [{:?}] ]",
@@ -2443,7 +2493,7 @@ impl MotionQueue {
             hwa::debug!("speed_vector: {:?}", speed_vector.rdp(4));
             hwa::debug!("speed_rates: {:?}", speed_rate.rdp(4));
             hwa::debug!("speed_module: {:?}", module_target_speed.rdp(4));
-            return Ok(PreparedMove::Segment(segment_data));
+            Ok(PreparedMove::Segment(segment_data))
         } else {
             hwa::warn!(
                 "[MotionPlanner] order_num:{:?} L:{:?} Bad plan. src: [{:?}], dest: [{:?}], vmax: [ {:?}, [{:?}] ]",
@@ -2455,8 +2505,7 @@ impl MotionQueue {
                 speed_vector
             );
             Err(processing::CodeExecutionFailure::ERR)
-        };
-        move_result
+        }
     }
 
     /// What a homing of the `requested` axes does (see [motion_control::HomingPlan]), from the

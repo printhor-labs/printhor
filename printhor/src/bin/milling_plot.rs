@@ -730,7 +730,7 @@ async fn run_job(c: &instrumentation::machinery::SplotContext, job: &MillingJob,
                                 t = t_window_start + dt;
                                 v_window_start = v_window_end;
                             }
-                            let mut pos = current.clone();
+                            let mut pos = current;
                             pos.update_from_space_coordinates(&segment.dest_pos);
                             motion_planner.motion_status().update_current_position(order_num, &pos);
                         }
@@ -835,22 +835,22 @@ fn windows(samples: &[Sample], window: f64) -> Vec<Window> {
     type Measure = ((f64, f64), f64, f64, f64, f64, f64, f64);
     let mut current: Option<Measure> = None;
     let flush = |current: &mut Option<Measure>, windows: &mut Vec<Window>, s: f64, stroke: u32| {
-        if let Some((from, length, passes, nominal, t, x, y)) = current.take() {
-            if nominal > 0.0 {
-                windows.push(Window {
-                    s,
-                    length,
-                    t,
-                    x,
-                    y,
-                    from,
-                    stroke,
-                    relative: match passes > 0.0 {
-                        true => 100.0 * nominal / passes,
-                        false => f64::INFINITY,
-                    },
-                });
-            }
+        if let Some((from, length, passes, nominal, t, x, y)) = current.take()
+            && nominal > 0.0
+        {
+            windows.push(Window {
+                s,
+                length,
+                t,
+                x,
+                y,
+                from,
+                stroke,
+                relative: match passes > 0.0 {
+                    true => 100.0 * nominal / passes,
+                    false => f64::INFINITY,
+                },
+            });
         }
     };
     for sample in samples {

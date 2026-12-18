@@ -213,7 +213,7 @@ async fn perf_bench_chaining() {
     let n = (hwa::Contract::SEGMENT_QUEUE_SIZE as usize).min(20);
     let make_rb = || {
         let mut rb = RingBuffer::new();
-        for k in 0..n {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(n) {
             let a = 0.05 * k as f32;
             let (ux, uy) = (a.cos(), a.sin());
             let seg = Segment {
@@ -240,7 +240,7 @@ async fn perf_bench_chaining() {
                 constraints: constraints(),
                 speed_target_su_s: Real::from_f32(200.0),
             };
-            rb.data[k] = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
+            *entry = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
         }
         rb.used = n as u8;
         rb.head = 0;

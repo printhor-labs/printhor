@@ -645,10 +645,6 @@ export async function prompt_install() {
   return choice.outcome === "accepted";
 }
 
-export function is_standalone() {
-  return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-}
-
 /// Asks the browser not to evict this origin's storage (the saved workspace)
 export async function persist_storage() {
   if (navigator.storage && navigator.storage.persist) {
@@ -864,10 +860,6 @@ export function set_local_number(key, value) {
 export function root_px(name) {
   const value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
   return Number.isFinite(value) ? value : 0;
-}
-
-export function is_narrow() {
-  return window.matchMedia("(max-width: 760px)").matches;
 }
 
 /// The page runs on a phone (not on a tablet or a computer, whatever the size of the window): the
@@ -1301,10 +1293,6 @@ export function sim_restart() {
   if (!sim.bytes) return;
   sim_terminate();
   sim_spawn();
-}
-
-export function sim_running() {
-  return sim.worker !== null;
 }
 
 /// Bytes for a serial port of the simulator (0: USB, 1, 2)
