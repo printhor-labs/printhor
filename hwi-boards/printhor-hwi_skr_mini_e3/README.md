@@ -110,9 +110,9 @@ they are powered (micro-steps, interpolation, run and hold current), the configu
 verify it (`TMC_INIT_VERIFY`), and checked periodically while the machine is idle: the motion waits
 for healthy drivers. `M907` sets the run current (mA RMS) right away; `M503`/`M500` keep it.
 
-### Step engine (`step-engine-dma`, experimental)
+### Step engine (`step-engine-dma`)
 
-Not run on the board yet. With `step-engine-dma`, each motor plays its steps from a ring of absolute
+Validated on the board. With `step-engine-dma`, each motor plays its steps from a ring of absolute
 times (its **step stream**), instead of the step ticker's interrupt on every tick (see
 `src/board_stm32g0/step_engine.rs` and `srk_timer_engine_opt.md`). The DMA of the STM32G0 cannot
 write the GPIO ports, so the STEP pins become outputs of two timers that run free, in lockstep

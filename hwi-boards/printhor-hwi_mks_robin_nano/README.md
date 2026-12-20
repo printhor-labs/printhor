@@ -112,7 +112,7 @@ up, and at 19200 (Marlin's) the software UART misreads replies every few seconds
 | Y      | PE0  | PB9  | PE1  | PD7  | PD2             |                                |
 | Z      | PB5  | PB4  | PB8  | PD4  | PC8             |                                |
 | E0     | PD6  | PD3  | PB3  | PD9  | PC4             | PC4 is Marlin's Z max          |
-| E1     | PD15 | PA1  | PA3  | PD8  | PE7             | the second extruder (`NUM_EXTRUDERS=2`, Incubation) |
+| E1     | PD15 | PA1  | PA3  | PD8  | PE7             | the second extruder (`NUM_EXTRUDERS=2`, Testing) |
 
 Other functions:
 

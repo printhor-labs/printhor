@@ -65,7 +65,7 @@ the board crate (`printhor-hwi_xxx?/with-...`).
   [MESH_LEVELING.md](MESH_LEVELING.md)), `with-firmware-retraction` (`G10`/`G11`, `M207`/`M208`; on
   in the FDM profiles).
 - **Peripherals**: `with-serial-usb`, `with-serial-port-1/2`, `with-endstops`, `with-homing`, `with-hot-end`, `with-hot-bed`,
-  `with-chamber` (heated chamber, Incubation: native and MKS Robin Nano V3.1), `with-fan-layer`, `with-fan-extra-1`, `with-probe`, `with-laser-or-spindle`, `with-coolant`, `with-sd-card`, `with-print-job`,
+  `with-chamber` (heated chamber, Testing: native and MKS Robin Nano V3.1), `with-fan-layer`, `with-fan-extra-1`, `with-probe`, `with-laser-or-spindle`, `with-coolant`, `with-sd-card`, `with-print-job`,
   `with-trinamic`, `with-eeprom`, `with-ps-on` (with `with-ps-on-default-on`, a default of every board, the power
   supply is switched on at boot: `ATX_ON` without an `M80`; `M81`/`M80` as usual)...
 - **Precision**: `float-point-f32-impl` (the MCU boards), `fixed-point-i64-impl` (Q31.32, the native
@@ -101,7 +101,7 @@ homing...) are build-time environment variables read with `const_env`: see the `
 `.cargo/config.toml` and each board README. Cargo does not rebuild when they change: touch the
 board `mod.rs` or use another `--target-dir`.
 
-The number of extruders is one of them, `NUM_EXTRUDERS` (1 by default; Incubation beyond), and an
+The number of extruders is one of them, `NUM_EXTRUDERS` (1 by default; Testing beyond), and an
 exception: the `build.rs` of `printhor-hwa-common`, of the firmware and of the boards that drive
 more than one set `cfg(multi_extruder)` when it is above 1 (and cargo rebuilds them when it
 changes). The code of the extra extruders (their hot-ends, `T<n>`, the `T`/`E` words, the extra

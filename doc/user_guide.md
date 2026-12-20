@@ -55,7 +55,7 @@ Cargo does not rebuild when one of them changes: touch the board `mod.rs` (or bu
 Everything else (steps per mm, speeds, accelerations, offsets, PID constants...) can be changed at
 run time and stored, see below.
 
-### Several extruders (Incubation)
+### Several extruders (Testing)
 
 `NUM_EXTRUDERS` (1 by default) is the number of extruders: an E motor and a hot-end each. It needs
 a board with the drivers and heaters for them: the MKS Robin Nano V3.1 drives 2 (E1, with its

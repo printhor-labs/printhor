@@ -1,6 +1,6 @@
 [package]
 name = "printhor-hwa-common"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Carlos Barrales Ruiz <cbruiz@gmail.com>"]
 description = "Printhor hardware abstraction layer: common contract and machinery"
@@ -65,7 +65,7 @@ with-arcs = []
 with-beziers = []
 with-hot-end = ["embedded-hal-0"]
 with-hot-bed = ["embedded-hal-0"]
-# A heated chamber: its heater and thermistor (Incubation)
+# A heated chamber: its heater and thermistor (Testing)
 with-chamber = ["embedded-hal-0"]
 with-sd-card = ["async-gcode", "embedded-sdmmc", "heapless"]
 with-print-job = []
@@ -114,7 +114,7 @@ with-w-axis = []
 
 [dependencies]
 printhor-hwa-common-macros = { version = "0.1.0", default-features = false, path = "../printhor-hwa-common-macros" }
-printhor-hwa-utils = { version = "0.1.0",  default-features = false, path = "../printhor-hwa-utils", features = [] }
+printhor-hwa-utils = { version = "0.2.0",  default-features = false, path = "../printhor-hwa-utils", features = [] }
 const_env = { version = "0.1.5"}
 
 fixed = { version = "1.31", optional = true, default-features = false }

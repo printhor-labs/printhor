@@ -1040,7 +1040,7 @@ mod klipper {
         if extruders > 1 {
             m.set("NUM_EXTRUDERS", None, extruders.to_string(), format!("[extruder{}]", extruders - 1));
             m.note(crate::t!(
-                "{n} extruders (Incubation in printhor): the extra ones take the settings of [extruder] (max temperature, current) but their thermistor and PID (T1 to T3), and only some boards drive them.",
+                "{n} extruders (Testing in printhor): the extra ones take the settings of [extruder] (max temperature, current) but their thermistor and PID (T1 to T3), and only some boards drive them.",
                 n = extruders
             ));
         }
@@ -1987,7 +1987,7 @@ mod marlin {
         if extruders > 1.0 {
             m.set_num("NUM_EXTRUDERS", None, extruders, defv(&d, "EXTRUDERS"));
             m.note(crate::t!(
-                "{n} extruders (Incubation in printhor): the extra ones take the settings of the first one (temperatures, PID, current), and only some boards drive them.",
+                "{n} extruders (Testing in printhor): the extra ones take the settings of the first one (temperatures, PID, current), and only some boards drive them.",
                 n = extruders
             ));
         }

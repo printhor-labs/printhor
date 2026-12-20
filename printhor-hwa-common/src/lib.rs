@@ -108,7 +108,7 @@ compile_error!("with-sd-card needs the bus of the SD card of the board: `sd-card
 pub use crate::math::CoordSel;
 pub use event_bus_channel::*;
 
-/// The extruders of the machine (Incubation beyond one): an E motor each, and a hot-end each with
+/// The extruders of the machine (Testing beyond one): an E motor each, and a hot-end each with
 /// `with-hot-end`, `T<n>` selecting the one that extrudes. A build-time parameter rather than a
 /// feature: more than one sets `cfg(multi_extruder)` (see `build.rs`), so that their code is not
 /// even compiled with one, the default. At most the drivers and heaters of the board

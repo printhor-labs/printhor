@@ -198,7 +198,7 @@ label = "Extruders"
 group = "dynamics"
 min = 1
 max = 4
-help = "The extruders of the machine (Incubation beyond one): an E motor and a hot-end each, T0, T1... selecting the one that extrudes (M104/M109 T, M301 E, M303 E<n>, M105 T0:/T1:). On the boards with the drivers and heaters for them: the MKS Robin Nano V3.1 (2: the E1 socket, HE1 and TH2, instead of the chamber or the coolant) and the native simulator (4); 1 on the others. With one, the extra code is not even built: nothing changes. The position, the flow (M221), the pressure advance and the firmware retraction are shared by every extruder, and the nozzle offsets are the slicer's."
+help = "The extruders of the machine (Testing beyond one): an E motor and a hot-end each, T0, T1... selecting the one that extrudes (M104/M109 T, M301 E, M303 E<n>, M105 T0:/T1:). On the boards with the drivers and heaters for them: the MKS Robin Nano V3.1 (2: the E1 socket, HE1 and TH2, instead of the chamber or the coolant) and the native simulator (4); 1 on the others. With one, the extra code is not even built: nothing changes. The position, the flow (M221), the pressure advance and the firmware retraction are shared by every extruder, and the nozzle offsets are the slicer's."
 
 [params.DEFAULT_RETRACT_LENGTH_MM]
 label = "Firmware retraction length"

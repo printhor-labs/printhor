@@ -283,7 +283,7 @@ fn ExtrudersPicker() -> impl IntoView {
             let note = match max {
                 1 => t!("This board drives one extruder."),
                 _ => t!(
-                    "Up to {max} on this board (Incubation beyond one): T0, T1... with an E driver and a hot-end each. The thermistor and the PID of each hot-end: Parameters, Heaters and thermistors.",
+                    "Up to {max} on this board (Testing beyond one): T0, T1... with an E driver and a hot-end each. The thermistor and the PID of each hot-end: Parameters, Heaters and thermistors.",
                     max = max
                 ),
             };

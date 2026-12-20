@@ -1,8 +1,8 @@
 {
   "schema": 2,
   "source": {
-    "version": "0.1.0",
-    "git_rev": "c58f05088bac6a16cbf01a5fabfc4ead095d31b9",
+    "version": "0.2.0",
+    "git_rev": "737aef8e073f837258d14365a30b1e50e288ccb1",
     "dirty": true
   },
   "boards": [
@@ -677,7 +677,7 @@
       "mcu": "WebAssembly",
       "core": "wasm32, in this browser",
       "target": "wasm32-unknown-unknown",
-      "status": "incubation",
+      "status": "functional",
       "crate_name": "printhor-hwi_wasm",
       "board_features": [
         "wasm"
@@ -943,7 +943,7 @@
     },
     {
       "name": "with-chamber",
-      "description": "Heated chamber (Incubation): a heater and a thermistor for the air of the enclosure, M141/M191 (set, wait), M105 `C:`, M303 E-2 (autotune), M309 (PID). On the boards with a spare heater output and thermistor: the native simulator, the MKS Robin Nano V3.1 (HE1 + TH2)",
+      "description": "Heated chamber (Testing): a heater and a thermistor for the air of the enclosure, M141/M191 (set, wait), M105 `C:`, M303 E-2 (autotune), M309 (PID). On the boards with a spare heater output and thermistor: the native simulator, the MKS Robin Nano V3.1 (HE1 + TH2)",
       "group": "thermal",
       "conflicts": []
     },
@@ -9595,7 +9595,7 @@
       "label": "Extruders",
       "unit": null,
       "advanced": false,
-      "help": "The extruders of the machine (Incubation beyond one): an E motor and a hot-end each, T0, T1... selecting the one that extrudes (M104/M109 T, M301 E, M303 E<n>, M105 T0:/T1:). On the boards with the drivers and heaters for them: the MKS Robin Nano V3.1 (2: the E1 socket, HE1 and TH2, instead of the chamber or the coolant) and the native simulator (4); 1 on the others. With one, the extra code is not even built: nothing changes. The position, the flow (M221), the pressure advance and the firmware retraction are shared by every extruder, and the nozzle offsets are the slicer's.",
+      "help": "The extruders of the machine (Testing beyond one): an E motor and a hot-end each, T0, T1... selecting the one that extrudes (M104/M109 T, M301 E, M303 E<n>, M105 T0:/T1:). On the boards with the drivers and heaters for them: the MKS Robin Nano V3.1 (2: the E1 socket, HE1 and TH2, instead of the chamber or the coolant) and the native simulator (4); 1 on the others. With one, the extra code is not even built: nothing changes. The position, the flow (M221), the pressure advance and the firmware retraction are shared by every extruder, and the nozzle offsets are the slicer's.",
       "min": 1.0,
       "max": 4.0,
       "config_default": null,
@@ -9606,7 +9606,7 @@
           "line": 118,
           "cfg": "feature = \"with-e-axis\"",
           "default": "1",
-          "docs": "The extruders of the machine (Incubation beyond one): an E motor each, and a hot-end each with\n`with-hot-end`, `T<n>` selecting the one that extrudes. A build-time parameter rather than a\nfeature: more than one sets `cfg(multi_extruder)` (see `build.rs`), so that their code is not\neven compiled with one, the default. At most the drivers and heaters of the board\n([HwiContract::MAX_EXTRUDERS]). Only with an E axis."
+          "docs": "The extruders of the machine (Testing beyond one): an E motor each, and a hot-end each with\n`with-hot-end`, `T<n>` selecting the one that extrudes. A build-time parameter rather than a\nfeature: more than one sets `cfg(multi_extruder)` (see `build.rs`), so that their code is not\neven compiled with one, the default. At most the drivers and heaters of the board\n([HwiContract::MAX_EXTRUDERS]). Only with an E axis."
         }
       ]
     },
@@ -9727,7 +9727,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/processing/gcode_processor.rs",
-          "line": 4406,
+          "line": 4421,
           "cfg": "all(feature = \"with-ps-on\", not(test))",
           "default": "500",
           "docs": "Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before\nconfiguring the drivers (Marlin's `PSU_POWERUP_DELAY`). Overridable at build time"
