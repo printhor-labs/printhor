@@ -148,13 +148,13 @@ pub async fn task_defer(
                             processor.write(channel, msg.as_str()).await;
                             // Then the answers held behind it
                             #[cfg(grbl_replies)]
-                            processing::grbl::replies::answer_deferred(&processor, channel, msg.as_str()).await;
+                            processing::grbl::replies::answer_deferred(&processor, channel, _order_num, msg.as_str()).await;
                         }
                         else {
                             #[cfg(not(grbl_replies))]
                             processor.write_ok(channel).await;
                             #[cfg(grbl_replies)]
-                            processing::grbl::replies::answer_deferred(&processor, channel, "ok\n").await;
+                            processing::grbl::replies::answer_deferred(&processor, channel, _order_num, "ok\n").await;
                         }
                     }
                 }

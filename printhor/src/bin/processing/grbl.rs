@@ -780,7 +780,9 @@ impl GCodeProcessor {
 /// their answers when `task_defer` writes them (`answer_deferred`): an answer counted first (the
 /// command was done before its result was seen) is the answer of the deferred command being
 /// reported. A halted machine (the alarm) may never answer them (a heating wait): `release` lets
-/// the answers held go out
+/// the answers held go out. The answers it gave up may come all the same, late (the moves stopped
+/// complete theirs): written, but not counted again. Counted twice, every deferred command after
+/// them would be taken as already answered, and nothing held behind it
 #[cfg(grbl_replies)]
 pub(crate) mod replies {
     use crate::hwa;
@@ -807,6 +809,10 @@ pub(crate) mod replies {
         /// The deferred commands reported and their answers written so far (wrapping)
         deferred: u8,
         answered: u8,
+        /// The order number of the last deferred command reported
+        last_deferred: u32,
+        /// The order number of the last deferred command whose answer was given up (`release`)
+        released: Option<u32>,
         /// A task is writing the answers held (one at a time, so they keep their order)
         flushing: bool,
         held: [Held; CAPACITY],
@@ -819,6 +825,8 @@ pub(crate) mod replies {
             Self {
                 deferred: 0,
                 answered: 0,
+                last_deferred: 0,
+                released: None,
                 flushing: false,
                 held: [Held { after: 0, code: 0 }; CAPACITY],
                 head: 0,
@@ -829,6 +837,33 @@ pub(crate) mod replies {
         /// Whether a deferred answer is due
         fn pending(&self) -> bool {
             self.deferred.wrapping_sub(self.answered) as i8 > 0
+        }
+
+        /// The command `order_num` was deferred
+        fn defer(&mut self, order_num: u32) {
+            self.deferred = match self.answered.wrapping_sub(self.deferred) as i8 > 0 {
+                // Already answered (done before its result was seen)
+                true => self.answered,
+                false => self.deferred.wrapping_add(1),
+            };
+            self.last_deferred = order_num;
+        }
+
+        /// The answer of the deferred command `order_num` is written: counted, unless it was given
+        /// up (the commands of a channel are numbered in order)
+        fn answer(&mut self, order_num: u32) {
+            let late = self.released.is_some_and(|last| last.wrapping_sub(order_num) as i32 >= 0);
+            if !late {
+                self.answered = self.answered.wrapping_add(1);
+            }
+        }
+
+        /// Gives up the deferred answers due
+        fn give_up(&mut self) {
+            if self.pending() {
+                self.answered = self.deferred;
+                self.released = Some(self.last_deferred);
+            }
         }
 
         /// The first answer held, when it can be written. Otherwise, the writing ends
@@ -906,27 +941,21 @@ pub(crate) mod replies {
         }
     }
 
-    /// A command of `channel` was deferred: its answer comes later (`answer_deferred`)
-    pub(crate) fn deferred(channel: CommChannel) {
-        with(channel, |r| {
-            r.deferred = match r.answered.wrapping_sub(r.deferred) as i8 > 0 {
-                // Already answered (done before its result was seen)
-                true => r.answered,
-                false => r.deferred.wrapping_add(1),
-            };
-        });
+    /// The command `order_num` of `channel` was deferred: its answer comes later (`answer_deferred`)
+    pub(crate) fn deferred(channel: CommChannel, order_num: u32) {
+        with(channel, |r| r.defer(order_num));
     }
 
-    /// Writes the answer of a deferred command (`msg`), then the answers held that it lets go (by
-    /// the defer task: the motion or the heaters only)
+    /// Writes the answer (`msg`) of the deferred command `order_num`, then the answers held that it
+    /// lets go (by the defer task: the motion or the heaters only)
     #[cfg(any(feature = "with-motion", feature = "with-hot-end", feature = "with-hot-bed"))]
-    pub(crate) async fn answer_deferred(processor: &GCodeProcessor, channel: CommChannel, msg: &str) {
+    pub(crate) async fn answer_deferred(processor: &GCodeProcessor, channel: CommChannel, order_num: u32, msg: &str) {
         // After the answers held due before it: those being written by another task
         while with(channel, |r| {
             if r.flushing {
                 return false;
             }
-            r.answered = r.answered.wrapping_add(1);
+            r.answer(order_num);
             r.flushing = true;
             true
         }) == Some(false)
@@ -950,9 +979,7 @@ pub(crate) mod replies {
         ] {
             // Written here unless another task is writing them (it goes on with these)
             let writes = with(channel, |r| {
-                if r.pending() {
-                    r.answered = r.deferred;
-                }
+                r.give_up();
                 let writes = !r.flushing && r.len > 0;
                 r.flushing |= writes;
                 writes
@@ -978,5 +1005,59 @@ pub(crate) mod replies {
             processor.write_unordered(channel, line.as_str()).await;
         }
         FLUSHED.signal(());
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A deferred command (a dwell, a move waiting for a slot) holds the answers of the next
+        /// lines until it is answered, whether its answer or its result is seen first
+        fn holds_the_next_answers(r: &mut Replies, order_num: u32) {
+            r.defer(order_num);
+            assert!(r.pending(), "the command {} holds nothing", order_num);
+            r.answer(order_num);
+            assert!(!r.pending(), "the command {} was answered", order_num);
+            // Done before its result was seen
+            r.answer(order_num + 1);
+            r.defer(order_num + 1);
+            assert!(!r.pending(), "the command {} was answered before", order_num + 1);
+        }
+
+        /// M112 gives up the answer of a move waiting for a slot, which the stop completes all the
+        /// same, once given up: the deferred commands after it hold the answers as before
+        #[test]
+        fn a_late_answer_given_up_is_not_counted_twice() {
+            let mut r = Replies::new();
+            holds_the_next_answers(&mut r, 1);
+            r.defer(10);
+            r.defer(12);
+            r.give_up();
+            assert!(!r.pending());
+            r.answer(10);
+            r.answer(12);
+            holds_the_next_answers(&mut r, 20);
+            holds_the_next_answers(&mut r, 30);
+        }
+
+        /// The answer given up never comes (a heating wait)
+        #[test]
+        fn an_answer_given_up_that_never_comes_is_not_awaited() {
+            let mut r = Replies::new();
+            r.defer(10);
+            r.give_up();
+            holds_the_next_answers(&mut r, 20);
+        }
+
+        /// Nothing due: nothing given up (the answer came before the halt)
+        #[test]
+        fn nothing_is_given_up_once_answered() {
+            let mut r = Replies::new();
+            r.defer(10);
+            r.answer(10);
+            r.give_up();
+            assert_eq!(r.released, None);
+            holds_the_next_answers(&mut r, 20);
+        }
     }
 }

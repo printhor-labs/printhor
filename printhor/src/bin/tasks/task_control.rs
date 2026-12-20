@@ -1034,7 +1034,7 @@ async fn report(
         Ok(processing::CodeExecutionSuccess::DEFERRED(_)) => {
             // Its answer comes later: the answers of the next lines are held behind it
             #[cfg(grbl_replies)]
-            processing::grbl::replies::deferred(channel);
+            processing::grbl::replies::deferred(channel, gc.order_num);
             #[cfg(feature = "trace-commands")]
             {
                 hwa::debug!("Control not sending (deferred)");
