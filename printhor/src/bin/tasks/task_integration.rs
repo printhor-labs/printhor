@@ -2659,10 +2659,13 @@ pub async fn task_integration(
         ensure!(out.contains("Not SD printing"), "no M27 auto-report while halted", out);
         let out = serial_exchange("M27 S0\n").await;
         ensure!(out.contains("ok"), "M27 S0 failed", out);
-        // A job is not started while halted (it would start at M999)
+        // A job is not started while halted (it would start at M999): refused as any command then,
+        // answered with an `ok` (a BTT TFT pops each error up) or, with the GRBL replies, GRBL's
+        // `error:9` (locked by the alarm)
         let out = serial_exchange("M24\n").await;
+        let refused = if cfg!(grbl_replies) { "error:9" } else { "ok" };
         ensure!(
-            out.contains("ok") && !out.contains("Print job resumed") && !event_bus.has_flags(EventFlags::JOB_PRINTING).await,
+            out.contains(refused) && !out.contains("Print job resumed") && !event_bus.has_flags(EventFlags::JOB_PRINTING).await,
             "M24 accepted while halted",
             out
         );
