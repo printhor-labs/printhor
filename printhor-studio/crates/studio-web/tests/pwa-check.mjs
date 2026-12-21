@@ -1368,8 +1368,9 @@ try {
 
   // 7d. The calibration tests against the simulator: the test profile (the configuration has
   // pressure advance and input shaping, the simulator's firmware does not), the board check before a
-  // print, a validation of the retraction without the firmware's, with volumetric E words,
-  // cancelled at its first retraction, and a max flow above the M200 L the board takes
+  // print, a validation of the retraction without the firmware's, with volumetric E words (taken
+  // explicitly: the configuration boots without them), cancelled at its first retraction, and a max
+  // flow above the M200 L the board takes
   if (simPath) {
     await evaluate("location.hash = '#/tests'");
     await waitFor("document.getElementById('section-profile') && document.getElementById('tests-disconnect')", 10000);
@@ -1400,9 +1401,9 @@ try {
     await click("document.getElementById('tests-read-board')");
     await waitFor("![...document.querySelectorAll('#section-profile tbody tr')].some(r => r.cells[2].textContent.includes('Not read'))", 15000);
     const boardColumn = await evaluate("[...document.querySelectorAll('#section-profile tbody tr')].map(r => r.cells[2].textContent).join(' | ')");
-    // (the layer fan, last, is not in M503)
+    // (the layer fan, last, is not in M503; the volumetric extrusion off, as printhor boots)
     expect("the board's settings: no pressure advance nor input shaping in its firmware", boardColumn,
-      /^Its firmware lacks it \| M200 S1 D1\.75 L0 \| M207 S[\d.]+ F[\d.]+ Z[\d.]+ \| Its firmware lacks it \| Not reported \(M503\)$/.test(boardColumn)
+      /^Its firmware lacks it \| M200 S0 D1\.75 L0 \| M207 S[\d.]+ F[\d.]+ Z[\d.]+ \| Its firmware lacks it \| Not reported \(M503\)$/.test(boardColumn)
         && (await evaluate("document.querySelectorAll('#section-profile tbody .field-error').length")) === 2);
     await evaluate("document.getElementById('section-profile').scrollIntoView({ block: 'start' })");
     await sleep(300);
@@ -1416,7 +1417,14 @@ try {
       !(await evaluate("!!document.getElementById('tests-cancel')")) && !simSent.join("").includes("M140 S60"));
     // Left out of the profile: no error, the pressure advance test not available
     for (const f of ["pressure-advance", "input-shaping", "firmware-retraction"]) await click(`document.getElementById('tests-profile-${f}')`);
+    // The volumetric extrusion only when taken: as the configuration boots (off) until then, taken
+    // here for the validation below
+    const volumetricTaken = "document.getElementById('tests-profile-volumetric').checked";
+    expect("the volumetric extrusion left out until taken (the configuration boots without it)", await evaluate(volumetricTaken),
+      (await evaluate(volumetricTaken)) === false && !(await evaluate("document.getElementById('tests-profile-volumetric').disabled")));
+    await click("document.getElementById('tests-profile-volumetric')");
     await sleep(300);
+    expect("taken explicitly", await evaluate(volumetricTaken), (await evaluate(volumetricTaken)) === true);
     expect("left out: no board error, the failure of the print cleared", (await evaluate(boardErrors)) || "(none)",
       !(await evaluate("!!document.querySelector('#section-flow .field-error')")));
     expect("the pressure advance test needs it in the profile", await evaluate("document.querySelector('#section-pressure-advance .field-error')?.textContent"),
@@ -1486,7 +1494,7 @@ try {
     await waitFor("[...document.querySelectorAll('#tests-retraction-validation .verify-note')].some(n => n.textContent.includes('Cancelled'))", 30000);
     const cancelled = simSent.slice(sentBefore).join("").split("M410").pop();
     expect("cancelled: stopped, off, the board's settings back", cancelled.trim().split("\n").join(" · "),
-      /M104 S0/.test(cancelled) && /M140 S0/.test(cancelled) && /M221 S100/.test(cancelled) && /M200 S1 D1\.75/.test(cancelled));
+      /M104 S0/.test(cancelled) && /M140 S0/.test(cancelled) && /M221 S100/.test(cancelled) && /M200 S0 D1\.75/.test(cancelled));
     // Before that: the probe stowed (with one), Z raised 10 mm, the bed presented (X min, Y max)
     const park = /(M402\n)?G91\nG0 Z10 F600\nG90\nG0 X[\d.]+ Y[\d.]+ F\d+\n/.exec(cancelled);
     expect("cancelled: Z raised and the bed presented before turning off", park?.[0].trim().split("\n").join(" · ") ?? "(none)",

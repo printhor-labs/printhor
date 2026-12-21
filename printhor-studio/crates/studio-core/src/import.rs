@@ -2218,12 +2218,14 @@ mod marlin {
         if let Some(v) = d.num("DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT").filter(|_| d.enabled("VOLUMETRIC_EXTRUDER_LIMIT")) {
             m.set_num("DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT", None, v, defv(&d, "DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT"));
         }
-        // Volumetric extrusion from the boot: Marlin's is off unless VOLUMETRIC_DEFAULT_ON (and
-        // NO_VOLUMETRICS leaves M200 out). Without it the G-code in filament lengths prints as there
+        // Volumetric extrusion (M200), unless NO_VOLUMETRICS leaves it out. Off at boot, as
+        // printhor's, unless VOLUMETRIC_DEFAULT_ON (the same parameter)
         if m.purpose == Purpose::Fdm {
-            match d.enabled("VOLUMETRIC_DEFAULT_ON") && !d.enabled("NO_VOLUMETRICS") {
-                true => m.feature("with-volumetric-extrusion", true, def("VOLUMETRIC_DEFAULT_ON", "")),
-                false => m.feature("with-volumetric-extrusion", false, crate::t!("VOLUMETRIC_DEFAULT_ON not enabled")),
+            if d.enabled("NO_VOLUMETRICS") {
+                m.feature("with-volumetric-extrusion", false, def("NO_VOLUMETRICS", ""));
+            } else if d.enabled("VOLUMETRIC_DEFAULT_ON") {
+                m.feature("with-volumetric-extrusion", true, def("VOLUMETRIC_DEFAULT_ON", ""));
+                m.set("VOLUMETRIC_DEFAULT_ON", None, bool_text(true), def("VOLUMETRIC_DEFAULT_ON", ""));
             }
         }
         thermistor(&mut m, &d, "TEMP_SENSOR_0", "HOTEND0", Heater::HotEnd);
@@ -3541,6 +3543,21 @@ gcode:
         assert_eq!(value(&marlin(&format!("{MARLIN}\n{default}\n")), "DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT", None), None);
         let on = marlin(&format!("{MARLIN}\n#define VOLUMETRIC_EXTRUDER_LIMIT\n{default}\n"));
         assert_eq!(value(&on, "DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT", None), Some("12.5"));
+    }
+
+    /// The volumetric extrusion: `M200` unless `NO_VOLUMETRICS`, on at boot only with
+    /// `VOLUMETRIC_DEFAULT_ON` (as printhor's, off by default)
+    #[test]
+    fn marlin_volumetric_default_on() {
+        let catalog = real_catalog();
+        let marlin = |text: &str| parse(&catalog, &[file("Configuration.h", text)]).unwrap();
+        let feature = |m: &Machine| m.features.iter().find(|f| f.feature == "with-volumetric-extrusion").map(|f| f.on);
+        let plain = marlin(MARLIN);
+        assert_eq!((feature(&plain), value(&plain, "VOLUMETRIC_DEFAULT_ON", None)), (None, None));
+        let on = marlin(&format!("{MARLIN}\n#define VOLUMETRIC_DEFAULT_ON\n"));
+        assert_eq!((feature(&on), value(&on, "VOLUMETRIC_DEFAULT_ON", None)), (Some(true), Some("true")));
+        let none = marlin(&format!("{MARLIN}\n#define NO_VOLUMETRICS\n#define VOLUMETRIC_DEFAULT_ON\n"));
+        assert_eq!((feature(&none), value(&none, "VOLUMETRIC_DEFAULT_ON", None)), (Some(false), None));
     }
 
     /// The extruders: Marlin's `EXTRUDERS`, Klipper's `[extruder1]`...: `NUM_EXTRUDERS`

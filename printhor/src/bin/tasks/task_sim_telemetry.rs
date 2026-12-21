@@ -70,24 +70,17 @@ async fn hard_limit(processor: &GCodeProcessor, limit: printhor_hwi_wasm::simula
         Axis::Y => "Y",
         Axis::Z => "Z",
     };
-    let bound = if limit.at_max { "maximum" } else { "minimum" };
-    let reason = format!("Hard limit: {} beyond its {} (simulator)", axis, bound);
-    processor.halt(&reason).await;
+    let reason = crate::processing::HaltReason::HardLimit { axis, at_max: limit.at_max };
+    processor.halt(reason).await;
     if known {
         keep_position(processor, homed);
     }
+    // The alert of `GCodeProcessor::emergency_stop`
     #[cfg(not(grbl_replies))]
-    {
-        // The messages of `GCodeProcessor::emergency_stop`
-        processor.write_all("Error:").await;
-        processor.write_all(&reason).await;
-        processor.write_all("\nError:Printer halted. kill() called!\n").await;
-    }
+    processor.alert_halt().await;
     #[cfg(grbl_replies)]
-    {
-        processor.write_all("ALARM:1\n[MSG:").await;
-        processor.write_all(&reason).await;
-        processor.write_all(". '$X' to unlock]\n").await;
+    if crate::processing::halt::take_alert() {
+        processor.write_all(&format!("ALARM:1\n[MSG:{}. '$X' to unlock]\n", reason)).await;
     }
 }
 

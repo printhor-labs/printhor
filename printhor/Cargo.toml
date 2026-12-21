@@ -58,13 +58,12 @@ with-firmware-retraction = ["with-motion", "with-e-axis"]
 # its speed, K seconds of the filament feed (M900 K<seconds>, M572 S<seconds>; 0.5 s by default,
 # DEFAULT_PRESSURE_ADVANCE_K, 0 turns it off). Requires with-e-axis. See motion::pressure_advance
 with-pressure-advance = []
-# Volumetric extrusion (Marlin's VOLUMETRIC_EXTRUSION with VOLUMETRIC_DEFAULT_ON): the E words are
-# volumes (mm³) from the boot, with the filament diameter DEFAULT_FILAMENT_DIAMETER_MM (1.75 mm), as
-# PrusaSlicer writes them with use_volumetric_e (without M200); M200 D/S/L changes it, M200 D0 or S0
-# turns it off. On by default in the FDM profiles: disable it for G-code in filament lengths that
-# does not turn it off (Cura, PrusaSlicer by default), which would extrude 42% of its plastic.
-# Without it (Marlin's NO_VOLUMETRICS) the E words are filament lengths and M200 is not supported.
-# Requires with-e-axis
+# Volumetric extrusion (Marlin's VOLUMETRIC_EXTRUSION): M200 S1 or M200 D<diameter> turns the E
+# words into volumes (mm³), as PrusaSlicer writes them with use_volumetric_e (without M200); M200 D0
+# or S0 turns it off, M200 L limits the volumetric flow. Off at boot (the E words are filament
+# lengths, as Cura, OrcaSlicer and PrusaSlicer write them by default) unless built with
+# VOLUMETRIC_DEFAULT_ON (Marlin's) or stored on with M500. Without it (Marlin's NO_VOLUMETRICS) the E
+# words are filament lengths and M200 is not supported. Requires with-e-axis
 with-volumetric-extrusion = []
 # Input shaping (Marlin's M593, Klipper's input shaper): the X and Y motion is convolved with a ZV,
 # EI, MZV or ZVD shaper to cancel the ringing of the frame resonance (M593 F<Hz> D<damping> T<type>).

@@ -182,11 +182,9 @@ pub async fn task_temperature(processor: processing::GCodeProcessor) {
         }
 
         if let Some((heater_id, f)) = fault {
-            // Heap-free: the emergency path must not depend on the heap
-            use core::fmt::Write;
-            let mut reason = processing::LineBuf::<96>::new();
-            let _ = write!(reason, "{}, system stopped! Heater_ID: {}", f.description(), heater_id);
-            processor.emergency_stop(reason.as_str()).await;
+            processor
+                .emergency_stop(processing::HaltReason::Heater { fault: f.description(), id: heater_id })
+                .await;
         } else if event_bus.has_flags(hwa::EventFlags::SYS_ALARM).await {
             processor.shutdown_heaters().await;
         }

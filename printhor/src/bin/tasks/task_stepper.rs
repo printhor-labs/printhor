@@ -1183,6 +1183,7 @@ pub async fn task_stepper(
                                     hwa::warn!("[task_stepper] Homing aborted");
                                 } else {
                                     hwa::error!("[task_stepper] Homing failed. Raising SYS_ALARM");
+                                    crate::processing::halt::raise(crate::processing::HaltReason::HomingFailed);
                                     event_bus
                                         .publish_event(EventStatus::containing(EventFlags::SYS_ALARM))
                                         .await;
@@ -1440,6 +1441,7 @@ async fn wait_motion_ready<M: hwa::AsyncRawMutex>(
                 event_bus.get_status().await
             );
             motion_planner.motion_status().invalidate_position();
+            crate::processing::halt::raise(crate::processing::HaltReason::MotionNotReady);
             event_bus
                 .publish_event(EventStatus::containing(EventFlags::SYS_ALARM))
                 .await;

@@ -514,7 +514,7 @@ async fn execute_reading(
             Either::Second((processing::InputEvent::GCode(Ok(gc)), channel)) => {
                 match &gc.value {
                     processing::GCodeValue::M112 => {
-                        stopper.emergency_stop("Emergency stop (M112)").await;
+                        stopper.emergency_stop(processing::HaltReason::EmergencyStop).await;
                         // The replies held behind a deferred one go out: halted, it may never
                         // be answered (a heating wait)
                         #[cfg(grbl_replies)]
@@ -828,6 +828,11 @@ pub async fn execute(
             }
             Ok(processing::CodeExecutionSuccess::OK)
         }
+        // Halted: refused, as any job of a host (it would start at M999)
+        #[cfg(feature = "with-print-job")]
+        processing::GCodeValue::M24 if processor.event_bus.has_flags(hwa::EventFlags::SYS_ALARM).await => {
+            Err(processor.refuse_halted(channel).await)
+        }
         #[cfg(feature = "with-print-job")]
         processing::GCodeValue::M24 => {
             match _printer_controller
@@ -1050,7 +1055,11 @@ async fn report(
             }
         }
         Err(_e) => {
-            write_error(processor, channel, gc, &_e).await;
+            // A refusal of the alarm mode said why already (with the reason of the halt): no
+            // `Error:` line for each (a BTT TFT pops each one up with an error beep)
+            if _e != processing::CodeExecutionFailure::Halted {
+                write_error(processor, channel, gc, &_e).await;
+            }
             answer_failure!(processor, channel, processing::grbl::error_code(&_e));
         }
     }

@@ -682,8 +682,10 @@ pub trait HwiContract: Sized {
             /// Heating watch: while heating, the temperature must increase at least this amount (ºC)...
             const HOT_END_WATCH_TEMP_INCREASE: f32 = 2.0;
 
-            /// ...every period (seconds). Otherwise, heating is considered failed.
-            const HOT_END_WATCH_TEMP_PERIOD_S: u32 = 20;
+            /// ...every period (seconds). Otherwise, heating is considered failed. Marlin's
+            /// `WATCH_TEMP_PERIOD` (40 s since Marlin 2.0.9): 20 s failed a hot-end near its full
+            /// power that heated slowly (a target raised from 250 to 270 ºC while printing PETG)
+            const HOT_END_WATCH_TEMP_PERIOD_S: u32 = 40;
 
             /// The temperature is considered reached (M109) when within this window (ºC)
             const HOT_END_TEMP_WINDOW: f32 = 3.0;

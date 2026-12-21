@@ -311,7 +311,7 @@ pub async fn task_trinamic(processor: processing::GCodeProcessor) {
                     hwa::error!("[task_trinamic] Driver fault: {:?}", health.fault);
                     clear_tmc_ok(&processor).await;
                     processor.write_all("Error:TMC driver fault\n").await;
-                    processor.emergency_stop("TMC driver fault").await;
+                    processor.emergency_stop(crate::processing::HaltReason::TmcDriverFault).await;
                 } else if !health.reset.is_empty() {
                     // The configuration is lost: configured again right away
                     hwa::warn!("[task_trinamic] Driver reset: {:?}. Configuring the drivers again", health.reset);

@@ -69,15 +69,27 @@ pub async fn task_print_job(
     let mut job_time = Duration::from_ticks(0);
 
     loop {
-        let _ = subscriber
-            .ft_wait_for(EventStatus::not_containing(EventFlags::SYS_ALARM))
+        // Halted: no job runs until M999, but the M27 S auto-report goes on (`Not SD printing`): a
+        // BTT TFT, that does not poll M27 with the auto-report, ends a print it still shows. Every
+        // second at most: an `M27 S` sent meanwhile is taken at once
+        while event_bus.has_flags(EventFlags::SYS_ALARM).await {
+            let cleared = embassy_time::with_timeout(
+                autoreport_period().min(Duration::from_secs(1)),
+                subscriber.ft_wait_for(EventStatus::not_containing(EventFlags::SYS_ALARM)),
+            )
             .await;
+            if cleared.is_err() {
+                autoreport(&processor, &mut last_report).await;
+                #[cfg(test)]
+                if crate::tasks::task_integration::INTEGRATION_STATUS.signaled() {
+                    hwa::info!("[task_print_job] Ending gracefully");
+                    return ;
+                }
+            }
+        }
 
         // Woken up at least every M27 S interval, for the auto-report
-        let idle_timeout = match JOB_PROGRESS.autoreport() {
-            Some((secs, _)) => Duration::from_secs(u64::from(secs)).min(Duration::from_secs(10)),
-            None => Duration::from_secs(10),
-        };
+        let idle_timeout = autoreport_period();
         // The integration scenarios hold the events here, to queue several (see [event_gate])
         #[cfg(test)]
         event_gate::wait().await;
@@ -275,7 +287,8 @@ pub async fn task_print_job(
                                         Err(
                                             CodeExecutionFailure::ERR
                                             | CodeExecutionFailure::NumericalError
-                                            | CodeExecutionFailure::InitFailure,
+                                            | CodeExecutionFailure::InitFailure
+                                            | CodeExecutionFailure::Halted,
                                         ) => {
                                             fatal_error = true;
                                             hwa::error!("[task-print-job] Response: ERR {}", gcode);
@@ -424,12 +437,25 @@ pub async fn task_print_job(
                     publish_job_idle(&processor).await;
                     JOB_PROGRESS.clear();
                     close_job_file(&mut print_job_parser).await;
-                    processor
-                        .write(
-                            channel,
-                            crate::processing::LineBuf::<192>::from_fmt(format_args!("echo: Job aborted (error at line {})\n", line)).as_str(),
-                        )
-                        .await;
+                    if event_bus.has_flags(EventFlags::SYS_ALARM).await {
+                        // Aborted by a halt: its alert, if nobody wrote it yet (an alarm of the
+                        // stepper task), ends the print the hosts show. The line where it stopped
+                        // without `echo:`: a BTT TFT would pop it up over the reason of the halt
+                        processor.alert_halt().await;
+                        processor
+                            .write(
+                                channel,
+                                crate::processing::LineBuf::<64>::from_fmt(format_args!("Job aborted at line {}: printer halted\n", line)).as_str(),
+                            )
+                            .await;
+                    } else {
+                        processor
+                            .write(
+                                channel,
+                                crate::processing::LineBuf::<192>::from_fmt(format_args!("echo: Job aborted (error at line {})\n", line)).as_str(),
+                            )
+                            .await;
+                    }
                 } else if !interrupted {
                     processor
                         .event_bus
@@ -490,6 +516,14 @@ pub async fn task_print_job(
                 hwa::debug!("[task-print-job] File done");
             }
         }
+    }
+}
+
+/// How long the task waits at most, for the `M27 S` auto-report: its interval, up to 10 s
+fn autoreport_period() -> Duration {
+    match JOB_PROGRESS.autoreport() {
+        Some((secs, _)) => Duration::from_secs(u64::from(secs)).min(Duration::from_secs(10)),
+        None => Duration::from_secs(10),
     }
 }
 
