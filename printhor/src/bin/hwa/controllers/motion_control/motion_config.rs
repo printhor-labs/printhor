@@ -992,6 +992,15 @@ impl Default for RetractionConfig {
 #[const_env::env_item("DEFAULT_FILAMENT_DIAMETER_MM")]
 const DEFAULT_FILAMENT_DIAMETER_MM: f32 = 1.75;
 
+/// Whether the volumetric extrusion is on at boot and after `M502` (Marlin's
+/// `VOLUMETRIC_DEFAULT_ON`): the E words are then volumes (mm³) without an `M200`, as PrusaSlicer
+/// writes them with `use_volumetric_e`. Off by default: the E words are filament lengths, as most
+/// slicers write them (Cura, OrcaSlicer, PrusaSlicer by default), until `M200 S1` or `M200 D`.
+/// Overridable at build time; a setting stored with `M500` prevails at boot
+#[cfg(feature = "with-volumetric-extrusion")]
+#[const_env::env_item("VOLUMETRIC_DEFAULT_ON")]
+const VOLUMETRIC_DEFAULT_ON: bool = false;
+
 // A literal (`0`: computed, see [VOLUMETRIC_LIMIT_MAX]): `const_env` replaces only a literal, and
 // a build that sets the variable would not compile with an expression as the initializer
 /// The highest volumetric flow limit (world units³/s) that `M200 L` takes (Marlin's
@@ -1126,10 +1135,12 @@ fn default_shaper(frequency: f32, damping: f32) -> crate::motion::ShaperConfig {
 }
 
 /// Volumetric extrusion settings (M200, feature `with-volumetric-extrusion`), as Marlin's
-/// `VOLUMETRIC_EXTRUSION` with `VOLUMETRIC_DEFAULT_ON`: enabled at boot and by `M502`, with the
-/// nominal diameter ([DEFAULT_FILAMENT_DIAMETER_MM]). The slicers that write volumetric `E`
-/// (PrusaSlicer's `use_volumetric_e`) do not write `M200`. Disabled (`M200 D0` or `M200 S0`), the
-/// E words are filament lengths. A setting stored with `M500` prevails at boot.
+/// `VOLUMETRIC_EXTRUSION`: disabled at boot and by `M502` unless built with
+/// [VOLUMETRIC_DEFAULT_ON] (Marlin's), with the nominal diameter ([DEFAULT_FILAMENT_DIAMETER_MM]).
+/// The slicers that write volumetric `E` (PrusaSlicer's `use_volumetric_e`) do not write `M200`:
+/// their start G-code needs `M200 S1` (or `M200 D<diameter>`), or the build that default. Disabled
+/// (`M200 D0` or `M200 S0`), the E words are filament lengths. A setting stored with `M500`
+/// prevails at boot.
 ///
 /// Enabled, the E words are volumes (world units³) and the extruder feeds `E / A` of filament,
 /// `A` being the cross-section of the filament (the M221 flow percentage still applies). The
@@ -1158,12 +1169,12 @@ impl VolumetricConfig {
         }
     }
 
-    /// The defaults (`M502`, Marlin's with `VOLUMETRIC_DEFAULT_ON`): enabled, the nominal diameter
-    /// and the default flow limit ([DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT], unlimited unless built
-    /// with one)
+    /// The defaults (`M502`, as Marlin's): enabled only when built with [VOLUMETRIC_DEFAULT_ON],
+    /// the nominal diameter and the default flow limit ([DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT],
+    /// unlimited unless built with one)
     pub fn defaults() -> Self {
         Self {
-            enabled: true,
+            enabled: VOLUMETRIC_DEFAULT_ON,
             diameter: Real::from_f32(DEFAULT_FILAMENT_DIAMETER_MM),
             limit: Real::from_f32(DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT),
         }

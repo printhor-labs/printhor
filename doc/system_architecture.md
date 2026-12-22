@@ -173,14 +173,17 @@ updated every 500 ms by `task_temperature`:
 
 A fault (`MaxTemp`, `MinTemp`, `SensorError`, `HeatingFailed`, `ThermalRunaway`) is latched, shuts
 the heater down and raises `SYS_ALARM`: the processor then halts the machine (every heater off,
-motion discarded, steppers disabled) and reports `Error:<reason>` / `Error:Printer halted. kill() called!`.
+motion discarded, steppers disabled) and reports `//action:cancel`, `Error:<reason>` / `Error:Printer
+halted. kill() called!` (`processing::halt` keeps the reason until `M999`).
 See [thermal_sensors.md](thermal_sensors.md).
 
 ### Machine
 
-- **Halted** (`SYS_ALARM`): only a few commands are accepted (`M105`, `M115`, `M503`, `M112`,
-  `M999`...); the others are rejected with `echo: Printer halted. Send M999 to resume`. `M999` clears
-  the heater faults and the alarm. The position is lost, so homing is required before moving.
+- **Halted** (`SYS_ALARM`): only the reports and the settings that neither move nor heat are accepted
+  (`M105`, `M114`, `M115`, `M220`, `M221`, `M503`, `M112`, `M999`...); the others are refused with
+  `echo: Printer halted: <reason>. Send M999 to resume` (at most once every 2 s per channel, no
+  `Error:` line after it), and a print job is aborted. `M999` clears the heater faults and the alarm.
+  The position is lost, so homing is required before moving.
 - **Not homed**: moves are rejected (`HomingRequired`) until `G28` (or until `G92` sets a position).
 - **Not ready for motion**: without `TMC_OK` (or `ATX_ON` with `with-ps-on`) the motion waits, for a
   bounded time; on timeout the alarm is raised.

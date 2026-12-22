@@ -1221,7 +1221,8 @@ fn ExtrusionSection(ctx: Ctx) -> impl IntoView {
         let without_pa = pa_build && !with_pa.get_untracked();
         act(ctx, at("extrusion", step).doing(t!("Extruding {mm} mm", mm = mm), purpose), note, move || async move {
             // The volumetric extrusion as the units need it for the moves (printhor boots with it
-            // on): back as the board had it after them, also when they fail
+            // off, on with VOLUMETRIC_DEFAULT_ON): back as the board had it after them, also when
+            // they fail
             let (volumetric, diameter) =
                 send(studio, verify::VOLUMETRIC_QUERY, SHORT_TIMEOUT_MS).await.map(|reply| verify::board_volumetric(&reply)).unwrap_or((false, None));
             if matches!(units, verify::ExtrudeUnits::Nozzle(_)) && diameter.is_none() {
@@ -3341,6 +3342,10 @@ fn HeatersSection(ctx: Ctx) -> impl IntoView {
         };
         hot_ends.into_iter().chain([part(t!("Bed"), t.bed), part(t!("Chamber"), t.chamber)]).flatten().collect::<Vec<_>>().join(" \u{b7} ")
     };
+    let fan = studio.has_feature("with-fan-layer");
+    // The layer fan during the autotune of a hot-end (%, 0: off): tuned with the fan of the prints
+    // (PETG, bridges), the PID holds the temperature while it blows on the nozzle
+    let autotune_fan = RwSignal::new(0.0f64);
     let he_target = RwSignal::new(200.0f64);
     let bed_target = RwSignal::new(60.0f64);
     let chamber_target = RwSignal::new(40.0f64);
@@ -3355,33 +3360,55 @@ fn HeatersSection(ctx: Ctx) -> impl IntoView {
             _ => (he_target.get_untracked(), limits.hot_end),
         };
         let target = target.clamp(30.0, max);
+        let fan_percent = match fan && heater >= 0 {
+            true => autotune_fan.get_untracked().clamp(0.0, 100.0),
+            false => 0.0,
+        };
+        let fan_on = verify::fan_at(fan_percent) != verify::FAN_OFF;
         ctx.heated.set_value(true);
         polling.set(false);
-        // The Cancel turns the heater off: a new target ends the autotune
-        let undo = vec![verify::heater_off(heater, extruders)];
+        // The Cancel turns the heater off: a new target ends the autotune. The fan too
+        let mut undo = vec![verify::heater_off(heater, extruders)];
+        if fan_on {
+            undo.push(verify::FAN_OFF.into());
+        }
         let step = match heater {
             -2 => "4",
             -1 => "3",
             _ => "2",
         };
         act_undoing(ctx, at("heaters", step).doing(t!("PID autotune (several minutes)"), t!("the PID that holds the temperature")), note, undo, move || async move {
-            let lines = send_all(studio, &powered(studio, vec![verify::autotune(heater, target)]), LONG_MS).await?;
+            // The fan blows from the start: the autotune measures the heater against it
+            let mut commands = Vec::new();
+            if fan_on {
+                commands.push(verify::fan_at(fan_percent));
+            }
+            commands.push(verify::autotune(heater, target));
+            let tuned = send_all(studio, &powered(studio, commands), LONG_MS).await;
+            // Off however it ended
+            if fan_on {
+                let _ = send_all(studio, &[verify::FAN_OFF.into()], SHORT_TIMEOUT_MS).await;
+            }
+            let lines = tuned?;
             let [p, i, d] = parse_pid(&lines).ok_or_else(|| t!("The autotune failed: see the console."))?;
             send_all(studio, &["M500".into()], SHORT_TIMEOUT_MS).await?;
             // In the configuration too, so that the next firmware has it (Heaters and thermistors)
-            match pid_params(heater) {
+            let result = match pid_params(heater) {
                 Some(names) => {
                     for (name, v) in names.iter().zip([p, i, d]) {
                         set_number(ctx, name, v);
                     }
-                    Ok(t!("Kp {p} Ki {i} Kd {d}: applied (U1), saved (M500) and set in the configuration (Heaters and thermistors).", p = trimmed(p, 2), i = trimmed(i, 2), d = trimmed(d, 2)))
+                    t!("Kp {p} Ki {i} Kd {d}: applied (U1), saved (M500) and set in the configuration (Heaters and thermistors).", p = trimmed(p, 2), i = trimmed(i, 2), d = trimmed(d, 2))
                 }
-                None => Ok(t!("Kp {p} Ki {i} Kd {d}: applied (U1) and saved (M500).", p = trimmed(p, 2), i = trimmed(i, 2), d = trimmed(d, 2))),
-            }
+                None => t!("Kp {p} Ki {i} Kd {d}: applied (U1) and saved (M500).", p = trimmed(p, 2), i = trimmed(i, 2), d = trimmed(d, 2)),
+            };
+            Ok(match fan_on {
+                true => format!("{result} {}", t!("Tuned with the layer fan at {fan}%.", fan = trimmed(fan_percent, 0))),
+                false => result,
+            })
         })
     };
     let fan_note = RwSignal::new(None);
-    let fan = studio.has_feature("with-fan-layer");
     let body = view! {
         {step("1", t!("With the heaters cold, read the thermistors: each must read about the room temperature. M802 also gives the resistance it measures, to tell an open or shorted thermistor from a wrong model."), view! {
             <div class="row-actions">
@@ -3409,8 +3436,26 @@ fn HeatersSection(ctx: Ctx) -> impl IntoView {
                         {(0..extruders).map(|n| view! { <option value=n.to_string() prop:selected=move || hot_end_index.get() == n>{format!("T{n}")}</option> }).collect_view()}
                     </select>
                 })}
+                {fan.then(|| view! {
+                    <label class="small" for="verify-pid-fan" title=t!("The layer fan blows during the autotune, at this speed: tuned with the fan of your prints (PETG, bridges), the PID holds the temperature while it blows on the nozzle. 0: off.")>{t!("Layer fan")}</label>
+                    <input
+                        class="verify-number"
+                        type="number"
+                        id="verify-pid-fan"
+                        name="verify-pid-fan"
+                        min="0"
+                        max="100"
+                        step="5"
+                        prop:value=move || trimmed(autotune_fan.get(), 0)
+                        on:change=move |ev| autotune_fan.set(event_target_value(&ev).parse::<f64>().map(|v| v.clamp(0.0, 100.0)).unwrap_or(0.0))
+                    />
+                    <span class="small">"%"</span>
+                })}
                 <button class="btn" prop:disabled=move || !ctx.idle() title=move || ctx.blocked() on:click=move |_| autotune(hot_end_index.get_untracked() as i32)>{t!("Autotune the hot-end (M303)")}</button>
             </div>
+            {fan.then(|| view! {
+                <p class="small">{t!("With a layer fan speed above 0 the fan blows during the autotune and stops at its end (or at Cancel).")}</p>
+            })}
         }))}
         {bed.then(|| step("3", t!("Bed PID autotune, the same at the bed temperature (slower: the bed is big)."), view! {
             <div class="row-actions">

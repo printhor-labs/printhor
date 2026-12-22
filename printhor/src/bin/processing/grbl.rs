@@ -194,7 +194,8 @@ pub(crate) fn error_code(failure: &CodeExecutionFailure) -> u8 {
         CodeExecutionFailure::BUSY => error::NOT_IDLE,
         CodeExecutionFailure::HomingRequired
         | CodeExecutionFailure::PowerRequired
-        | CodeExecutionFailure::InitFailure => error::LOCKED,
+        | CodeExecutionFailure::InitFailure
+        | CodeExecutionFailure::Halted => error::LOCKED,
         CodeExecutionFailure::ERR | CodeExecutionFailure::NumericalError | CodeExecutionFailure::NotYetImplemented => {
             error::UNSUPPORTED_GCODE
         }

@@ -31,6 +31,10 @@
 //! On, a feature applies as the board has it (the volumetric E words with the filament of the
 //! tests, `M200 S1 D`); off, the test turns it off for the print (`M900 K0`, `M593 F0`, `M200 S0`:
 //! E words as filament lengths) or does without it (the retractions as E moves, as a slicer's).
+//! The volumetric extrusion is taken only when the configuration turns it on at boot
+//! (`VOLUMETRIC_DEFAULT_ON`, off by default as printhor's) or the profile takes it explicitly
+//! ([Machine::takes]): else the E words are filament lengths, as most slicers write them. The print
+//! sets the mode it uses (`M200 S`), whatever the board has, and its E words follow it.
 //! The E words are relative (`M83`). What a test changes in the machine (`M900`, `M593`, `M207`,
 //! `M221`, `M200`, `M205`, `M220`) is restored at the end, to the values the board reported (`M503`) before the
 //! print or to the build defaults. Before a print the board's settings say whether its firmware has
@@ -486,7 +490,7 @@ impl Feature {
     pub fn help(&self) -> String {
         match self {
             Feature::PressureAdvance => crate::t!("On: the board's factor (M900 K) applies. Off: K0 for the print, restored after it."),
-            Feature::Volumetric => crate::t!("On: the E words are volumes (mm³), as a slicer's volumetric E, with the filament of the tests (M200 S1 D). Off: filament lengths (M200 S0). The board's mode is restored after the print."),
+            Feature::Volumetric => crate::t!("On: the E words are volumes (mm³), as a slicer's volumetric E, with the filament of the tests (M200 S1 D). Off: filament lengths (M200 S0), as most slicers write them. Until chosen here, as the configuration boots (VOLUMETRIC_DEFAULT_ON, off by default). The board's mode is restored after the print."),
             Feature::FirmwareRetraction => crate::t!("On: the retractions are the firmware's (G10/G11, the board's M207). Off: E moves with the retraction of the test settings, as a slicer's."),
             Feature::InputShaping => crate::t!("On: the board's shapers (M593) apply. Off: no shaping for the print (M593 F0), restored after it."),
         }
@@ -512,7 +516,11 @@ impl Feature {
 #[serde(default)]
 pub struct Profile {
     pub pressure_advance: bool,
-    pub volumetric: bool,
+    /// The volumetric extrusion: `None` until chosen, as the configuration boots
+    /// (`VOLUMETRIC_DEFAULT_ON`, [Machine::takes]). Stored as `volumetric_e`: the `volumetric` of
+    /// the profiles stored before was on by default, not a choice, and is not read
+    #[serde(rename = "volumetric_e")]
+    pub volumetric: Option<bool>,
     pub firmware_retraction: bool,
     pub input_shaping: bool,
     /// The layer fan (`with-fan-layer`): on, the fan of the test settings from the second layer and
@@ -520,31 +528,34 @@ pub struct Profile {
     pub layer_fan: bool,
 }
 
-/// Everything the build has
+/// Everything the build has, the volumetric extrusion as the configuration boots (a choice of
+/// units, not a help: taken only explicitly)
 impl Default for Profile {
     fn default() -> Self {
-        Profile { pressure_advance: true, volumetric: true, firmware_retraction: true, input_shaping: true, layer_fan: true }
+        Profile { pressure_advance: true, volumetric: None, firmware_retraction: true, input_shaping: true, layer_fan: true }
     }
 }
 
 impl Profile {
     /// Nothing: the plain extrusion of a slicer, without the firmware's help, nor the layer fan
     pub const NONE: Profile =
-        Profile { pressure_advance: false, volumetric: false, firmware_retraction: false, input_shaping: false, layer_fan: false };
+        Profile { pressure_advance: false, volumetric: Some(false), firmware_retraction: false, input_shaping: false, layer_fan: false };
 
-    pub fn get(&self, f: Feature) -> bool {
+    /// Whether the profile takes a feature: `None` when not chosen (the volumetric extrusion, as
+    /// the configuration boots: [Machine::takes])
+    pub fn get(&self, f: Feature) -> Option<bool> {
         match f {
-            Feature::PressureAdvance => self.pressure_advance,
+            Feature::PressureAdvance => Some(self.pressure_advance),
             Feature::Volumetric => self.volumetric,
-            Feature::FirmwareRetraction => self.firmware_retraction,
-            Feature::InputShaping => self.input_shaping,
+            Feature::FirmwareRetraction => Some(self.firmware_retraction),
+            Feature::InputShaping => Some(self.input_shaping),
         }
     }
 
     pub fn set(&mut self, f: Feature, on: bool) {
         match f {
             Feature::PressureAdvance => self.pressure_advance = on,
-            Feature::Volumetric => self.volumetric = on,
+            Feature::Volumetric => self.volumetric = Some(on),
             Feature::FirmwareRetraction => self.firmware_retraction = on,
             Feature::InputShaping => self.input_shaping = on,
         }
@@ -775,8 +786,12 @@ pub struct Machine {
     pub chamber: bool,
     /// The extruders (`NUM_EXTRUDERS`): `T<n>` selects one when more than one
     pub extruders: usize,
-    /// `with-volumetric-extrusion`: the E words are volumes unless `M200 S0`
+    /// `with-volumetric-extrusion`: `M200` (the E words are volumes with `M200 S1`; at boot, only
+    /// with `VOLUMETRIC_DEFAULT_ON`)
     pub volumetric: bool,
+    /// `VOLUMETRIC_DEFAULT_ON`: the build boots with the volumetric extrusion on, and the tests take
+    /// it unless the profile leaves it out ([Machine::takes])
+    pub volumetric_default: bool,
     /// The highest flow limit `M200 L` takes (mm³/s, `VOLUMETRIC_EXTRUDER_LIMIT_MAX`)
     pub flow_limit_max: f64,
     /// The build has a default flow limit (`DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT`, at boot and `M502`)
@@ -812,6 +827,7 @@ impl Machine {
             chamber: r.has_feature("with-chamber"),
             extruders: r.extruders(),
             volumetric: r.has_feature("with-volumetric-extrusion"),
+            volumetric_default: r.has_feature("with-volumetric-extrusion") && r.flag("VOLUMETRIC_DEFAULT_ON"),
             flow_limit_max: r.scalar("VOLUMETRIC_EXTRUDER_LIMIT_MAX").unwrap_or(FLOW_LIMIT_MAX),
             flow_limit_default: r.params().iter().any(|p| p.name == FLOW_LIMIT_DEFAULT),
             firmware_retraction: r.has_feature("with-firmware-retraction"),
@@ -834,9 +850,15 @@ impl Machine {
         }
     }
 
+    /// Whether the profile takes a feature: its choice, else the volumetric extrusion as the build
+    /// boots (`VOLUMETRIC_DEFAULT_ON`): taken only explicitly, by the profile or the configuration
+    pub fn takes(&self, f: Feature, profile: &Profile) -> bool {
+        profile.get(f).unwrap_or(f == Feature::Volumetric && self.volumetric_default)
+    }
+
     /// Whether the tests use a feature: the build has it and the profile takes it
     pub fn uses(&self, f: Feature, profile: &Profile) -> bool {
-        self.has(f) && profile.get(f)
+        self.has(f) && self.takes(f, profile)
     }
 
     /// Whether the tests use the layer fan: the build has it and the profile takes it
@@ -862,7 +884,7 @@ impl Machine {
 
     fn lacks(&self, needs: Option<Feature>, profile: &Profile) -> Option<String> {
         let f = needs?;
-        match (self.has(f), profile.get(f)) {
+        match (self.has(f), self.takes(f, profile)) {
             (false, _) => Some(lacks_message(f)),
             (true, false) => Some(crate::t!("The test profile leaves {feature} out: take it in (Test profile) to print this test.", feature = f.label())),
             (true, true) => None,
@@ -954,7 +976,8 @@ impl Restore {
         Restore {
             pa_k: r.has_feature("with-pressure-advance").then(|| r.scalar("DEFAULT_PRESSURE_ADVANCE_K").unwrap_or(0.5)),
             retract: r.has_feature("with-firmware-retraction").then_some(retract),
-            volumetric: volumetric.then_some(true),
+            // Off at boot unless the build turns it on (Marlin's VOLUMETRIC_DEFAULT_ON)
+            volumetric: volumetric.then(|| r.flag("VOLUMETRIC_DEFAULT_ON")),
             filament: volumetric.then(|| r.scalar("DEFAULT_FILAMENT_DIAMETER_MM").unwrap_or(1.75)),
             flow_limit: volumetric.then_some(0.0),
             shapers: r.has_feature("with-input-shaping").then(|| [shaper("X"), shaper("Y")]),
@@ -1583,7 +1606,7 @@ fn generate(m: &Machine, c: &Common, setup: &TestSetup, restore: &Restore, valid
     }
     let (mut taken, mut left): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for f in Feature::ALL.into_iter().filter(|f| m.has(*f)) {
-        match c.profile.get(f) {
+        match m.takes(f, &c.profile) {
             true => taken.push(f.label()),
             false => left.push(f.label()),
         }
@@ -1801,7 +1824,7 @@ pub(crate) fn end(w: &mut Writer, kind: Option<TestKind>, restore: &Restore, off
     }
     w.cmd(format!("M221 S{}", gcode_number(restore.flow.unwrap_or(100.0).round())));
     if m.volumetric {
-        let mut command = format!("M200 S{}", restore.volumetric.unwrap_or(true) as u8);
+        let mut command = format!("M200 S{}", restore.volumetric.unwrap_or(false) as u8);
         if w.uses(Feature::Volumetric)
             && let Some(d) = restore.filament.filter(|d| *d > 0.0)
         {
@@ -2559,6 +2582,24 @@ pub fn check_board(m: &Machine, c: &Common, kind: TestKind, validation: bool, bo
             tests = gcode_number(c.filament)
         ));
     }
+    // The mode the board has (kept with M500), against the one the configuration boots with: the
+    // tests set theirs for the print, but a slicer's E words would not be read as the configuration
+    // says
+    if m.has(Feature::Volumetric)
+        && let Some(on) = board.volumetric.filter(|on| *on != m.volumetric_default)
+    {
+        let d = board.filament.filter(|d| *d > 0.0).unwrap_or(c.filament);
+        check.warnings.push(match on {
+            true => crate::t!(
+                "The board has the volumetric extrusion on (M200 S1), the configuration boots without it: it reads the E words of a slicer's G-code in filament lengths (most slicers) as volumes, {percent}% of the plastic with {filament} mm filament. The tests set the mode of the test profile for the print. Apply the settings of the configuration (M200 S0, saved with M500).",
+                percent = gcode_number((100.0 / (std::f64::consts::PI * d * d / 4.0)).round()),
+                filament = gcode_number(d)
+            ),
+            false => crate::t!(
+                "The board has the volumetric extrusion off (M200 S0), the configuration boots with it on (VOLUMETRIC_DEFAULT_ON): it reads the volumetric E words of a slicer as filament lengths. The tests set the mode of the test profile for the print. Apply the settings of the configuration (M200 S1, saved with M500)."
+            ),
+        });
+    }
     check
 }
 
@@ -2711,6 +2752,9 @@ mod tests {
             chamber: false,
             extruders: 1,
             volumetric: true,
+            // Booting with it on (VOLUMETRIC_DEFAULT_ON), as the board of restore(): the tests take
+            // it unless the profile leaves it out (the default build: the next test)
+            volumetric_default: true,
             flow_limit_max: 20.0,
             flow_limit_default: true,
             firmware_retraction: true,
@@ -2827,7 +2871,7 @@ mod tests {
         for volumetric in [false, true] {
             for filament in [1.75, 2.85] {
                 let mut c = Common { filament, ..Common::default() };
-                c.profile.volumetric = volumetric;
+                c.profile.volumetric = Some(volumetric);
                 for kind in TestKind::ALL {
                     let p = plan(&m, &c, &kind.default_setup(&c), &restore()).unwrap();
                     let purge: Vec<&str> = p.gcode.lines().skip_while(|l| !l.contains("purge (intro line)")).filter(|l| l.starts_with("G1 X")).take(2).collect();
@@ -3371,6 +3415,83 @@ mod tests {
         assert_eq!(Restore::of(&r).shapers.unwrap().map(|s| (s.frequency, s.kind)), [(40.5, 3), (50.6, 3)]);
     }
 
+    /// The volumetric extrusion of a build at boot: off, unless `VOLUMETRIC_DEFAULT_ON`; none
+    /// without the feature
+    #[test]
+    fn the_build_boots_with_the_volumetric_extrusion_off_unless_volumetric_default_on() {
+        let catalog = crate::test_support::real_catalog();
+        let mut spec = crate::spec::BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
+        spec.set_purpose(&catalog, crate::machine::Purpose::Fdm);
+        assert!(spec.resolve(&catalog).unwrap().has_feature("with-volumetric-extrusion"));
+        let config = Restore::of(&spec.resolve(&catalog).unwrap());
+        assert_eq!((config.volumetric, config.describe(Feature::Volumetric).as_deref()), (Some(false), Some("M200 S0 D1.75 L0")));
+        assert!(!Machine::of(&spec.resolve(&catalog).unwrap()).volumetric_default);
+        spec.overrides.insert("VOLUMETRIC_DEFAULT_ON".into(), crate::catalog::ParamValue::Scalar("true".into()));
+        assert_eq!(Restore::of(&spec.resolve(&catalog).unwrap()).volumetric, Some(true));
+        assert!(Machine::of(&spec.resolve(&catalog).unwrap()).volumetric_default);
+        spec.set_feature(&catalog, "with-volumetric-extrusion", false);
+        assert_eq!(Restore::of(&spec.resolve(&catalog).unwrap()).volumetric, None);
+        assert!(!Machine::of(&spec.resolve(&catalog).unwrap()).volumetric_default);
+    }
+
+    /// The volumetric extrusion is taken only explicitly: by the test profile, or by the
+    /// configuration that boots with it (`VOLUMETRIC_DEFAULT_ON`). Else the print sets `M200 S0`
+    /// and its E words are filament lengths, whatever the board has; its mode is restored after
+    #[test]
+    fn the_volumetric_extrusion_is_taken_only_explicitly() {
+        let m = Machine { volumetric_default: false, ..machine() };
+        let board = Restore { volumetric: Some(true), ..restore() };
+        let setup = TestKind::Flow.default_setup(&Common::default());
+        let start = |p: &Plan| p.gcode.lines().filter(|l| l.starts_with("M200 S")).map(str::to_string).collect::<Vec<_>>();
+        // As the configuration boots (off): lengths, the board's S1 back after the print
+        let c = Common::default();
+        assert_eq!(c.profile.volumetric, None);
+        assert!(!m.uses(Feature::Volumetric, &c.profile) && machine().uses(Feature::Volumetric, &c.profile));
+        let p = plan(&m, &c, &setup, &board).unwrap();
+        assert_eq!(start(&p), ["M200 S0", "M200 S1"]);
+        // The purge of a slicer (its second stroke, 12.5 mm of filament): lengths, not volumes
+        let purge = |p: &Plan| {
+            let line = p.gcode.lines().skip_while(|l| !l.contains("purge (intro line)")).filter(|l| l.starts_with("G1 X")).nth(1).unwrap_or_default();
+            line.split_whitespace().find_map(|w| w.strip_prefix('E')).and_then(|e| e.parse::<f64>().ok()).unwrap_or_default()
+        };
+        assert_eq!(purge(&p), 12.5);
+        // Taken explicitly: volumes with the filament of the tests, the board's mode back
+        let on = Common { profile: Profile { volumetric: Some(true), ..Profile::default() }, ..Common::default() };
+        let p = plan(&m, &on, &setup, &Restore { volumetric: Some(false), ..restore() }).unwrap();
+        assert_eq!(start(&p), ["M200 S1 D1.75", "M200 S0 D1.75"]);
+        assert!((purge(&p) - 12.5 * std::f64::consts::PI * 1.75 * 1.75 / 4.0).abs() < 1e-3, "{}", purge(&p));
+        // Booting with it on: taken unless left out
+        let m_on = Machine { volumetric_default: true, ..machine() };
+        assert!(m_on.uses(Feature::Volumetric, &Profile::default()) && !m_on.uses(Feature::Volumetric, &Profile::NONE));
+        let off = Common { profile: Profile { volumetric: Some(false), ..Profile::default() }, ..Common::default() };
+        assert_eq!(start(&plan(&m_on, &off, &setup, &restore()).unwrap()), ["M200 S0", "M200 S1"]);
+        // The profiles stored before were taken by default, not by a choice: read as not chosen
+        let old: Profile = serde_json::from_str(r#"{"pressure_advance":true,"volumetric":true,"firmware_retraction":true,"input_shaping":false,"layer_fan":true}"#).unwrap();
+        assert_eq!((old.volumetric, old.input_shaping), (None, false));
+        let chosen = Profile { volumetric: Some(true), ..Profile::default() };
+        assert_eq!(serde_json::from_str::<Profile>(&serde_json::to_string(&chosen).unwrap()).unwrap(), chosen);
+    }
+
+    /// A board whose volumetric extrusion differs from the one the configuration boots with (a mode
+    /// kept with M500): the tests set theirs, a warning says how the board reads a slicer's E words
+    #[test]
+    fn the_board_check_warns_of_a_volumetric_mode_other_than_the_configuration() {
+        let c = Common::default();
+        let mode = |m: &Machine, on: Option<bool>| {
+            let board = Restore { volumetric: on, ..restore() };
+            check_board(m, &c, TestKind::Flow, false, &board).warnings.into_iter().filter(|w| w.contains("volumetric extrusion o")).collect::<Vec<_>>()
+        };
+        let m = Machine { volumetric_default: false, ..machine() };
+        let kept_on = mode(&m, Some(true));
+        assert!(kept_on.len() == 1 && kept_on[0].contains("42% of the plastic with 1.75 mm") && kept_on[0].contains("(M200 S0, saved with M500)"), "{kept_on:?}");
+        assert!(mode(&m, Some(false)).is_empty() && mode(&m, None).is_empty());
+        let kept_off = mode(&machine(), Some(false));
+        assert!(kept_off.len() == 1 && kept_off[0].contains("(M200 S1, saved with M500)"), "{kept_off:?}");
+        assert!(mode(&machine(), Some(true)).is_empty());
+        // A build without it: nothing to compare
+        assert!(mode(&Machine { volumetric: false, volumetric_default: false, ..machine() }, Some(true)).is_empty());
+    }
+
     /// The ringing test prints on every printer of the catalog with its defaults, but where the
     /// head stops at every corner
     #[test]
@@ -3488,7 +3609,7 @@ mod tests {
         for bits in 0..32u8 {
             let profile = Profile {
                 pressure_advance: bits & 1 != 0,
-                volumetric: bits & 2 != 0,
+                volumetric: Some(bits & 2 != 0),
                 firmware_retraction: bits & 4 != 0,
                 input_shaping: bits & 8 != 0,
                 layer_fan: bits & 16 != 0,
@@ -3538,7 +3659,7 @@ mod tests {
                     assert_eq!(has(&back, "M205 X7") && has(&back, "M220 S100"), kind == TestKind::Ringing, "{what}");
                     assert_eq!(print.iter().any(|l| l.starts_with("M205") || l.starts_with("M220")), kind == TestKind::Ringing, "{what}");
                     // Volumetric E words with the filament of the tests, or filament lengths
-                    let mode = if profile.volumetric { "M200 S1 D1.75" } else { "M200 S0" };
+                    let mode = if profile.volumetric == Some(true) { "M200 S1 D1.75" } else { "M200 S0" };
                     assert!(has(&print, mode), "{what}");
                     assert!(back.last().is_some_and(|l| l.starts_with("M200 S1")), "{what}: {back:?}");
                     // Retractions: the firmware's, or E moves recovered as they were
@@ -3572,7 +3693,7 @@ mod tests {
             m.firmware_retraction = firmware_built;
             let mut c = Common::default();
             c.profile.firmware_retraction = false;
-            c.profile.volumetric = volumetric;
+            c.profile.volumetric = Some(volumetric);
             let area = if volumetric { PI * 1.75 * 1.75 / 4.0 } else { 1.0 };
             let setup = TestKind::Retraction.default_setup(&c);
             let p = plan(&m, &c, &setup, &restore()).unwrap();
@@ -3719,7 +3840,7 @@ mod tests {
         // The maximum flow validates M200 L: a firmware without volumetric extrusion cannot, its
         // calibration can (E words as filament lengths)
         let board = Restore { volumetric: None, filament: None, flow_limit: None, ..restore() };
-        let c3 = Common { profile: Profile { volumetric: false, ..Profile::default() }, ..c.clone() };
+        let c3 = Common { profile: Profile { volumetric: Some(false), ..Profile::default() }, ..c.clone() };
         assert!(check_board(&m, &c3, TestKind::MaxFlow, false, &board).errors.is_empty());
         assert!(!check_board(&m, &c3, TestKind::MaxFlow, true, &board).errors.is_empty());
         // Off on the board: warnings
@@ -3733,7 +3854,7 @@ mod tests {
         let check = check_board(&m4, &c, TestKind::Flow, false, &restore());
         assert!(check.errors.is_empty() && check.warnings.len() == 2 && check.warnings[1].contains("M593 X F40.01"), "{check:?}");
         let (m5, c5) = on_board(&m4, &c, &restore());
-        assert!(m5.input_shaping && m5.volumetric && !c5.profile.input_shaping && !c5.profile.volumetric && c5.profile.pressure_advance);
+        assert!(m5.input_shaping && m5.volumetric && !c5.profile.input_shaping && c5.profile.volumetric == Some(false) && c5.profile.pressure_advance);
         let p = plan(&m5, &c5, &TestKind::MaxFlow.default_setup(&c5), &restore()).unwrap();
         let (print, back) = split_restore(&p);
         // The board's volumetric E words off (the E words are filament lengths), its flow limit off

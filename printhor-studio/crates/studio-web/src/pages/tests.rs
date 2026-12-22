@@ -1017,7 +1017,8 @@ fn ProfileSection(ctx: Ctx) -> impl IntoView {
     };
     let row = move |f: Feature| {
         let has = move || ctx.machine().is_some_and(|m| m.has(f));
-        let taken = move || has() && ctx.common().profile.get(f);
+        // The volumetric extrusion, until chosen, as the configuration boots (Machine::takes)
+        let taken = move || ctx.machine().is_some_and(|m| m.uses(f, &ctx.common().profile));
         let config = move || match has() {
             true => ctx.config().describe(f).unwrap_or_default(),
             false => t!("Not in this build ({feature})", feature = f.cargo()),

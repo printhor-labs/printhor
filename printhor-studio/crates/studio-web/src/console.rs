@@ -315,6 +315,12 @@ pub async fn stream(studio: Studio, name: String, tag: &str, lines: Vec<String>,
             result = Err("cancelled".to_string());
             break;
         }
+        // Halted (an alarm: a heater fault, a STOP...), as the board said at any line: it refuses
+        // the rest (without an error each)
+        if console.halted.get_untracked() {
+            result = Err(t!("Line {n} ({line}): the board halted (alarm). Resume (M999) to go on.", n = i + 1, line = line.clone()));
+            break;
+        }
         // The heating and the homing take minutes: every line received restarts the wait
         let replies = match glue::serial_command(line, STREAM_TIMEOUT_MS).await {
             Ok(replies) => replies,
@@ -354,7 +360,8 @@ pub async fn stream(studio: Studio, name: String, tag: &str, lines: Vec<String>,
             if error != "cancelled" {
                 console.push(LineKind::Error, error.as_str());
             }
-            if console.cancel.get_value() != Halt::Stopped && console.is_open() {
+            // Halted, the board refuses them (and it stopped everything already)
+            if console.cancel.get_value() != Halt::Stopped && console.is_open() && !console.halted.get_untracked() {
                 console.push(LineKind::Note, t!("Print stopped: motion, heaters and fan off"));
                 // The late replies of what the quick stop cut must not answer the cancel commands
                 // (nor another command meanwhile)

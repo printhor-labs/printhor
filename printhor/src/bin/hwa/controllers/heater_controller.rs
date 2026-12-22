@@ -273,6 +273,18 @@ impl PidControl {
         self.last_temp = None;
     }
 
+    /// A new target (`M104`/`M140`...): a fresh start when the heater was off, otherwise the state
+    /// is kept (as Marlin and Klipper). The integral holds the power the heater needs against its
+    /// losses (the layer fan, the extrusion), which a few degrees more or less hardly change. Reset,
+    /// the heater went off from the old target down to the new one and found no power there: from
+    /// 270 to 265 °C near its full power (PETG with the fan at 90 %) it fell ~10 °C below the
+    /// target for ~40 s, a Thermal Runaway (see `a_new_target_keeps_the_power_learned`)
+    fn retarget(&mut self, was_on: bool) {
+        if !was_on {
+            self.reset();
+        }
+    }
+
     /// Computes the output in [0, PID_MAX]
     fn next(&mut self, target: f32, temp: f32, dt: f32) -> f32 {
         let error = target - temp;
@@ -543,7 +555,7 @@ where
             self.target_temp = requested_temp;
             self.on();
             if !was_on || requested_temp != previous_target {
-                self.pid.reset();
+                self.pid.retarget(was_on);
                 self.start_protection();
             }
             // M104/M140 use CommChannel::Internal: they are immediate commands and must not block
@@ -1090,6 +1102,63 @@ mod tests {
             temp += (t_inf - temp) * (1.0 - (-dt / tau).exp());
         }
         assert!((temp - 200.0).abs() < 2.0, "settled at {}", temp);
+    }
+
+    /// A hot-end near its full power (the layer fan at 90 %, a fast extrusion): the power of the
+    /// cartridge reaches the block after a delay, the thermistor lags behind the block. The model
+    /// oscillates as the hot-end that gave these constants (a relay period of ~27 s, the 28 s of
+    /// Ziegler-Nichols from Kp 21.73, Ki 1.54, Kd 76.55). The heater settles at 270 °C, then the
+    /// target goes down to 265 °C (a temperature tower). Returns the lowest temperature, and the
+    /// longest time below the protection hysteresis (4 °C, Thermal Runaway after 40 s)
+    fn retarget_near_full_power(retarget: impl Fn(&mut PidControl)) -> (f32, f32) {
+        let mut pid = PidControl::new(21.73, 1.54, 76.55);
+        // 40 W, 18 J/K, losses of 0.15 W/K (87 % of the power at 265 °C), 4 s of delay, 1.5 s lag
+        let (watts, capacity, losses, amb, lag, dt) = (40.0f32, 18.0f32, 0.15f32, 25.0f32, 1.5f32, 0.5f32);
+        let mut delayed = [0.0f32; 8];
+        let (mut block, mut sensor) = (270.0f32, 270.0f32);
+        let (mut lowest, mut below, mut longest) = (f32::MAX, 0.0f32, 0.0f32);
+        for step in 0..1800 {
+            let target = match step < 1200 {
+                true => 270.0,
+                false => 265.0,
+            };
+            if step == 1200 {
+                retarget(&mut pid);
+            }
+            // The power applied in 1 % steps, as `HeaterController::update`
+            let percent = ((pid.next(target, sensor, dt) / PID_MAX) * 100.0).clamp(0.0, 100.0) as u8;
+            let power = delayed[step % delayed.len()];
+            delayed[step % delayed.len()] = f32::from(percent) / 100.0 * watts;
+            block += dt * (power - losses * (block - amb)) / capacity;
+            sensor += dt * (block - sensor) / lag;
+            if step >= 1200 {
+                lowest = lowest.min(sensor);
+                below = if sensor < 265.0 - 4.0 { below + dt } else { 0.0 };
+                longest = longest.max(below);
+            }
+        }
+        (lowest, longest)
+    }
+
+    #[test]
+    fn a_new_target_keeps_the_power_learned() {
+        let (lowest, longest) = retarget_near_full_power(|pid| pid.retarget(true));
+        assert!(lowest > 265.0 - 4.0, "fell to {lowest} °C");
+        assert_eq!(longest, 0.0);
+        // What the reset did: ~10 °C below, for ~25 s in this model
+        let (lowest, longest) = retarget_near_full_power(|pid| pid.reset());
+        assert!(lowest < 265.0 - 8.0 && longest > 15.0, "reset: {lowest} °C, {longest} s below");
+    }
+
+    #[test]
+    fn a_heater_turned_on_starts_afresh() {
+        let mut pid = PidControl::new(21.73, 1.54, 76.55);
+        for _ in 0..100 {
+            let _ = pid.next(200.0, 198.0, 0.5);
+        }
+        assert!(pid.integral > 0.0);
+        pid.retarget(false);
+        assert_eq!((pid.integral, pid.d_term, pid.last_temp), (0.0, 0.0, None));
     }
 
     #[test]

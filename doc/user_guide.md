@@ -177,11 +177,18 @@ The motion itself (the S-curve profile, the jerk, the corners) is described in
 
 # Troubleshooting
 
-**`echo: Printer halted. Send M999 to resume`** (or `Error:Printer halted. kill() called!`).
-The machine is in alarm mode: a heater fault (the `Error:` line before names it: `MAXTEMP
-triggered`, `Thermal Runaway`, `Heating failed`...), an `M112`, a failed homing, or the drivers never
+**`echo: Printer halted: <reason>. Send M999 to resume`** (or `Error:Printer halted. kill() called!`).
+The machine is in alarm mode, and the reason says why: a heater fault (`MAXTEMP triggered`,
+`Thermal Runaway`, `Heating failed`...), an `M112`, a failed homing or probing, or the drivers never
 became ready. Fix the cause, then `M999`, then home again (`G28`). See
 [thermal_sensors.md](thermal_sensors.md#protections) for the heater protections.
+
+When it halts, every host and display is told once (`//action:cancel`, then `Error:<reason>` and
+`Error:Printer halted. kill() called!`): a print from the card of the board stops, and so does a print
+a host or a BTT TFT sends (from its SD card or USB stick: the TFT ends its print at the
+`//action:cancel`). Until `M999` the commands that move or heat are refused, with the reason (at most
+once every 2 s per channel, so that the lines a display had queued do not bury it); the reports
+(`M105`, `M114`, `M27`, `M220`, `M221`, `M503`...) are answered.
 
 **Stopping the machine.** `M410` (quick stop: the motion stops where it is, the queued moves and the
 laser or spindle off) and `M112` (emergency stop: alarm mode, heaters and drivers off) act at once,

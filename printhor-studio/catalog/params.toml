@@ -240,6 +240,11 @@ min = 1
 max = 200
 help = "The speed of the filament in the recover (G11), as Marlin's RETRACT_RECOVER_FEEDRATE. Also settable at runtime with M208 F (mm/min) and stored with M500."
 
+[params.VOLUMETRIC_DEFAULT_ON]
+label = "Volumetric extrusion at boot"
+group = "dynamics"
+help = "Whether the E words are volumes (mm³) from the boot, as Marlin's VOLUMETRIC_DEFAULT_ON: for G-code with volumetric E that does not send M200 (PrusaSlicer's use_volumetric_e). Off, the default: the E words are filament lengths, as Cura, OrcaSlicer and PrusaSlicer write them by default, until M200 S1 or M200 D. On with G-code in filament lengths, a print extrudes 42% of its plastic (1.75 mm filament). Applied at boot and by M502, settable at runtime with M200 S and stored with M500: the settings script sends it (M200 S0 unless on). The calibration tests take it as their default (their test profile can still take it or leave it out)."
+
 [params.DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT]
 label = "Volumetric flow limit"
 unit = "mm³/s"

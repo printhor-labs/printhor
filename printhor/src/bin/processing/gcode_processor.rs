@@ -230,6 +230,18 @@ const M503_LINE_CAPACITY: usize = {
     if per_axis > 48 { 16 + per_axis } else { 64 }
 };
 
+/// The channels of the hosts (and the log, [CommChannel::Internal]): the messages to all of them
+/// (see [GCodeProcessor::write_all])
+const HOST_CHANNELS: &[CommChannel] = &[
+    #[cfg(feature = "with-serial-usb")]
+    CommChannel::SerialUsb,
+    #[cfg(feature = "with-serial-port-1")]
+    CommChannel::SerialPort1,
+    #[cfg(feature = "with-serial-port-2")]
+    CommChannel::SerialPort2,
+    CommChannel::Internal,
+];
+
 /// M220 `B`/`R`: the backed up feed rate percentage (100 until the first `B`, as Marlin)
 #[cfg(feature = "with-motion")]
 static M220_BACKUP: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(100);
@@ -767,16 +779,15 @@ impl GCodeProcessor {
     /// Each write is bounded in time: it is used by safety tasks (temperature control), which must
     /// never block because of a host not reading (e.g. USB connected without a host).
     pub async fn write_all(&self, _msg: &str) {
+        for &channel in HOST_CHANNELS {
+            self.write_bounded(channel, _msg).await;
+        }
+    }
+
+    /// Writes the message to `channel`, giving up after a while (see [Self::write_all])
+    async fn write_bounded(&self, channel: CommChannel, msg: &str) {
         let timeout = embassy_time::Duration::from_millis(250);
-        #[cfg(feature = "with-serial-usb")]
-        let _ = embassy_time::with_timeout(timeout, self.write(CommChannel::SerialUsb, _msg)).await;
-        #[cfg(feature = "with-serial-port-1")]
-        let _ =
-            embassy_time::with_timeout(timeout, self.write(CommChannel::SerialPort1, _msg)).await;
-        #[cfg(feature = "with-serial-port-2")]
-        let _ =
-            embassy_time::with_timeout(timeout, self.write(CommChannel::SerialPort2, _msg)).await;
-        let _ = embassy_time::with_timeout(timeout, self.write(CommChannel::Internal, _msg)).await;
+        let _ = embassy_time::with_timeout(timeout, self.write(channel, msg)).await;
     }
 
     /// Fails with [CodeExecutionFailure::PowerRequired] when the ATX power is off
@@ -1447,7 +1458,7 @@ impl GCodeProcessor {
                 // A safeguard tripped (probe failure, or no bed below): alarm mode, recoverable
                 // with M999 (and homing)
                 let _ = self.write(channel, "Error:Probing failed\n").await;
-                self.emergency_stop("Probing failed").await;
+                self.emergency_stop(crate::processing::HaltReason::ProbingFailed).await;
                 Err(CodeExecutionFailure::ERR)
             }
         }
@@ -1925,18 +1936,59 @@ impl GCodeProcessor {
     }
 
     /// Halts the machine: raises SYS_ALARM, shuts the heaters down, stops the motion and disables
-    /// the steppers. The position is lost, so homing is required after `M999`.
-    pub async fn emergency_stop(&self, reason: &str) {
+    /// the steppers. The position is lost, so homing is required after `M999`. Then the alert, to
+    /// every host (see [Self::alert_halt])
+    pub async fn emergency_stop(&self, reason: crate::processing::HaltReason) {
         self.halt(reason).await;
-        // In pieces: no heap in the emergency path
-        self.write_all("Error:").await;
-        self.write_all(reason).await;
-        self.write_all("\nError:Printer halted. kill() called!\n").await;
+        self.alert_halt().await;
     }
 
-    /// The halt of [Self::emergency_stop], without its message to the hosts
-    pub(crate) async fn halt(&self, _reason: &str) {
-        hwa::warn!("[GCodeProcessor] Emergency stop: {}", _reason);
+    /// The alert of the halt in effect, once per halt (see `processing::halt`), to every host
+    /// channel. A print running anywhere ends:
+    /// - `//action:cancel` (Marlin's host action): a BTT TFT ends the print it shows (of the card
+    ///   of this board, of its own media or of a host) and stops sending its file; OctoPrint
+    ///   cancels its print. Ignored when nothing prints.
+    /// - Marlin's `Error:<reason>` and `Error:Printer halted. kill() called!`: hosts stop (OctoPrint
+    ///   disconnects at an error), Printhor Studio offers `M999`. A BTT TFT pops each error up, the
+    ///   last one on top: the display channel gets the reason last.
+    ///
+    /// Each line in a single write per channel: never split by the writes of another task (the
+    /// print job that the halt aborts writes meanwhile). Heap-free, bounded in time (see
+    /// [Self::write_all])
+    pub async fn alert_halt(&self) {
+        if !crate::processing::halt::take_alert() {
+            return;
+        }
+        let reason = crate::processing::halt::reason();
+        let mut why = LineBuf::<{ 6 + crate::processing::halt::REASON_CAPACITY + 1 }>::new();
+        why.push_str("Error:");
+        match reason {
+            Some(reason) => {
+                use core::fmt::Write;
+                let _ = write!(why, "{}", reason);
+            }
+            None => why.push_str("Alarm"),
+        }
+        why.push_str("\n");
+        const KILLED: &str = "Error:Printer halted. kill() called!\n";
+        for &channel in HOST_CHANNELS {
+            #[cfg(not(grbl_replies))]
+            self.write_bounded(channel, "//action:cancel\n").await;
+            let (first, last) = match channel == Contract::DISPLAY_CHANNEL {
+                true => (KILLED, why.as_str()),
+                false => (why.as_str(), KILLED),
+            };
+            self.write_bounded(channel, first).await;
+            self.write_bounded(channel, last).await;
+        }
+        crate::processing::halt::told_all();
+    }
+
+    /// The halt of [Self::emergency_stop], without its alert to the hosts (see [Self::alert_halt]):
+    /// the reason is kept for the messages of the alarm mode (see `processing::halt`)
+    pub(crate) async fn halt(&self, reason: crate::processing::HaltReason) {
+        hwa::warn!("[GCodeProcessor] Emergency stop: {:?}", reason);
+        crate::processing::halt::raise(reason);
         self.event_bus
             .publish_event(EventStatus::containing(EventFlags::SYS_ALARM))
             .await;
@@ -1973,12 +2025,15 @@ impl GCodeProcessor {
         }
     }
 
-    /// Whether the command can be executed while the machine is halted (SYS_ALARM)
+    /// Whether the command can be executed while the machine is halted (SYS_ALARM): the reports,
+    /// and the settings that neither move nor heat. A BTT TFT polls some of them (`M220`, `M221`,
+    /// `M211`, `M92`, `M420`, `M73`): refused, each poll would pop the refusal up
     fn allowed_while_halted(value: &GCodeValue) -> bool {
         match value {
             GCodeValue::Nop
             | GCodeValue::G
             | GCodeValue::M
+            | GCodeValue::M73(_)
             | GCodeValue::M100
             | GCodeValue::M105
             | GCodeValue::M108
@@ -1987,9 +2042,16 @@ impl GCodeProcessor {
             | GCodeValue::M115
             | GCodeValue::M117(_)
             | GCodeValue::M118(_)
+            | GCodeValue::M211(_)
+            | GCodeValue::M220(_)
+            | GCodeValue::M221(_)
             | GCodeValue::M503(_)
             | GCodeValue::M79
             | GCodeValue::M999 => true,
+            #[cfg(feature = "with-motion")]
+            GCodeValue::M92(_) => true,
+            #[cfg(feature = "with-mesh-leveling")]
+            GCodeValue::M420(_) => true,
             // The GRBL settings and reports (a jog moves)
             #[cfg(feature = "grbl-compat")]
             GCodeValue::GRBLCmd(cmd) => !cmd.is_jog(),
@@ -2176,14 +2238,40 @@ impl GCodeProcessor {
         }
     }
 
-    /// Fails a command that is not allowed in alarm mode (M112, a fault) while in it
+    /// Fails a command that is not allowed in alarm mode (M112, a fault) while in it:
+    /// [CodeExecutionFailure::Halted], no failure report after it (see [Self::refuse_halted])
     async fn refuse_when_halted(&self, channel: CommChannel, value: &GCodeValue) -> Result<(), CodeExecutionFailure> {
         if !Self::allowed_while_halted(value) && self.event_bus.has_flags(EventFlags::SYS_ALARM).await {
-            self.write_failure_reason(channel, "echo: Printer halted. Send M999 to resume\n")
-                .await;
-            return Err(CodeExecutionFailure::ERR);
+            return Err(self.refuse_halted(channel).await);
         }
         Ok(())
+    }
+
+    /// Refuses a command in alarm mode. The alert of an alarm that nobody wrote yet goes out first
+    /// (see [Self::alert_halt]); then the reason of the halt ([Self::write_halted]), unless the
+    /// channel was told of the halt a moment ago (see `processing::halt::say_refusal`: the lines a
+    /// BTT TFT had queued from its media) or it is a print job's (no output, [CommChannel::Sink]:
+    /// the alert said it, and the job reports its abort)
+    pub(crate) async fn refuse_halted(&self, channel: CommChannel) -> CodeExecutionFailure {
+        self.alert_halt().await;
+        if channel != CommChannel::Sink && crate::processing::halt::say_refusal(channel) {
+            self.write_halted(channel).await;
+        }
+        CodeExecutionFailure::Halted
+    }
+
+    /// `echo: Printer halted: <reason>. Send M999 to resume`: what a refused command and `M114 H`
+    /// say in alarm mode. A BTT TFT pops it up (it does not poll with the commands refused): the
+    /// answer to what its user tried
+    pub(crate) async fn write_halted(&self, channel: CommChannel) {
+        let mut line = LineBuf::<{ 23 + crate::processing::halt::REASON_CAPACITY + 22 }>::new();
+        line.push_str("echo: Printer halted");
+        if let Some(reason) = crate::processing::halt::reason() {
+            use core::fmt::Write;
+            let _ = write!(line, ": {}", reason);
+        }
+        line.push_str(". Send M999 to resume\n");
+        self.write(channel, line.as_str()).await;
     }
 
     /// The settings report (M503): one section per setting, as Marlin. Out of the future of
@@ -3280,7 +3368,7 @@ impl GCodeProcessor {
                 Ok(CodeExecutionSuccess::OK)
             }
             GCodeValue::M112 => {
-                self.emergency_stop("Emergency stop (M112)").await;
+                self.emergency_stop(crate::processing::HaltReason::EmergencyStop).await;
                 Ok(CodeExecutionSuccess::OK)
             }
             GCodeValue::M999 => {
@@ -3294,6 +3382,7 @@ impl GCodeProcessor {
                 self.hot_bed.lock().await.clear_fault();
                 #[cfg(feature = "with-chamber")]
                 self.chamber.lock().await.clear_fault();
+                crate::processing::halt::clear();
                 self.event_bus
                     .publish_event(EventStatus::not_containing(EventFlags::SYS_ALARM))
                     .await;
@@ -3816,7 +3905,7 @@ impl GCodeProcessor {
                 line.push_str("\n");
                 let _ = self.write(channel, line.as_str()).await;
                 // printhor, with `H`: the axes homed, of those the homing finds (`echo:Homed axes:
-                // X Y Z`, or `none`), and `echo: Printer halted. Send M999 to resume` in alarm
+                // X Y Z`, or `none`), and `echo: Printer halted: <reason>. Send M999 to resume` in alarm
                 // mode: a host knows whether a homing (see `G28 O`) or M999 is needed. Only
                 // when asked: hosts and displays poll M114 and show the `echo:` lines they do not
                 // know (a BTT TFT pops each one up)
@@ -3841,7 +3930,7 @@ impl GCodeProcessor {
                     // Halted (alarm mode): what a host that connects later must know (Printhor
                     // Studio offers M999 then), in the words of the commands refused meanwhile
                     if self.event_bus.has_flags(EventFlags::SYS_ALARM).await {
-                        let _ = self.write(channel, "echo: Printer halted. Send M999 to resume\n").await;
+                        self.write_halted(channel).await;
                     }
                 }
                 // Motor (space) coordinates: debug aid only (heap allocated, multi-line)

@@ -355,9 +355,9 @@ pub const VOLUMETRIC_ON: &str = "M200 S1";
 pub const VOLUMETRIC_OFF: &str = "M200 S0";
 
 /// Whether the reply to [VOLUMETRIC_QUERY] reports the volumetric extrusion enabled (`S1`): the E
-/// words are then volumes (mm³), as printhor boots with `with-volumetric-extrusion` (Marlin's
-/// `VOLUMETRIC_DEFAULT_ON`). A firmware without it (Marlin's `NO_VOLUMETRICS`) does not know `M200`
-/// (`Unknown command`, an error): disabled
+/// words are then volumes (mm³), after `M200 S1`, or from the boot with `VOLUMETRIC_DEFAULT_ON`
+/// (Marlin's, off by default). A firmware without `with-volumetric-extrusion` (Marlin's
+/// `NO_VOLUMETRICS`) does not know `M200` (`Unknown command`, an error): disabled
 pub fn volumetric_enabled<S: AsRef<str>>(reply: &[S]) -> bool {
     crate::console::parse_report(reply).get("M200").and_then(|words| words.get(&'S').copied()).is_some_and(|s| s != 0.0)
 }
@@ -1710,6 +1710,15 @@ pub const FAN_HALF: &str = "M106 S128";
 /// The part cooling fan off
 pub const FAN_OFF: &str = "M107";
 
+/// The part cooling fan at `percent` of its power (0 to 100, `M106 S<0-255>`): [FAN_OFF] at 0
+pub fn fan_at(percent: f64) -> String {
+    let pwm = (percent.clamp(0.0, 100.0) * 255.0 / 100.0).round() as u32;
+    match pwm {
+        0 => FAN_OFF.to_string(),
+        pwm => format!("M106 S{pwm}"),
+    }
+}
+
 /// The bed mesh stored on the board, reported (`M420 V`)
 pub const MESH_REPORT: &str = "M420 V";
 
@@ -1913,7 +1922,7 @@ mod tests {
 
     #[test]
     fn the_extruder_tests_feed_filament_lengths_whatever_the_extrusion_mode() {
-        // printhor with with-volumetric-extrusion, enabled (as it boots) or not
+        // printhor with with-volumetric-extrusion, enabled or not (as it boots by default)
         assert!(super::volumetric_enabled(&["echo:  M200 S1 D1.75 L0.00", "ok"]));
         assert!(!super::volumetric_enabled(&["echo:  M200 S0 D1.75 L0.00", "ok"]));
         // Without it (Marlin's NO_VOLUMETRICS): unknown, with marlin-compat or without
@@ -2083,12 +2092,28 @@ mod tests {
 
     #[test]
     fn a_halted_board_is_told_by_its_lines() {
-        for line in ["Error:Printer halted. kill() called!", "echo: Printer halted. Send M999 to resume", "echo: Heater in fault state (1). Send M999 to clear"] {
+        for line in [
+            "Error:Printer halted. kill() called!",
+            "echo: Printer halted. Send M999 to resume",
+            "echo: Printer halted: Thermal Runaway, system stopped! Heater_ID: 0. Send M999 to resume",
+            "echo: Heater in fault state (1). Send M999 to clear",
+        ] {
             assert!(halted_line(line), "{line}");
         }
         for line in ["ok", "echo: Resumed. Homing (G28) is required", "Error:Emergency stop (M112)", "X:0.00 Y:0.00 Z:0.00 E:0.00 Count X:0 Y:0 Z:0"] {
             assert!(!halted_line(line), "{line}");
         }
+    }
+
+    #[test]
+    fn the_fan_at_a_percentage() {
+        assert_eq!(fan_at(50.0), "M106 S128");
+        assert_eq!(fan_at(100.0), "M106 S255");
+        assert_eq!(fan_at(150.0), "M106 S255");
+        assert_eq!(fan_at(0.0), FAN_OFF);
+        assert_eq!(fan_at(-5.0), FAN_OFF);
+        assert_eq!(fan_at(0.1), FAN_OFF);
+        assert_eq!(fan_at(1.0), "M106 S3");
     }
 
     #[test]

@@ -1949,15 +1949,45 @@ pub async fn task_integration(
         let out = serial_exchange("M112\n").await;
         check!(out.contains("Printer halted"), "M112 halts");
         check!(event_bus.has_flags(EventFlags::SYS_ALARM).await, "M112 raises SYS_ALARM");
+        // The alert: the print a host or a BTT TFT shows ends (`//action:cancel`), then Marlin's
+        // errors, the reason with them, each line whole
+        #[cfg(not(grbl_replies))]
+        check!(out.contains("//action:cancel\n"), "the halt cancels the print of the hosts");
+        check!(
+            out.contains("Error:Emergency stop (M112)\n") && out.contains("Error:Printer halted. kill() called!\n"),
+            "the halt alerts with its reason"
+        );
         expect_err("moves are rejected while the machine is halted");
+        // Right after the alert a refusal is only answered: a BTT TFT printing from its media
+        // sends the lines it had queued, each would pop up over the alert. Not reported as an
+        // error (a BTT TFT pops each one up with a beep), nor the alert again (once per halt)
         let out = serial_exchange("G1 X10\n").await;
-        check!(out.contains("halted"), "Moves are rejected while halted");
+        check!(
+            out.contains("ok") && !out.contains("halted") && !out.contains("(Halted)") && !out.contains("kill() called"),
+            "a refusal right after the alert is only answered"
+        );
+        embassy_time::Timer::after(embassy_time::Duration::from_millis(2_100)).await;
+        let out = serial_exchange("G1 X10\n").await;
+        check!(
+            out.contains("echo: Printer halted: Emergency stop (M112). Send M999 to resume") && !out.contains("(Halted)"),
+            "Moves are rejected while halted, with the reason"
+        );
+        let out = serial_exchange("G1 X10\n").await;
+        check!(out.contains("ok") && !out.contains("halted"), "one refusal message in a while per channel");
+        // The reports a BTT TFT polls are answered (refused, each poll would pop up)
+        let out = serial_exchange("M220\n").await;
+        check!(out.contains("FR:") && !out.contains("halted"), "M220 reports while halted");
+        let out = serial_exchange("M221\n").await;
+        check!(out.contains("Flow:") && !out.contains("halted"), "M221 reports while halted");
         // M114 H tells a host that connects now (Printhor Studio offers M999 then); a plain M114
         // stays Marlin's
         #[cfg(feature = "with-homing")]
         {
             let out = serial_exchange("M114 H\n").await;
-            check!(out.contains("echo: Printer halted. Send M999 to resume"), "M114 H reports the alarm mode");
+            check!(
+                out.contains("echo: Printer halted: Emergency stop (M112). Send M999 to resume"),
+                "M114 H reports the alarm mode and its reason"
+            );
             let out = serial_exchange("M114\n").await;
             check!(!out.contains("halted"), "a plain M114 does not report the alarm mode");
         }
@@ -2005,7 +2035,7 @@ pub async fn task_integration(
             Heater::HotEnd,
             ThermalProfile { heating_rate_c_per_s: 0.0, ..ThermalProfile::HOT_END },
         );
-        // The heating watch period (20 s in the machine configuration) is shortened: the
+        // The heating watch period (40 s in the machine configuration) is shortened: the
         // protection logic is the same, only the time it allows to heat changes
         let watch_period_s = {
             let mut h = processor.hot_end.lock().await;
@@ -2092,7 +2122,7 @@ pub async fn task_integration(
             },
         );
         simulation::set_heater_temperature(Heater::HotEnd, 200.0);
-        // The watch period (20 s in the machine configuration) is shortened to 5 s
+        // The watch period (40 s in the machine configuration) is shortened to 5 s
         let (watch_period_s, watch_increase) = {
             let mut h = processor.hot_end.lock().await;
             let configured = h.get_config().watch_period_s;
@@ -2623,6 +2653,22 @@ pub async fn task_integration(
         let out = job!("TESTS/ALARM.G", "Printer halted");
         ensure!(out.contains("Emergency stop (M112)"), "M112 in ALARM.G did not halt", out);
         ensure!(event_bus.has_flags(EventFlags::SYS_ALARM).await, "SYS_ALARM not set by M112", out);
+        // Halted, the M27 S auto-report goes on: a BTT TFT (it does not poll M27 then) ends the
+        // print it shows at the `Not SD printing`
+        let out = serial_until("M27 S1\n", "Not SD printing", Duration::from_secs(5)).await;
+        ensure!(out.contains("Not SD printing"), "no M27 auto-report while halted", out);
+        let out = serial_exchange("M27 S0\n").await;
+        ensure!(out.contains("ok"), "M27 S0 failed", out);
+        // A job is not started while halted (it would start at M999): refused as any command then,
+        // answered with an `ok` (a BTT TFT pops each error up) or, with the GRBL replies, GRBL's
+        // `error:9` (locked by the alarm)
+        let out = serial_exchange("M24\n").await;
+        let refused = if cfg!(grbl_replies) { "error:9" } else { "ok" };
+        ensure!(
+            out.contains(refused) && !out.contains("Print job resumed") && !event_bus.has_flags(EventFlags::JOB_PRINTING).await,
+            "M24 accepted while halted",
+            out
+        );
         let out = serial_until("M999\n", "ok", Duration::from_secs(30)).await;
         embassy_time::Timer::after(Duration::from_millis(500)).await;
         ensure!(
@@ -4397,8 +4443,11 @@ pub async fn task_integration(
         check!("M206 Z-0.5\n", &["ok"]);
         check!("M205 X9.5 Y9.5\n", &["ok"]);
         check!("M301 P11 I0.5 D33\n", &["ok"]);
+        // The volumetric extrusion stored in the mode its default is not (VOLUMETRIC_DEFAULT_ON)
         #[cfg(feature = "with-volumetric-extrusion")]
-        check!("M200 S0 D2.85 L4\n", &["ok"]);
+        let volumetric_default = hwa::controllers::VolumetricConfig::defaults().enabled as u8;
+        #[cfg(feature = "with-volumetric-extrusion")]
+        check!(alloc::format!("M200 S{} D2.85 L4\n", 1 - volumetric_default).as_str(), &["ok"]);
         #[cfg(feature = "with-pressure-advance")]
         check!("M900 K0.07\n", &["ok"]);
         check!("M500\n", &["Settings Stored"]);
@@ -4412,7 +4461,11 @@ pub async fn task_integration(
             out
         );
         #[cfg(feature = "with-volumetric-extrusion")]
-        ensure!(out.contains("M200 S1 D1.75 L0.00"), "M502 did not reset the volumetric extrusion", out);
+        ensure!(
+            out.contains(alloc::format!("M200 S{} D1.75 L0.00", volumetric_default).as_str()),
+            "M502 did not reset the volumetric extrusion",
+            out
+        );
         #[cfg(feature = "with-pressure-advance")]
         ensure!(out.contains("M900 K0.5\n"), "M502 did not reset the pressure advance", out);
         let out = check!("M501\n", &["Stored settings retrieved"]);
@@ -4437,9 +4490,13 @@ pub async fn task_integration(
             ensure!(restored == units, "the stored steps depend on the micro-steps", (out, units, restored));
         }
         #[cfg(feature = "with-volumetric-extrusion")]
-        ensure!(out.contains("M200 S0 D2.85 L4.00"), "M501 did not restore the volumetric extrusion", out);
+        ensure!(
+            out.contains(alloc::format!("M200 S{} D2.85 L4.00", 1 - volumetric_default).as_str()),
+            "M501 did not restore the volumetric extrusion",
+            out
+        );
         #[cfg(feature = "with-volumetric-extrusion")]
-        check!("M200 S1 D1.75 L0\n", &["ok"]);
+        check!(alloc::format!("M200 S{} D1.75 L0\n", volumetric_default).as_str(), &["ok"]);
         #[cfg(feature = "with-pressure-advance")]
         {
             ensure!(out.contains("M900 K0.07"), "M501 did not restore the pressure advance", out);
@@ -6367,10 +6424,10 @@ pub async fn task_integration(
     // Separator
     hwa::info!("##");
 
-    // T36: volumetric extrusion (M200, Marlin's semantics): on by default with a 1.75 mm filament
-    // (with-volumetric-extrusion, Marlin's VOLUMETRIC_DEFAULT_ON); `D` sets the filament diameter
-    // and enables it (`D0` disables it), `S` enables or disables it, `L` limits the volumetric
-    // flow; reported by M200 and M503, reset by M502
+    // T36: volumetric extrusion (M200, Marlin's semantics): off by default (on when built with
+    // VOLUMETRIC_DEFAULT_ON, Marlin's) with a 1.75 mm filament (with-volumetric-extrusion); `D`
+    // sets the filament diameter and enables it (`D0` disables it), `S` enables or disables it, `L`
+    // limits the volumetric flow; reported by M200 and M503, reset by M502
     #[cfg(all(
         test,
         feature = "native",
@@ -6405,11 +6462,15 @@ pub async fn task_integration(
         let area = |d: f64| core::f64::consts::PI * d * d / 4.0;
         let e_factor = |expected: f64| (cfg.get_e_factor().to_f64() - expected).abs() < 1e-4 * expected;
         check!("M221 S100\n", &["ok"]);
-        // On by default (an earlier scenario may have changed it: M502 restores it), and supported
-        // as Marlin reports it
+        // Off by default, on with VOLUMETRIC_DEFAULT_ON (an earlier scenario may have changed it:
+        // M502 restores it), and supported as Marlin reports it
+        let default_on = hwa::controllers::VolumetricConfig::defaults().enabled;
+        let default_factor = if default_on { 1.0 / area(1.75) } else { 1.0 };
+        let default_report = alloc::format!("M200 S{} D1.75 L0.00", default_on as u8);
+        let default_title = if default_on { "Filament settings:" } else { "Filament settings (Disabled):" };
         check!("M502\n", &["ok"]);
-        check!("M200\n", &["M200 S1 D1.75 L0.00", "ok"]);
-        ensure!(cfg.get_volumetric().enabled && e_factor(1.0 / area(1.75)), "volumetric extrusion off by default");
+        check!("M200\n", &[default_report.as_str(), "ok"]);
+        ensure!(cfg.get_volumetric().enabled == default_on && e_factor(default_factor), "volumetric extrusion not as VOLUMETRIC_DEFAULT_ON");
         #[cfg(feature = "marlin-compat")]
         check!("M115\n", &["Cap:VOLUMETRIC:1"]);
         // D: diameter, enabled
@@ -6459,16 +6520,19 @@ pub async fn task_integration(
         check!("M503\n", &["Filament settings:", "M200 S1 D1.75 L5.00"]);
         check!("M502\n", &["ok"]);
         ensure!(
-            cfg.get_volumetric().enabled && cfg.get_volumetric().limit.is_zero() && e_factor(1.0 / area(1.75)),
+            cfg.get_volumetric().enabled == default_on && cfg.get_volumetric().limit.is_zero() && e_factor(default_factor),
             "M502 did not reset the volumetric extrusion"
         );
+        check!("M503\n", &[default_title, default_report.as_str()]);
+        // Enabled, and disabled: still supported
+        check!("M200 S1\n", &["ok"]);
         check!("M503\n", &["Filament settings:", "M200 S1 D1.75 L0.00"]);
-        // Disabled, it is still supported
         check!("M200 S0\n", &["ok"]);
         check!("M503\n", &["Filament settings (Disabled):", "M200 S0 D1.75 L0.00"]);
         #[cfg(feature = "marlin-compat")]
         check!("M115\n", &["Cap:VOLUMETRIC:1"]);
-        check!("M200 S1\n", &["ok"]);
+        // Back to the default for the next scenarios
+        check!(alloc::format!("M200 S{}\n", default_on as u8).as_str(), &["ok"]);
         end_test(test_name);
     }
 
@@ -6664,7 +6728,7 @@ pub async fn task_integration(
         check!("M302 P1\n", &["ok"]);
         check!("M83\n", &["ok"]);
         check!("M221 S100\n", &["ok"]);
-        // E in filament lengths (volumetric extrusion is on by default)
+        // E in filament lengths (the volumetric extrusion off, whatever VOLUMETRIC_DEFAULT_ON)
         #[cfg(feature = "with-volumetric-extrusion")]
         check!("M200 S0\n", &["ok"]);
         check!("G90\n", &["ok"]);
@@ -6729,8 +6793,9 @@ pub async fn task_integration(
         check!("M572 S11\n", &["?S value out of range (0-10)."]);
         ensure!(k_is(0.08), "an M572 out of range changed K", cfg.get_pressure_advance());
         check!("M900 K0\n", &["ok"]);
+        // The volumetric extrusion back to its default
         #[cfg(feature = "with-volumetric-extrusion")]
-        check!("M200 S1\n", &["ok"]);
+        check!(alloc::format!("M200 S{}\n", hwa::controllers::VolumetricConfig::defaults().enabled as u8).as_str(), &["ok"]);
         #[cfg(feature = "with-hot-end")]
         check!("M302 P0\n", &["ok"]);
         let (without, with) = (&runs[0], &runs[1]);
@@ -6921,7 +6986,7 @@ pub async fn task_integration(
         ensure!(out.lines().any(answered), "G28 failed", out);
         #[cfg(feature = "with-hot-end")]
         run!("M302 P1\n", 1);
-        // E in filament lengths (volumetric extrusion is on by default)
+        // E in filament lengths (the volumetric extrusion off, whatever VOLUMETRIC_DEFAULT_ON)
         #[cfg(feature = "with-volumetric-extrusion")]
         run!("M200 S0\n", 1);
         run!("M83\nM221 S100\nG90\nG1 X20 Y20 F6000\nM400\n", 5);
@@ -6955,8 +7020,12 @@ pub async fn task_integration(
         // carried from the moves before, and the one left): less than a step apart. Each move
         // rounded alone, the 0.44 steps ones extruded nothing (22 steps short)
         ensure!((steps as f64 - nominal).abs() < 1.0, "the extruder steps are not the nominal ones (steps, nominal)", (steps, nominal));
+        // The volumetric extrusion back to its default
         #[cfg(feature = "with-volumetric-extrusion")]
-        run!("M200 S1\n", 1);
+        {
+            let restore = alloc::format!("M200 S{}\n", hwa::controllers::VolumetricConfig::defaults().enabled as u8);
+            run!(restore.as_str(), 1);
+        }
         #[cfg(feature = "with-hot-end")]
         run!("M302 P0\n", 1);
         end_test(test_name);
@@ -7387,7 +7456,7 @@ pub async fn task_integration(
         ensure!(out.lines().any(answered), "G28 failed", out);
         #[cfg(feature = "with-hot-end")]
         run!("M302 P1\n");
-        // E in filament lengths (volumetric extrusion is on by default)
+        // E in filament lengths (the volumetric extrusion off, whatever VOLUMETRIC_DEFAULT_ON)
         #[cfg(feature = "with-volumetric-extrusion")]
         run!("M200 S0\n");
         run!("M83\nM221 S100\nG90\n");

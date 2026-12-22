@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "737aef8e073f837258d14365a30b1e50e288ccb1",
-    "dirty": true
+    "git_rev": "e87fee2ebeb67dfeb368ce0508bbbd8031326ea0",
+    "dirty": false
   },
   "boards": [
     {
@@ -783,7 +783,7 @@
     },
     {
       "name": "with-volumetric-extrusion",
-      "description": "Volumetric extrusion (Marlin's VOLUMETRIC_EXTRUSION with VOLUMETRIC_DEFAULT_ON): the E words are volumes (mm³) from the boot, with the filament diameter DEFAULT_FILAMENT_DIAMETER_MM (1.75 mm), as PrusaSlicer writes them with use_volumetric_e (without M200); M200 D/S/L changes it, M200 D0 or S0 turns it off. On by default in the FDM profiles: disable it for G-code in filament lengths that does not turn it off (Cura, PrusaSlicer by default), which would extrude 42% of its plastic. Without it (Marlin's NO_VOLUMETRICS) the E words are filament lengths and M200 is not supported. Requires with-e-axis",
+      "description": "Volumetric extrusion (Marlin's VOLUMETRIC_EXTRUSION): M200 S1 or M200 D<diameter> turns the E words into volumes (mm³), as PrusaSlicer writes them with use_volumetric_e (without M200); M200 D0 or S0 turns it off, M200 L limits the volumetric flow. Off at boot (the E words are filament lengths, as Cura, OrcaSlicer and PrusaSlicer write them by default) unless built with VOLUMETRIC_DEFAULT_ON (Marlin's) or stored on with M500. Without it (Marlin's NO_VOLUMETRICS) the E words are filament lengths and M200 is not supported. Requires with-e-axis",
       "group": "motion",
       "conflicts": []
     },
@@ -4080,7 +4080,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 850,
+          "line": 852,
           "cfg": "feature = \"with-chamber\"",
           "default": "80.0",
           "docs": "Max temperature (ºC) of the **Chamber** (MAXTEMP, overridable at build time): its air,\nnot a heater block. See [HwiContract::HOT_END_MAX_TEMP]"
@@ -4105,7 +4105,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 882,
+          "line": 884,
           "cfg": "feature = \"with-chamber\"",
           "default": "655.17",
           "docs": "See [HwiContract::HOT_END_PID_KD]. Marlin's `DEFAULT_chamberKd`"
@@ -4130,7 +4130,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 878,
+          "line": 880,
           "cfg": "feature = \"with-chamber\"",
           "default": "1.40",
           "docs": "See [HwiContract::HOT_END_PID_KI]. Marlin's `DEFAULT_chamberKi`"
@@ -4155,7 +4155,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 874,
+          "line": 876,
           "cfg": "feature = \"with-chamber\"",
           "default": "37.04",
           "docs": "See [HwiContract::HOT_END_PID_KP] (`M309`, overridable at build time). Marlin's\n`DEFAULT_chamberKp`"
@@ -4437,7 +4437,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1113,
+          "line": 1122,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "0.15",
           "docs": ""
@@ -4462,7 +4462,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1116,
+          "line": 1125,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "0.15",
           "docs": ""
@@ -4487,7 +4487,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1107,
+          "line": 1116,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "40.01",
           "docs": ""
@@ -4512,7 +4512,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1110,
+          "line": 1119,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "40.01",
           "docs": ""
@@ -4537,7 +4537,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1104,
+          "line": 1113,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "3",
           "docs": "The default input shapers (`M593`, restored by `M502`): the one `s_plot` tunes on `pen-test.gcode`\nwith the motion of the SKR Mini E3 V3 (`skr_mini_e3_v3_fdm`), on its frame model (Ender-3 like:\n40 Hz, damping 0.15, Marlin's defaults): resonance identified at 40.01 Hz and damping 0.150, ZVD\nchosen by Klipper's score (0.7% of vibration left over ±10% of the frequency, ZV 7.4%). Marlin's\nare ZV, 40 Hz, 0.15. A frequency of 0 disables the shaper of that axis; the type is `M593 T`\n(0 ZV, 1 EI, 2 MZV, 3 ZVD)"
@@ -5384,7 +5384,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1094,
+          "line": 1103,
           "cfg": "all(feature = \"with-motion\", feature = \"with-pressure-advance\")",
           "default": "0.5",
           "docs": "The default pressure advance factor `K` (seconds, `M900 K`, restored by `M502`): 0.5 s, the\nmiddle of the usual Bowden range (0.3-1 s; direct drives need 0.02-0.1 s: build with\n`DEFAULT_PRESSURE_ADVANCE_K`, or set it with `M900`/`M572` and store it with `M500`). Higher\nvalues make the extruder retract at every braking (see `motion::pressure_advance`)"
@@ -5922,7 +5922,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1049,
+          "line": 1058,
           "cfg": "all(feature = \"with-motion\", feature = \"with-volumetric-extrusion\")",
           "default": "0.0",
           "docs": "The volumetric flow limit (world units³/s) at boot and after `M502` (Marlin's\n`DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT`): the filament feed rate of the extruding moves is capped to\n`limit / A`, the cross-section `A` of the filament (see [VolumetricConfig::limit]). `0`, the\ndefault: unlimited. The maximum flow of the hot-end (Studio's \"Maximum volumetric flow\" test\nfinds it): a standard one melts ~10-15 mm³/s of PLA, a Volcano ~30. Up to\n[VOLUMETRIC_LIMIT_MAX]. Overridable at build time; `M200 L` changes it and `M500`\nstores it"
@@ -7243,7 +7243,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 786,
+          "line": 788,
           "cfg": "feature = \"with-hot-bed\"",
           "default": "150.0",
           "docs": "Max temperature (ºC) of the **HotBed** (MAXTEMP, overridable at build time). See\n[HwiContract::HOT_END_MAX_TEMP]"
@@ -7276,7 +7276,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 816,
+          "line": 818,
           "cfg": "feature = \"with-hot-bed\"",
           "default": "624.59",
           "docs": "See [HwiContract::HOT_END_PID_KD]"
@@ -7317,7 +7317,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 812,
+          "line": 814,
           "cfg": "feature = \"with-hot-bed\"",
           "default": "85.47",
           "docs": "See [HwiContract::HOT_END_PID_KI]"
@@ -7358,7 +7358,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 808,
+          "line": 810,
           "cfg": "feature = \"with-hot-bed\"",
           "default": "462.1",
           "docs": "See [HwiContract::HOT_END_PID_KP] (`M304`, overridable at build time)"
@@ -8387,7 +8387,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 704,
+          "line": 706,
           "cfg": "feature = \"with-hot-end\"",
           "default": "76.55",
           "docs": "Default PID derivative constant (Marlin units: seconds), overridable at build time"
@@ -8428,7 +8428,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 700,
+          "line": 702,
           "cfg": "feature = \"with-hot-end\"",
           "default": "1.54",
           "docs": "Default PID integral constant (Marlin units: per second), overridable at build time"
@@ -8469,7 +8469,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 696,
+          "line": 698,
           "cfg": "feature = \"with-hot-end\"",
           "default": "21.73",
           "docs": "Default PID proportional constant (Marlin units: output in [0, 255] per ºC),\noverridable at build time. `M301` changes it and `M500` stores it.\n\nDefaults: usual values for a 24 V hot-end. Tune them with `M303`."
@@ -9727,7 +9727,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/processing/gcode_processor.rs",
-          "line": 4421,
+          "line": 4510,
           "cfg": "all(feature = \"with-ps-on\", not(test))",
           "default": "500",
           "docs": "Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before\nconfiguring the drivers (Marlin's `PSU_POWERUP_DELAY`). Overridable at build time"
@@ -11334,6 +11334,31 @@
       ]
     },
     {
+      "name": "VOLUMETRIC_DEFAULT_ON",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "dynamics",
+      "label": "Volumetric extrusion at boot",
+      "unit": null,
+      "advanced": false,
+      "help": "Whether the E words are volumes (mm³) from the boot, as Marlin's VOLUMETRIC_DEFAULT_ON: for G-code with volumetric E that does not send M200 (PrusaSlicer's use_volumetric_e). Off, the default: the E words are filament lengths, as Cura, OrcaSlicer and PrusaSlicer write them by default, until M200 S1 or M200 D. On with G-code in filament lengths, a print extrudes 42% of its plastic (1.75 mm filament). Applied at boot and by M502, settable at runtime with M200 S and stored with M500: the settings script sends it (M200 S0 unless on). The calibration tests take it as their default (their test profile can still take it or leave it out).",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
+          "line": 1002,
+          "cfg": "all(feature = \"with-motion\", feature = \"with-volumetric-extrusion\")",
+          "default": "false",
+          "docs": "Whether the volumetric extrusion is on at boot and after `M502` (Marlin's\n`VOLUMETRIC_DEFAULT_ON`): the E words are then volumes (mm³) without an `M200`, as PrusaSlicer\nwrites them with `use_volumetric_e`. Off by default: the E words are filament lengths, as most\nslicers write them (Cura, OrcaSlicer, PrusaSlicer by default), until `M200 S1` or `M200 D`.\nOverridable at build time; a setting stored with `M500` prevails at boot"
+        }
+      ]
+    },
+    {
       "name": "VOLUMETRIC_EXTRUDER_LIMIT_MAX",
       "kind": {
         "kind": "scalar",
@@ -11351,7 +11376,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1004,
+          "line": 1013,
           "cfg": "all(feature = \"with-motion\", feature = \"with-volumetric-extrusion\")",
           "default": "0",
           "docs": "The highest volumetric flow limit (world units³/s) that `M200 L` takes (Marlin's\n`VOLUMETRIC_EXTRUDER_LIMIT_MAX`). A larger `L` is refused (`?L value out of range`). `0`, the\ndefault: the flow of the default max feed rate of the extruder on the default filament\n([default_volumetric_limit_max]: 722 with 300 mm/s and 1.75 mm), so that no flow the extruder\ncan feed is refused. Overridable at build time"

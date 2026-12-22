@@ -4,11 +4,13 @@ mod gcode_parser;
 mod gcode_processor;
 #[cfg(feature = "grbl-compat")]
 pub(crate) mod grbl;
+pub mod halt;
 #[cfg(feature = "with-eeprom")]
 pub mod settings_store;
 
 pub use gcode_parser::{GCodeLineParser, GCodeLineParserError, ParseFailure};
 pub use gcode_processor::GCodeProcessor;
+pub use halt::HaltReason;
 /// The extruder selected by `T<n>` (the simulator telemetry reports it)
 #[cfg(all(feature = "wasm", feature = "with-e-axis", any(feature = "with-hot-end", multi_extruder)))]
 pub use gcode_processor::active_extruder;
@@ -77,6 +79,9 @@ pub enum CodeExecutionFailure {
     /// Refused: the start-up failed and the firmware cannot recover from it (see
     /// `hwa::raise_init_failure`)
     InitFailure,
+    /// Refused: the machine is halted (alarm mode, see [halt]). The refusal already said so (with
+    /// the reason of the halt): no failure report follows it, only the answer
+    Halted,
     /// Refused with a GRBL error code (`grbl-compat`, see `processing::grbl::error`)
     #[cfg(feature = "grbl-compat")]
     Grbl(u8),

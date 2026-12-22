@@ -385,6 +385,7 @@ pub const PANELS: &[Panel] = &[
         rows: &[],
         scalars: &[
             "NUM_EXTRUDERS",
+            "VOLUMETRIC_DEFAULT_ON",
             "DEFAULT_FILAMENT_DIAMETER_MM",
             "DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT",
             "VOLUMETRIC_EXTRUDER_LIMIT_MAX",
