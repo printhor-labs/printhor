@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "1885ce0ccafa9af4d5025f7d851144b0fc71db27",
-    "dirty": true
+    "git_rev": "e87fee2ebeb67dfeb368ce0508bbbd8031326ea0",
+    "dirty": false
   },
   "boards": [
     {
@@ -4080,7 +4080,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 850,
+          "line": 852,
           "cfg": "feature = \"with-chamber\"",
           "default": "80.0",
           "docs": "Max temperature (ºC) of the **Chamber** (MAXTEMP, overridable at build time): its air,\nnot a heater block. See [HwiContract::HOT_END_MAX_TEMP]"
@@ -4105,7 +4105,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 882,
+          "line": 884,
           "cfg": "feature = \"with-chamber\"",
           "default": "655.17",
           "docs": "See [HwiContract::HOT_END_PID_KD]. Marlin's `DEFAULT_chamberKd`"
@@ -4130,7 +4130,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 878,
+          "line": 880,
           "cfg": "feature = \"with-chamber\"",
           "default": "1.40",
           "docs": "See [HwiContract::HOT_END_PID_KI]. Marlin's `DEFAULT_chamberKi`"
@@ -4155,7 +4155,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 874,
+          "line": 876,
           "cfg": "feature = \"with-chamber\"",
           "default": "37.04",
           "docs": "See [HwiContract::HOT_END_PID_KP] (`M309`, overridable at build time). Marlin's\n`DEFAULT_chamberKp`"
@@ -7243,7 +7243,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 786,
+          "line": 788,
           "cfg": "feature = \"with-hot-bed\"",
           "default": "150.0",
           "docs": "Max temperature (ºC) of the **HotBed** (MAXTEMP, overridable at build time). See\n[HwiContract::HOT_END_MAX_TEMP]"
@@ -7276,7 +7276,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 816,
+          "line": 818,
           "cfg": "feature = \"with-hot-bed\"",
           "default": "624.59",
           "docs": "See [HwiContract::HOT_END_PID_KD]"
@@ -7317,7 +7317,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 812,
+          "line": 814,
           "cfg": "feature = \"with-hot-bed\"",
           "default": "85.47",
           "docs": "See [HwiContract::HOT_END_PID_KI]"
@@ -7358,7 +7358,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 808,
+          "line": 810,
           "cfg": "feature = \"with-hot-bed\"",
           "default": "462.1",
           "docs": "See [HwiContract::HOT_END_PID_KP] (`M304`, overridable at build time)"
@@ -8387,7 +8387,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 704,
+          "line": 706,
           "cfg": "feature = \"with-hot-end\"",
           "default": "76.55",
           "docs": "Default PID derivative constant (Marlin units: seconds), overridable at build time"
@@ -8428,7 +8428,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 700,
+          "line": 702,
           "cfg": "feature = \"with-hot-end\"",
           "default": "1.54",
           "docs": "Default PID integral constant (Marlin units: per second), overridable at build time"
@@ -8469,7 +8469,7 @@
         {
           "crate": "printhor-hwa-common",
           "file": "printhor-hwa-common/src/contract.rs",
-          "line": 696,
+          "line": 698,
           "cfg": "feature = \"with-hot-end\"",
           "default": "21.73",
           "docs": "Default PID proportional constant (Marlin units: output in [0, 255] per ºC),\noverridable at build time. `M301` changes it and `M500` stores it.\n\nDefaults: usual values for a 24 V hot-end. Tune them with `M303`."
@@ -9727,7 +9727,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/processing/gcode_processor.rs",
-          "line": 4421,
+          "line": 4510,
           "cfg": "all(feature = \"with-ps-on\", not(test))",
           "default": "500",
           "docs": "Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before\nconfiguring the drivers (Marlin's `PSU_POWERUP_DELAY`). Overridable at build time"
