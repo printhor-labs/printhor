@@ -1,0 +1,18 @@
+{
+  "name": "P3Steel-skr_mini_e3_v3-0.1.0-dev",
+  "frame": "P3Steel",
+  "board": "skr_mini_e3_v3",
+  "purpose": "fdm",
+  "version": "0.1.0",
+  "channel": "dev",
+  "dir": "dev/0.1.0",
+  "target": "thumbv6m-none-eabi",
+  "branch": "dev/0.2.0",
+  "revision": "0.1.0-3-g737aef8",
+  "commit": "737aef8e073f837258d14365a30b1e50e288ccb1",
+  "built": "2026-12-20T19:01:37Z",
+  "size": 286244,
+  "ram": 91812,
+  "code": 220092,
+  "sha256": "a9c8d7ac92dc8848d9e93cc6b523c21df789f47deff0d54f978d8dfaf61e3e8b"
+}
