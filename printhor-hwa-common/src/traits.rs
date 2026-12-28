@@ -16,6 +16,15 @@ cfg_if::cfg_if! {
 
 cfg_if::cfg_if! {
     if #[cfg(feature = "with-motion")] {
+        /// The control inputs of a board, a bit each: bit 0 the input 1
+        #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+        pub struct ControlInputs {
+            /// The ones the board has
+            pub wired: u8,
+            /// The ones closed (a switch to GND)
+            pub active: u8,
+        }
+
         pub trait StepActuatorTrait {
             fn enable_all_steppers(&mut self) {
                 self.set_enabled(hwa::CoordSel::all_axis(), true)
@@ -59,6 +68,20 @@ cfg_if::cfg_if! {
             fn disable(&mut self, channels: hwa::CoordSel)
             {
                 self.set_enabled(channels, false)
+            }
+
+            /// The outputs of the spindle: enabled, and its direction (`reversed`: counter-clockwise), kept
+            /// when it stops. From the step interrupt. None by default
+            fn set_spindle(&mut self, _on: bool, _reversed: bool) {}
+
+            /// Whether the board has the direction output of the spindle
+            fn spindle_reversible(&self) -> bool {
+                false
+            }
+
+            /// The control inputs (buttons and switches, see [ControlInputs]). None by default
+            fn control_inputs(&mut self) -> ControlInputs {
+                ControlInputs::default()
             }
 
             /// The E motor the steps of E go to from now on (`T<n>`, 0 to `NUM_EXTRUDERS` - 1):

@@ -453,6 +453,17 @@ impl MotionQueue {
         rb.used
     }
 
+    /// The line number (`N`) of the block being executed, `0` when nothing is, or it has none
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub async fn line_executing(&self) -> u32 {
+        let rb = self.ring_buffer.lock().await;
+        let head = usize::from(rb.head);
+        match rb.data.get(head) {
+            Some(PlanEntry::Executing(..)) => rb.lines.get(head).copied().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     /// Runs `f` with the motion frozen and the motors parked (`M801`'s step interrupt benchmark,
     /// which owns the step ticker meanwhile): the move queue locked and empty, so that nothing is
     /// planned nor executed meanwhile, and the step ticker paused (the stepper task parks the
@@ -667,6 +678,10 @@ impl MotionQueue {
                 .map_err(|_| processing::CodeExecutionFailure::ERR)?;
             rb.data[insert as usize] = PlanEntry::Tools(channel, order_num);
             rb.post_tools[insert as usize] = actions;
+            #[cfg(feature = "dialect-rs274ngc")]
+            {
+                rb.lines[insert as usize] = 0;
+            }
             rb.used += 1;
             hwa::debug!("Tool actions queued alone @rq[{}]", insert);
             event_bus
@@ -986,6 +1001,10 @@ impl MotionQueue {
                         _chain_us = super::motion_metrics::now_us().saturating_sub(t_chain);
                     }
                     rb.data[curr_insert_index as usize] = curr_planned_entry;
+                    #[cfg(feature = "dialect-rs274ngc")]
+                    {
+                        rb.lines[curr_insert_index as usize] = line_tag.unwrap_or(0);
+                    }
                     rb.used += 1;
                     // Batched chaining: every CHAIN_BATCH appended moves (the cost of a chaining
                     // is that of its window, see `perform_motion_chaining_after_append`), or right
@@ -1086,7 +1105,13 @@ impl MotionQueue {
     /// axis bounds that change with a 2x margin; the planner keeps every blend feasible within it.
     #[cfg(feature = "with-motion-chaining")]
     fn chain(&self, rb: &mut embassy_sync::mutex::MutexGuard<'_, <Contract as HwiContract>::MotionRingBufferMutexType, RingBuffer>) {
-        let displacement_tolerance = self
+        let _ = motion::perform_motion_chaining_after_append(rb, self.displacement_tolerance());
+        rb.unchained = 0;
+    }
+
+    #[cfg(feature = "with-motion-chaining")]
+    fn displacement_tolerance(&self) -> Real {
+        self
             .motion_config
             .get_steps_per_space_unit_as_vector()
             .map_values(|_, steps| match steps > math::ZERO {
@@ -1094,9 +1119,65 @@ impl MotionQueue {
                 false => None,
             })
             .norm2()
-            .unwrap_or(math::ZERO);
-        let _ = motion::perform_motion_chaining_after_append(rb, displacement_tolerance);
-        rb.unchained = 0;
+            .unwrap_or(math::ZERO)
+    }
+
+    /// How many times faster than its target speed the machine lets `segment` run
+    #[cfg(feature = "grbl-compat")]
+    pub fn feed_headroom(&self, segment: &motion_control::Segment) -> Real {
+        let v = segment.speed_target_su_s;
+        let highest = motion::overrides::headroom(
+            v,
+            &segment.unit_vector_dir,
+            &self.motion_config.get_max_speed(),
+            &self.motion_config.get_max_feed_rate(),
+        );
+        if Contract::MAX_STEP_RATE == 0 || !v.is_defined_positive() {
+            return highest;
+        }
+        let steps = self.motion_config.get_steps_per_space_unit_as_vector();
+        step_rate_cap(highest * v, segment.unit_vector_dir.abs(), steps, Contract::MAX_STEP_RATE) / v
+    }
+
+    /// Plans the queued moves again when the feed override went up, but the one running: raising it only
+    /// relaxes the plan, so whatever is not chained again here (the moves before a dwell) is still valid
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub async fn replan_feed(&self) {
+        let planned = motion::overrides::feed_planned(false);
+        let mut rb = self.ring_buffer.lock().await;
+        #[cfg(feature = "with-motion-chaining")]
+        let period_s = Real::from_lit(rb.move_period_us.into(), 0) * Real::from_f32(1.0e-6);
+        let mut raised = false;
+        for offset in 1..=rb.used {
+            let Ok(segment) = rb.mut_planned_segment_from_tail(offset) else {
+                continue;
+            };
+            // Not faster than the moves are produced (see `motion::throughput_speed_cap`): the queue
+            // would run empty
+            #[cfg(feature = "with-motion-chaining")]
+            let limit = period_s.is_defined_positive().then(|| segment.displacement_su / period_s);
+            #[cfg(not(feature = "with-motion-chaining"))]
+            let limit = None;
+            raised |= segment.raise_feed(planned, |s| self.feed_headroom(s), limit);
+        }
+        #[cfg(feature = "with-motion-chaining")]
+        if raised {
+            // The corners: the same change of velocity, a lower fraction of the new speeds
+            let dv = self.motion_config.get_corner_speed_change();
+            for offset in 1..rb.used {
+                let Ok(older) = rb.planned_segment_from_tail(offset + 1) else {
+                    continue;
+                };
+                let (direction, v) = (older.unit_vector_dir, older.speed_target_su_s);
+                if let Ok(newer) = rb.mut_planned_segment_from_tail(offset) {
+                    let proj = motion::junction_projection(&direction, &newer.unit_vector_dir);
+                    newer.proj_prev = motion::corner_speed_factor(proj, v.min(newer.speed_target_su_s), dv);
+                }
+            }
+            let _ = motion::perform_motion_chaining(&mut rb, self.displacement_tolerance());
+            rb.unchained = 0;
+        }
+        let _ = raised;
     }
 
     pub fn motion_config(&self) -> &hwa::controllers::MotionConfig {
@@ -1352,8 +1433,8 @@ impl MotionQueue {
             return Err(processing::CodeExecutionFailure::HomingRequired);
         }
         let scale = match jog.inches {
-            true => Real::from_lit(254, 1),
-            false => math::ONE,
+            Some(true) => Real::from_lit(254, 1),
+            _ => math::ONE,
         };
         let given = jog.coords.as_vector().selecting(hwa::CoordSel::motion_relevant_axis()) * scale;
         let given = match jog.relative.unwrap_or(!self.motion_status.is_absolute_positioning()) {
@@ -1773,7 +1854,7 @@ impl MotionQueue {
     /// [HwiContract::ARC_CHORD_TOLERANCE_STEPS] of the smallest XY step, according to the current
     /// steps per unit
     #[cfg(any(feature = "with-arcs", feature = "with-beziers"))]
-    fn chord_tolerance(&self) -> Real {
+    pub(crate) fn chord_tolerance(&self) -> Real {
         let spm = self.motion_config.get_steps_per_space_unit_as_vector();
         let finest = Real::vmax(
             spm.get_coord(hwa::CoordSel::X),
@@ -2126,6 +2207,33 @@ impl MotionQueue {
         target
     }
 
+    /// Whether a target (logical, the coordinates given) is beyond the travel: a move to it would be
+    /// clipped (see [Self::clip_to_travel])
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub fn beyond_travel(&self, target_wu: &TVector<Real>) -> bool {
+        let clipped = self.clip_to_travel(target_wu);
+        let mut beyond = false;
+        target_wu.foreach_values(|coord, v| {
+            beyond |= clipped.get_coord(coord).is_some_and(|c| (c - *v).abs() > Real::from_lit(1, 3));
+        });
+        // Below its end-stop, Z would crash: refused, although not clipped. With a probe Z0 is the bed
+        // it found, not the end of the travel
+        #[cfg(all(
+            feature = "with-z-axis",
+            not(feature = "with-probe"),
+            not(any(
+                feature = "with-motion-anthropomorphic-kinematics",
+                feature = "with-motion-delta-kinematics"
+            ))
+        ))]
+        if self.motion_status.soft_endstops() && self.motion_status.is_homed()
+            && let (Some(z), Some(low)) = (target_wu.z, self.motion_config.get_logical_travel().0.z)
+        {
+            beyond |= z < low - Real::from_lit(1, 3);
+        }
+        beyond
+    }
+
     /// Schedules the displacement from `p0_pos` to `target_wu` (only the set coordinates are
     /// considered) plus an extruder displacement of `e_delta` world units.
     ///
@@ -2245,6 +2353,20 @@ impl MotionQueue {
                 self.motion_config.get_speed_rate_as_real(),
             ),
             true => (math::ONE, math::ONE),
+        };
+
+        // The feed rate of a tap goes with its spindle
+        #[cfg(feature = "grbl-compat")]
+        let speed_rate = if motion::overrides::tapping() { math::ONE } else { speed_rate };
+
+        // Above 100 %, the feed override: planned in (see `motion::overrides`)
+        #[cfg(feature = "grbl-compat")]
+        let (mut feed_override, speed_rate) = {
+            let planned = motion::overrides::feed_planned(processing::grbl::jogging());
+            match planned > 100 && action != hwa::DeferAction::RapidMove && !retraction {
+                true => (planned, speed_rate * Real::from_lit(planned.into(), 2)),
+                false => (planned.min(100), speed_rate),
+            }
         };
 
         // Compute distance and decompose as unit vector and module.
@@ -2427,6 +2549,12 @@ impl MotionQueue {
         };
 
 
+        #[cfg(feature = "grbl-compat")]
+        if feed_override > 100 {
+            feed_override =
+                motion::overrides::effective(feed_override, module_target_speed, speed_module * speed_rate);
+        }
+
         if module_target_distance.is_negligible() {
             #[cfg(feature = "debug-motion")]
             hwa::info!(
@@ -2472,6 +2600,8 @@ impl MotionQueue {
                     hwa::DeferAction::RapidMove => math::ZERO,
                     _ => speed_module,
                 },
+                #[cfg(feature = "grbl-compat")]
+                feed_override,
                 // The K in effect at this point of the G-code: M900/M572 apply from the next move
                 // planned, not to those already queued
                 #[cfg(feature = "with-pressure-advance")]

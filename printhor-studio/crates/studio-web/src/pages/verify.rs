@@ -44,6 +44,8 @@ use crate::route::{Route, Step};
 use crate::storage::{self, machine_key};
 use crate::ui::{Modal, Note, answer_button, choice_button, note_view, temperature_input};
 
+mod sd_job;
+
 /// The steps of the jog buttons (mm), on every axis
 const JOG_STEPS: [f64; 6] = [-10.0, -1.0, -0.1, 0.1, 1.0, 10.0];
 /// The finer Z steps of the paper tests (mm), besides [JOG_STEPS]
@@ -54,7 +56,7 @@ const LONG_MS: u32 = 180_000;
 /// The sections, in their order (their number is their place, also when a build leaves some out):
 /// the motion checked first (end-stops, directions, speed) with its own homing, then the
 /// positioning, the leveling and the heaters, and the extrusion once homed, leveled and the PID tuned
-const ORDER: [&str; 11] = ["start", "endstops", "direction", "speed", "positioning", "mcu", "leveling", "heaters", "extrusion", "laser-spindle", "finish"];
+const ORDER: [&str; 12] = ["start", "endstops", "direction", "speed", "positioning", "mcu", "leveling", "heaters", "extrusion", "laser-spindle", "finish", "sd-job"];
 
 /// The number of a section ([ORDER])
 fn number(id: &str) -> usize {
@@ -270,6 +272,7 @@ fn section_title(studio: Studio, id: &str) -> String {
         "extrusion" => t!("Extrusion"),
         "laser-spindle" => t!("Laser/spindle tool"),
         "finish" => t!("Save"),
+        "sd-job" => t!("Job of the SD card"),
         _ => String::new(),
     }
 }
@@ -620,6 +623,7 @@ pub fn VerifyPage() -> impl IntoView {
             ("extrusion", has_extrusion(studio)),
             ("laser-spindle", has_laser_spindle_tool(studio)),
             ("finish", true),
+            ("sd-job", studio.has_feature("with-print-job")),
         ];
         shown.into_iter().filter(|(_, on)| *on).map(|(id, _)| (id, section_title(studio, id))).collect::<Vec<_>>()
     };
@@ -676,6 +680,9 @@ pub fn VerifyPage() -> impl IntoView {
                     <LaserSpindleSection ctx=ctx />
                 </Show>
                 <FinishSection ctx=ctx />
+                <Show when=move || studio.has_feature("with-print-job")>
+                    <sd_job::SdJobSection ctx=ctx />
+                </Show>
             </div>
         </div>
     }

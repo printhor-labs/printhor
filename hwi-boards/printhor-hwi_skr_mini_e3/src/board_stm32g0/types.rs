@@ -151,6 +151,7 @@ cfg_if::cfg_if! {
         /// TIM3 is shared by the fans and the heaters
         pub type Tim3PwmMutexType = hwa::SyncCsMutexType;
         pub type Tim3PwmMutexStrategy = hwa::SyncStandardStrategy<Tim3PwmMutexType, crate::board::device::PwmFan0Fan1HotendHotbed>;
+        #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed"))]
         pub type HotEndHotBedPwmMutexStrategy = Tim3PwmMutexStrategy;
     }
 }

@@ -85,6 +85,20 @@ macro_rules! step_err {
     };
 }
 
+#[cfg(all(
+    test,
+    feature = "native",
+    feature = "dialect-rs274ngc",
+    feature = "with-serial-port-1",
+    feature = "with-homing",
+    feature = "with-x-axis",
+    feature = "with-y-axis",
+    feature = "with-z-axis",
+    not(feature = "with-motion-anthropomorphic-kinematics")
+))]
+#[path = "integration_cnc.rs"]
+mod cnc;
+
 #[embassy_executor::task(pool_size = 1)]
 pub async fn task_integration(
     mut processor: GCodeProcessor,
@@ -133,6 +147,32 @@ pub async fn task_integration(
     // steps away from every end-stop, the heaters cold
     #[cfg(feature = "native")]
     printhor_hwi_native::simulation::reset();
+
+    // The other scenarios are written in the RepRap dialect. `INTEGRATION_ONLY=cnc` runs the CNC one
+    // alone (while working on it)
+    #[cfg(all(
+        test,
+        feature = "native",
+        feature = "dialect-rs274ngc",
+        feature = "with-serial-port-1",
+        feature = "with-homing",
+        feature = "with-x-axis",
+        feature = "with-y-axis",
+        feature = "with-z-axis",
+        not(feature = "with-motion-anthropomorphic-kinematics")
+    ))]
+    if std::env::var("INTEGRATION_ONLY").is_ok_and(|v| v == "cnc") {
+        let test_name = "T51 [RS274NGC dialect]";
+        begin_test(test_name);
+        if let Err(e) = cnc::run(&processor).await {
+            hwa::error!("{}: {}", test_name, e.as_str());
+            finish_task(Err(test_name));
+            return;
+        }
+        end_test(test_name);
+        finish_task(Ok(()));
+        return;
+    }
 
     {
         let test_name = "T1 [status: M100 (Machine info), M105, M115, M503, M119, M]";
@@ -5950,7 +5990,7 @@ pub async fn task_integration(
             fail!("the run was not completed", out);
         }
         let expected = [
-            (ToolActions { cutter: Some(CutterState::Clockwise(100)), ..ToolActions::NONE }, 15.0),
+            (ToolActions { cutter: Some(CutterState::Clockwise(1000)), ..ToolActions::NONE }, 15.0),
             (
                 ToolActions {
                     cutter: Some(CutterState::Off),
@@ -7221,7 +7261,7 @@ pub async fn task_integration(
             check!("G11\n", &["ok"]);
         }
         #[cfg(feature = "grbl-compat")]
-        check!("$I\n", &["[VER:1.1 ", "[MSG: Machine: "]);
+        check!("$I\n", &["[VER:1.1 ", "[OPT:", "[MSG: Machine: "]);
         #[cfg(all(feature = "with-ps-on", feature = "with-hot-bed"))]
         {
             check!("M81\n", &["ok"]);
@@ -8556,6 +8596,69 @@ pub async fn task_integration(
         end_test(test_name);
     }
 
+    // Several commands in a line: refused as a whole (none runs), answered once, and what follows
+    // runs as usual
+    #[cfg(all(
+        test,
+        feature = "native",
+        feature = "with-serial-port-1",
+        feature = "with-motion",
+        not(feature = "with-motion-anthropomorphic-kinematics")
+    ))]
+    {
+        let test_name = "T50 [Several commands in a line]";
+        begin_test(test_name);
+        processor.wait_for_motion_idle().await;
+        let status = processor.motion_planner.motion_status();
+        status.set_absolute_positioning(true);
+        let before = status.get_last_planned_position();
+        for line in ["G91 G0 X5\n", "G0 G91 X5\n", "G28 G91 Z0\n"] {
+            expect_err(line.trim_end());
+            let out = serial_exchange(line).await;
+            let answers = out.lines().filter(|l| answered(l)).count();
+            let after = status.get_last_planned_position();
+            if answers != 1
+                || !out.contains("everal commands in a line")
+                || !status.is_absolute_positioning()
+                || after.is_set != before.is_set
+                || after.world_pos != before.world_pos
+            {
+                hwa::error!("{}: {:?} answered {:?}", test_name, line, out);
+                finish_task(Err(test_name));
+                return;
+            }
+        }
+        if let Err(e) = serial_expect("G90\n", &["ok"]).await {
+            hwa::error!("{}: {}", test_name, e.as_str());
+            finish_task(Err(test_name));
+            return;
+        }
+        end_test(test_name);
+    }
+
+    // The dialect of the CNC machines (see `integration_cnc.rs`)
+    #[cfg(all(
+        test,
+        feature = "native",
+        feature = "dialect-rs274ngc",
+        feature = "with-serial-port-1",
+        feature = "with-homing",
+        feature = "with-x-axis",
+        feature = "with-y-axis",
+        feature = "with-z-axis",
+        not(feature = "with-motion-anthropomorphic-kinematics")
+    ))]
+    {
+        let test_name = "T51 [RS274NGC dialect]";
+        begin_test(test_name);
+        if let Err(e) = cnc::run(&processor).await {
+            hwa::error!("{}: {}", test_name, e.as_str());
+            finish_task(Err(test_name));
+            return;
+        }
+        end_test(test_name);
+    }
+
     // The GRBL host protocol (`grbl-compat`), as Universal G-code Sender drives it: the settings it
     // reads and writes (`$$`, `$<n>=<value>`: a setting fixed by the build only with its own value),
     // the build info (`$I`), the parser state (`$G`), the offsets (`$#`), the status report (`?`), the
@@ -8655,7 +8758,7 @@ pub async fn task_integration(
         let cfg = processor.motion_planner.motion_config();
         #[cfg(feature = "with-ps-on")]
         ok!("M80\n", ["ok"]);
-        ok!("$I\n", ["[VER:1.1 ", "[MSG: Machine: "]);
+        ok!("$I\n", ["[VER:1.1 ", "[OPT:", "[MSG: Machine: "]);
 
         // The settings: those printhor has an equivalent of, with their live values
         let out = ok!("$$\n", ["$13=0\n", "$20=1\n", "$21=0\n", "$22=1\n", "$32="]);
@@ -8694,8 +8797,12 @@ pub async fn task_integration(
         refused!("$100=0\n", 4);
         refused!("$110=-5\n", 4);
         // Fixed by the build: only their own value
-        ok!("$21=0\n", ["ok"]);
+        #[cfg(not(feature = "dialect-rs274ngc"))]
         refused!("$21=1\n", 3);
+        // The hard limits come with the CNC dialect
+        #[cfg(feature = "dialect-rs274ngc")]
+        ok!("$21=1\n", ["ok"]);
+        ok!("$21=0\n", ["ok"]);
         ok!("$22=1\n", ["ok"]);
         // The travel (the size of the machine, which M500 stores): the soft end-stops follow it
         ok!(&alloc::format!("$130={:.3}\n", travel_x - 10.0), ["ok"]);
@@ -8710,7 +8817,8 @@ pub async fn task_integration(
         // Unknown or unsupported
         refused!("$999=1\n", 3);
         refused!("$21\n", 3);
-        refused!("$C\n", 3);
+        refused!("$Q\n", 3);
+        ok!("$\n", ["[HLP:$$ "]);
 
         // The parser state (the tools off: the earlier scenarios may have left them on) and the
         // offsets
@@ -8790,7 +8898,8 @@ pub async fn task_integration(
         ok!("M400\n", ["ok"]);
         status!(["<Idle|MPos:42.000,"]);
         refused!("$J=G91X5\n", 22);
-        refused!("$J=G53X5F100\n", 16);
+        // G53: the machine coordinates, those of every move without work offsets
+        ok!("$J=G53X42F600\n", ["ok"]);
         refused!("$J=G91 M3 X5 F100\n", 16);
         // The feed hold (`!`): the motion slows down to a standstill along its path (`Hold:0` once
         // still), the spindle stop (`0x9E`) toggles the laser/spindle there, and the cycle start

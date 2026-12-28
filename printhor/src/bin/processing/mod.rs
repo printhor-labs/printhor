@@ -7,6 +7,16 @@ pub(crate) mod grbl;
 pub mod halt;
 #[cfg(feature = "with-eeprom")]
 pub mod settings_store;
+#[cfg(feature = "dialect-rs274ngc")]
+pub mod rs274;
+#[cfg(feature = "with-cutter-comp")]
+mod cutter_comp;
+#[cfg(feature = "with-gcode-params")]
+pub mod params;
+#[cfg(all(feature = "with-gcode-params", any(feature = "with-print-job", test)))]
+pub mod flow;
+#[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+pub(crate) mod probing;
 
 pub use gcode_parser::{GCodeLineParser, GCodeLineParserError, ParseFailure};
 pub use gcode_processor::GCodeProcessor;
@@ -34,10 +44,12 @@ pub use gcode_processor::HEATERS_ON;
 pub(crate) use gcode_processor::PSU_POWERUP_DELAY_MS;
 
 pub use gcode_multiplexed_io::{GCodeMultiplexedInputStream, InputEvent};
+#[cfg(feature = "dialect-rs274ngc")]
+pub use gcode_multiplexed_io::TURN;
 #[cfg(any(
     feature = "with-serial-usb",
     feature = "with-serial-port-1",
-    feature = "with-serial-port-2",
+    host_port_2,
     feature = "with-print-job"
 ))]
 pub use gcode_multiplexed_io::GCodeInputStream;
@@ -889,6 +901,30 @@ impl core::fmt::Display for GCodeCmd {
     }
 }
 
+/// Whether the jobs are read in the dialect of the CNC machines (see `processing::rs274`): they are not
+/// to go on without a line of it
+#[cfg(feature = "with-print-job")]
+pub fn cnc_dialect() -> bool {
+    #[cfg(feature = "dialect-rs274ngc")]
+    return rs274::enabled(crate::hwa::CommChannel::Internal);
+    #[cfg(not(feature = "dialect-rs274ngc"))]
+    false
+}
+
+impl GCodeCmd {
+    /// Whether it ends the program (`M2`, `M30`): what a print job asks
+    #[cfg(feature = "with-print-job")]
+    pub fn ends_program(&self) -> bool {
+        match &self.value {
+            #[cfg(all(feature = "with-sd-card", feature = "with-print-job"))]
+            GCodeValue::M2 => true,
+            #[cfg(feature = "dialect-rs274ngc")]
+            GCodeValue::Block(block) => block.ends_program(),
+            _ => false,
+        }
+    }
+}
+
 /// The GCode Variants
 //noinspection SpellCheckingInspection
 #[derive(Clone, VariantNames, AsRefStr, Default, Debug)]
@@ -909,6 +945,12 @@ pub enum GCodeValue {
     #[cfg(feature = "grbl-compat")]
     #[strum(serialize = "^")]
     RealTime(u8),
+
+    /// A line of the RS274NGC dialect (see `processing::rs274`): several codes, executed as a whole.
+    /// Not a G-code of its own: `G` does not list it
+    #[cfg(feature = "dialect-rs274ngc")]
+    #[strum(serialize = "block")]
+    Block(rs274::Block),
 
     /// `GRBL` system command (named as the host sends it: not a G-code, `G` does not list it)
     #[cfg(feature = "grbl-compat")]
@@ -1314,6 +1356,19 @@ pub enum GCodeValue {
     /// thermistor reads a huge resistance, a short one close to 0
     #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
     M802,
+
+    /// The dialect of the G-code (`dialect-rs274ngc`): `S1` RS274NGC (CNC), `S0` RepRap. It applies to
+    /// the next lines of the channel that sends it (the jobs and the other hosts keep the one of the
+    /// machine), until a soft reset. Without `S` it reports the one in use. With `P1` it is the one of the
+    /// machine that changes, and it is stored
+    #[cfg(feature = "dialect-rs274ngc")]
+    M803(SP),
+
+    /// `G38.<mode>` of the RS274NGC dialect, resolved: to an absolute target (see `processing::probing`).
+    /// Not listed by `G`: it is a step of a block
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+    #[strum(serialize = "probe")]
+    G38(FXYZ, u8),
 
     /// Abort SD printing
     #[cfg(feature = "with-sd-card")]

@@ -12,7 +12,75 @@
 #[allow(unused_imports)]
 use crate::hwa;
 
-/// Laser or spindle state (`M3`/`M4`/`M5`). The power is a percentage, `[0, 100]`.
+/// The cutter is a spindle (GRBL's `$32=0`), not a laser: it keeps turning in the rapids and while the
+/// motion stops
+#[cfg(feature = "dialect-rs274ngc")]
+static SPINDLE_MODE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(!crate::processing::rs274::LASER_MODE);
+
+/// Whether the cutter is a spindle (see [set_spindle_mode])
+#[inline(always)]
+pub fn spindle_mode() -> bool {
+    #[cfg(feature = "dialect-rs274ngc")]
+    return SPINDLE_MODE.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "dialect-rs274ngc"))]
+    false
+}
+
+/// The cutter is a spindle (`true`) or a laser. To be changed without motion
+#[cfg(feature = "dialect-rs274ngc")]
+pub fn set_spindle_mode(on: bool) {
+    SPINDLE_MODE.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The speed the spindle reaches (thousandths of `$30`) at a quarter, a half and three quarters of its PWM.
+/// The defaults are those of a linear one
+#[cfg(feature = "dialect-rs274ngc")]
+#[const_env::env_item("SPINDLE_SPEED_AT_25_PERCENT")]
+const SPINDLE_SPEED_AT_25_PERCENT: u16 = 250;
+#[cfg(feature = "dialect-rs274ngc")]
+#[const_env::env_item("SPINDLE_SPEED_AT_50_PERCENT")]
+const SPINDLE_SPEED_AT_50_PERCENT: u16 = 500;
+#[cfg(feature = "dialect-rs274ngc")]
+#[const_env::env_item("SPINDLE_SPEED_AT_75_PERCENT")]
+const SPINDLE_SPEED_AT_75_PERCENT: u16 = 750;
+
+/// The points of the curve of the spindle, a quarter of the PWM apart
+#[cfg(feature = "dialect-rs274ngc")]
+const SPINDLE_CURVE: [u16; 5] =
+    [0, SPINDLE_SPEED_AT_25_PERCENT, SPINDLE_SPEED_AT_50_PERCENT, SPINDLE_SPEED_AT_75_PERCENT, 1000];
+#[cfg(feature = "dialect-rs274ngc")]
+const _: () = {
+    let mut k = 1;
+    while k < SPINDLE_CURVE.len() {
+        assert!(SPINDLE_CURVE[k - 1] < SPINDLE_CURVE[k], "SPINDLE_SPEED_AT_<n>_PERCENT: they must rise, between 0 and 1000");
+        k += 1;
+    }
+};
+
+/// The PWM (thousandths) a spindle needs for `speed` (thousandths of the highest one)
+#[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
+#[cfg(feature = "dialect-rs274ngc")]
+#[allow(unused)]
+fn spindle_duty(speed: u16) -> u16 {
+    duty_of(&SPINDLE_CURVE, speed)
+}
+
+#[cfg(any(feature = "dialect-rs274ngc", test))]
+#[inline]
+const fn duty_of(curve: &[u16; 5], speed: u16) -> u16 {
+    let mut k = 1;
+    while k < curve.len() {
+        if speed <= curve[k] {
+            let (from, to) = (curve[k - 1] as u32, curve[k] as u32);
+            return (250 * (k as u32 - 1) + ((speed as u32 - from) * 250 + (to - from) / 2) / (to - from)) as u16;
+        }
+        k += 1;
+    }
+    1000
+}
+
+/// Laser or spindle state (`M3`/`M4`/`M5`). The power is in thousandths of the full one, `[0, 1000]`.
 ///
 /// Its discriminants start at 1, as [Switch], so that `Option<CutterState>` is `None` = 0
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,13 +92,13 @@ pub enum CutterState {
     /// `M3`: spindle on, clockwise. Laser on at constant power (as GRBL laser mode): off during
     /// the rapids (`G0`) and the homing, back at the programmed power with the next cutting move.
     /// Kept while stopped (a dwell burns a spot)
-    Clockwise(u8) = 2,
+    Clockwise(u16) = 2,
     /// `M4`: spindle on, counter-clockwise. Laser on in dynamic power mode (as GRBL and Marlin):
     /// along the motion, the power is scaled by the speed relative to the programmed one (the
     /// `F` of each move), so that the energy per unit of length stays the same while the motion
     /// accelerates, brakes or turns a corner. Off while stopped, during the rapids (`G0`) and the
     /// homing (see [dynamic_power_thousandths])
-    CounterClockwise(u8) = 3,
+    CounterClockwise(u16) = 3,
 }
 
 /// An on/off output state: the coolant (`M7`/`M8`/`M9`), the dynamic mode of the layer fan
@@ -118,16 +186,25 @@ pub fn window_speed_ratio(scale: hwa::math::Real, v_start: hwa::math::Real, v_en
     ((v_start + v_end) * scale).int().clamp(0, u16::MAX as i64) as u16
 }
 
-/// The power (thousandths of full power) of the laser in dynamic mode (`M4` at `power` percent)
+/// A power of the laser/spindle (thousandths) under its real-time override (`grbl-compat`)
+#[inline(always)]
+pub fn overridden_power(thousandths: u16) -> u16 {
+    #[cfg(feature = "grbl-compat")]
+    return crate::motion::overrides::power(thousandths);
+    #[cfg(not(feature = "grbl-compat"))]
+    thousandths
+}
+
+/// The power (thousandths of full power) of the laser in dynamic mode (`M4` at `power` thousandths)
 /// over a step window whose speed is `speed_ratio` thousandths of the programmed one: `power ·
 /// speed_ratio`, capped at full power (the ratio exceeds 1 with an M220 speed rate above 100%). Off
 /// without a programmed speed (`None`: rapids, homing, no motion)
 #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
-pub const fn dynamic_power_thousandths(power: u8, speed_ratio: Option<u16>) -> u16 {
+pub const fn dynamic_power_thousandths(power: u16, speed_ratio: Option<u16>) -> u16 {
     match speed_ratio {
         None => 0,
         Some(ratio) => {
-            let p = power as u32 * ratio as u32 / 100;
+            let p = power as u32 * ratio as u32 / 1000;
             if p > 1000 { 1000 } else { p as u16 }
         }
     }
@@ -167,12 +244,30 @@ pub const fn dynamic_fan_thousandths(tools: &ToolActions, speed_ratio: u16) -> O
 }
 
 impl CutterState {
-    /// The power applied, `[0, 100]`
-    pub const fn power(&self) -> u8 {
+    /// The power applied (thousandths)
+    pub const fn power(&self) -> u16 {
         match self {
             CutterState::Off => 0,
             CutterState::Clockwise(p) | CutterState::CounterClockwise(p) => *p,
         }
+    }
+
+    /// The power (thousandths) from its start until a window of the motion sets it: none for a laser in
+    /// dynamic mode. A spindle turns at its speed in both directions
+    #[inline]
+    #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
+    pub fn steady_power(&self) -> u16 {
+        match self {
+            CutterState::CounterClockwise(_) if !spindle_mode() => 0,
+            _ => overridden_power(self.power()),
+        }
+    }
+
+    /// The direction output of the spindle: counter-clockwise. A laser has none
+    #[inline]
+    #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
+    pub fn is_reversed(&self) -> bool {
+        matches!(self, CutterState::CounterClockwise(_)) && spindle_mode()
     }
 
     /// Whether the cutter is on (with some power)
@@ -347,11 +442,8 @@ impl ToolOutputs {
         }
         #[cfg(feature = "with-laser-or-spindle")]
         if let Some(cutter) = _actions.cutter {
-            match cutter {
-                // Dynamic power: off until the motion sets it (see `set_laser_thousandths`)
-                CutterState::CounterClockwise(_) => self.laser.set_power(0),
-                _ => self.laser.set_power(cutter.power()),
-            }
+            // Dynamic power: off until the motion sets it
+            self.set_laser_thousandths(cutter.steady_power());
         }
         #[cfg(feature = "with-coolant")]
         if _actions.coolant_mist.is_some() || _actions.coolant_flood.is_some() {
@@ -378,7 +470,16 @@ impl ToolOutputs {
     #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
     pub fn set_laser_thousandths(&mut self, _thousandths: u16) {
         #[cfg(feature = "with-laser-or-spindle")]
-        self.laser.set_power_thousandths(_thousandths);
+        {
+            #[cfg(feature = "dialect-rs274ngc")]
+            let _thousandths = match spindle_mode() {
+                // The spindle is that of the inverter (`tasks::task_vfd`), this output that of a laser
+                true if cfg!(feature = "with-spindle-vfd") => 0,
+                true => spindle_duty(_thousandths),
+                false => _thousandths,
+            };
+            self.laser.set_power_thousandths(_thousandths);
+        }
     }
 }
 
@@ -450,7 +551,7 @@ mod tests {
         let zeros: ToolActions = unsafe { core::mem::zeroed() };
         assert_eq!(zeros, ToolActions::NONE);
         assert_eq!(core::mem::size_of::<Option<Switch>>(), 1);
-        assert_eq!(core::mem::size_of::<Option<CutterState>>(), 2);
+        assert_eq!(core::mem::size_of::<Option<CutterState>>(), 4);
     }
 
     /// Requests at the same point of the queue apply at the same instant: the newest one of each
@@ -459,7 +560,7 @@ mod tests {
     fn the_newest_request_of_each_output_wins() {
         let mut a = ToolActions {
             fan_layer: Some(100),
-            cutter: Some(CutterState::Clockwise(40)),
+            cutter: Some(CutterState::Clockwise(400)),
             coolant_mist: Some(Switch::On),
             ..ToolActions::NONE
         };
@@ -471,7 +572,7 @@ mod tests {
         a.merge(&ToolActions::NONE);
         assert_eq!(a.fan_layer, Some(0));
         assert_eq!(a.fan_extra1, None);
-        assert_eq!(a.cutter, Some(CutterState::Clockwise(40)));
+        assert_eq!(a.cutter, Some(CutterState::Clockwise(400)));
         assert_eq!(a.coolant_mist, Some(Switch::On));
         assert_eq!(a.coolant_flood, Some(Switch::On));
         a.merge(&ToolActions { cutter: Some(CutterState::Off), ..ToolActions::NONE });
@@ -498,9 +599,9 @@ mod tests {
     fn the_cutter_power() {
         assert_eq!(CutterState::Off.power(), 0);
         assert!(!CutterState::Off.is_on());
-        assert_eq!(CutterState::Clockwise(30).power(), 30);
-        assert_eq!(CutterState::CounterClockwise(70).power(), 70);
-        assert!(CutterState::CounterClockwise(70).is_on());
+        assert_eq!(CutterState::Clockwise(300).power(), 300);
+        assert_eq!(CutterState::CounterClockwise(700).power(), 700);
+        assert!(CutterState::CounterClockwise(700).is_on());
         assert!(!CutterState::Clockwise(0).is_on());
     }
 
@@ -508,16 +609,28 @@ mod tests {
     /// programmed speed
     #[test]
     fn the_dynamic_power_follows_the_speed() {
-        assert_eq!(dynamic_power_thousandths(100, Some(1000)), 1000);
-        assert_eq!(dynamic_power_thousandths(100, Some(500)), 500);
-        assert_eq!(dynamic_power_thousandths(40, Some(1000)), 400);
-        assert_eq!(dynamic_power_thousandths(40, Some(250)), 100);
-        assert_eq!(dynamic_power_thousandths(80, Some(0)), 0);
+        assert_eq!(dynamic_power_thousandths(1000, Some(1000)), 1000);
+        assert_eq!(dynamic_power_thousandths(1000, Some(500)), 500);
+        assert_eq!(dynamic_power_thousandths(400, Some(1000)), 400);
+        assert_eq!(dynamic_power_thousandths(400, Some(250)), 100);
+        assert_eq!(dynamic_power_thousandths(800, Some(0)), 0);
         // M220 above 100%: faster than programmed, more power, at most full power
-        assert_eq!(dynamic_power_thousandths(50, Some(1500)), 750);
-        assert_eq!(dynamic_power_thousandths(100, Some(1500)), 1000);
-        assert_eq!(dynamic_power_thousandths(100, Some(u16::MAX)), 1000);
-        assert_eq!(dynamic_power_thousandths(100, None), 0);
+        assert_eq!(dynamic_power_thousandths(500, Some(1500)), 750);
+        assert_eq!(dynamic_power_thousandths(1000, Some(1500)), 1000);
+        assert_eq!(dynamic_power_thousandths(1000, Some(u16::MAX)), 1000);
+        assert_eq!(dynamic_power_thousandths(1000, None), 0);
+    }
+
+    #[test]
+    fn the_curve_of_the_spindle_gives_its_pwm() {
+        for speed in 0..=1000 {
+            assert_eq!(duty_of(&[0, 250, 500, 750, 1000], speed), speed, "a linear one");
+        }
+        // Slow at the start
+        let curve = [0, 100, 400, 800, 1000];
+        for (speed, duty) in [(0, 0), (50, 125), (100, 250), (250, 375), (400, 500), (900, 875), (1000, 1000)] {
+            assert_eq!(duty_of(&curve, speed), duty, "{speed}");
+        }
     }
 
     /// The layer fan in dynamic mode (`M106 D1`): its M106 power is the minimum (at rest, over the
@@ -572,7 +685,7 @@ mod tests {
     fn dry_run_never_turns_the_cutter_on() {
         let on = ToolActions {
             fan_layer: Some(50),
-            cutter: Some(CutterState::Clockwise(80)),
+            cutter: Some(CutterState::Clockwise(800)),
             ..ToolActions::NONE
         };
         let dry = on.for_dry_run();

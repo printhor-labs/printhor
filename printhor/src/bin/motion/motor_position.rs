@@ -19,6 +19,7 @@ use crate::hwa;
 use hwa::math::{CoordSel, Real, TVector};
 
 /// The motor position as an anchor plus the whole steps executed since (see the module doc)
+#[derive(Clone)]
 pub struct MotorPosition {
     /// The space position the step counts are relative to
     anchor: TVector<Real>,

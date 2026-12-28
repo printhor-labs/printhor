@@ -98,6 +98,10 @@ with-ps-on-default-on = []
 
 with-probe = ["embedded-hal-0", "with-homing", "printhor-hwi_native?/with-probe", "printhor-hwi_wasm?/with-probe", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-probe", "printhor-hwi_skr_mini_e3?/with-probe", "printhor-hwi_mks_robin_nano?/with-probe", "printhor-hwi_rp_2040?/with-probe"]
 with-laser-or-spindle = ["printhor-hwi_native?/with-laser-or-spindle", "printhor-hwi_wasm?/with-laser-or-spindle", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-laser-or-spindle", "printhor-hwi_skr_mini_e3?/with-laser-or-spindle", "printhor-hwi_mks_robin_nano?/with-laser-or-spindle", "printhor-hwi_rp_2040?/with-laser-or-spindle"]
+# The inverter (VFD) of a spindle over RS-485 (Modbus RTU, or the protocol of Huanyang), in the second
+# serial port, which is not of a host then: SERIAL_PORT2_BAUD_RATE is that of the inverter. The PWM output is
+# only for a laser ($32=1)
+with-spindle-vfd = ["with-laser-or-spindle", "with-serial-port-2", "with-motion", "dialect-rs274ngc", "printhor-hwa-common/with-spindle-vfd", "printhor-hwi_native?/with-spindle-vfd"]
 with-fan-layer = ["printhor-hwi_native?/with-fan-layer", "printhor-hwi_wasm?/with-fan-layer", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-fan-layer", "printhor-hwi_skr_mini_e3?/with-fan-layer", "printhor-hwi_mks_robin_nano?/with-fan-layer", "printhor-hwi_rp_2040?/with-fan-layer"]
 with-fan-extra-1 = ["printhor-hwi_native?/with-fan-extra-1", "printhor-hwi_wasm?/with-fan-extra-1", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-fan-extra-1", "printhor-hwi_skr_mini_e3?/with-fan-extra-1", "printhor-hwi_mks_robin_nano?/with-fan-extra-1", "printhor-hwi_rp_2040?/with-fan-extra-1"]
 # The coolant output (M7 mist / M8 flood: on, M9: off), switched with the motion by the step
@@ -141,6 +145,14 @@ wip-tests = []
 
 # GRBL host compatibility: the `?` status and the `$` system commands (`$I`: build info)
 grbl-compat = ["async-gcode/parse-grbl-commands"]
+# The G-code of the CNC machines (RS274NGC, as GRBL and LinuxCNC): several codes in a line, work offsets,
+# inches, canned cycles, tool table... instead of the RepRap one
+dialect-rs274ngc = ["grbl-compat", "with-motion"]
+# The parameters (`#1`, `#<name>`), the expressions (`[#1 * 2]`) and, in the programs of the SD card, the flow
+# control (`o100 sub`, `if`, `while`..., `M98`) of LinuxCNC
+with-gcode-params = ["dialect-rs274ngc", "async-gcode/parse-expression-text"]
+# The cutter radius compensation (`G41`, `G42`): the tool goes at its radius of the contour programmed
+with-cutter-comp = ["dialect-rs274ngc", "with-arcs"]
 
 with-x-axis = ["printhor-hwi_native?/with-x-axis", "printhor-hwi_wasm?/with-x-axis", "printhor-hwi_skr_mini_e3?/with-x-axis", "printhor-hwi_mks_robin_nano?/with-x-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-x-axis", "printhor-hwi_rp_2040?/with-x-axis"]
 with-y-axis = ["printhor-hwi_native?/with-y-axis", "printhor-hwi_wasm?/with-y-axis", "printhor-hwi_skr_mini_e3?/with-y-axis", "printhor-hwi_mks_robin_nano?/with-y-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-y-axis", "printhor-hwi_rp_2040?/with-y-axis"]
@@ -328,6 +340,9 @@ cartessian-cnc = [
     "with-homing", # default
     "with-x-axis", "with-y-axis", "with-z-axis",
     "with-laser-or-spindle",
+    "dialect-rs274ngc", # default
+    "with-gcode-params", # default
+    "with-cutter-comp", # default (with it, the arcs)
 ]
 
 # An FDM printer, Core-XY
@@ -348,6 +363,9 @@ core-xy-cnc = [
     "with-homing", # default
     "with-x-axis", "with-y-axis", "with-z-axis",
     "with-laser-or-spindle",
+    "dialect-rs274ngc", # default
+    "with-gcode-params", # default
+    "with-cutter-comp", # default (with it, the arcs)
 ]
 
 # A quadruped robot: four legs of three joints (servos over I2C, the only way to broadcast the motion
@@ -639,7 +657,7 @@ embedded-hal-0 = { package = "embedded-hal", version = "0", features = ["unprove
 
 heapless = { version = "0.9.3", default-features = false, features = [] }
 
-async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../libs/async-gcode", default-features = false, features=["parse-trailing-comment", "optional-value", "string-value", "parse-checksum"]}
+async-gcode = { package = "printhor-async-gcode", version = "0.6.1", path = "../libs/async-gcode", default-features = false, features=["parse-trailing-comment", "optional-value", "string-value", "parse-checksum"]}
 
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 

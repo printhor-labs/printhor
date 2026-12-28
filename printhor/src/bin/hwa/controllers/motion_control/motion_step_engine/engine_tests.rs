@@ -254,7 +254,7 @@ pub(crate) fn laser_job() -> Vec<StepPlan> {
         ..ToolActions::NONE
     };
     let mut plans = Vec::new();
-    plans.push(StepPlan::marker(0, tools(CutterState::CounterClockwise(80))));
+    plans.push(StepPlan::marker(0, tools(CutterState::CounterClockwise(800))));
     for k in 0..12u32 {
         let mut plan = window(1 + k, 14, &[(x, 9 + k % 4), (y, k % 5)], if k < 6 { x } else { y });
         plan.speed_ratio = Some(400 + 50 * k as u16);
@@ -262,13 +262,13 @@ pub(crate) fn laser_job() -> Vec<StepPlan> {
     }
     // A rapid: the laser off
     plans.push(window(13, 20, &[(x, 20)], CoordSel::empty()));
-    plans.push(StepPlan::marker(14, tools(CutterState::Clockwise(50))));
+    plans.push(StepPlan::marker(14, tools(CutterState::Clockwise(500))));
     for k in 0..6u32 {
         let mut plan = window(15 + k, 16, &[(x, 5), (y, 7)], x | y);
         plan.speed_ratio = Some(1000);
         plans.push(plan);
     }
-    plans.push(StepPlan::marker(21, tools(CutterState::CounterClockwise(30))));
+    plans.push(StepPlan::marker(21, tools(CutterState::CounterClockwise(300))));
     let mut plan = window(22, 30, &[(y, 12)], y);
     plan.speed_ratio = Some(700);
     plans.push(plan);

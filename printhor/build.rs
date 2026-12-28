@@ -65,7 +65,18 @@ fn step_engine_cfg() {
     }
 }
 
+/// `cfg(host_port_2)`: the second serial port is of a host. Not with `with-spindle-vfd`: the inverter of the
+/// spindle is there
+fn host_port_2_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(host_port_2)");
+    let has = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    if has("WITH_SERIAL_PORT_2") && !has("WITH_SPINDLE_VFD") {
+        println!("cargo::rustc-cfg=host_port_2");
+    }
+}
+
 fn main() {
+    host_port_2_cfg();
     multi_extruder_cfg();
     laser_spindle_tool_cfg();
     grbl_replies_cfg();

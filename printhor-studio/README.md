@@ -122,7 +122,9 @@ Tests:
   Usage in the file header;
 - `crates/studio-web/tests/sim-check.mjs`: the browser simulator end to end (a build through the
   helper, run, the panel updated, the board console, serial port 1, reset, M500, and the relay of
-  the helper to a TCP, a WebSocket and a serial client). Usage in the file header.
+  the helper to a TCP, a WebSocket and a serial client). Usage in the file header;
+- `crates/studio-web/tests/sd-job-check.mjs`: a job of the SD card, whole and from a line, against the
+  native simulator with a copy of `data/sdcard.img`. Usage in the file header.
 
 ## Layout
 

@@ -251,6 +251,10 @@ impl MotionStatus {
                 updated_position.space_pos,
             );
             m.current_position.upsert(updated_position);
+            #[cfg(feature = "grbl-compat")]
+            {
+                m.along = None;
+            }
             #[cfg(feature = "debug-motion")]
             hwa::info!(
                 "[MotionStatus] order_num:{:?} Current position updated to world: [{:?}] {}",
@@ -278,6 +282,26 @@ impl MotionStatus {
     /// Get a copy of the current real position
     pub fn get_current_position(&self) -> Position {
         self.cfg.apply(|m| m.current_position)
+    }
+
+    /// The move being executed is `distance` from its start (native coordinates), in its direction: see
+    /// [Self::get_live_position]. Until the current position is updated, at its end
+    #[cfg(feature = "grbl-compat")]
+    pub fn set_along(&self, start: &TVector<Real>, direction: &TVector<Real>, distance: Real) {
+        self.cfg.apply_mut(|m| m.along = Some((*start, *direction, distance)));
+    }
+
+    /// Where the head is, also along a move (the current position is only updated at its end): ahead of
+    /// the motors by the step windows queued, a few tens of ms at most
+    #[cfg(feature = "grbl-compat")]
+    pub fn get_live_position(&self) -> Position {
+        let (mut position, along) = self.cfg.apply(|m| (m.current_position, m.along));
+        if let Some((start, direction, distance)) = along {
+            let known = position.is_set;
+            position.update_from_space_coordinates(&(start + direction * distance));
+            position.is_set &= known;
+        }
+        position
     }
 
     pub fn is_absolute_positioning(&self) -> bool {
@@ -443,6 +467,9 @@ pub struct Retracted {
 pub struct MotionStatusContent {
     /// Last recorded real position in World Units and (Work)Space Units. See [Position]
     pub current_position: Position,
+    /// Along the move being executed: its start, its direction (native) and the distance done
+    #[cfg(feature = "grbl-compat")]
+    pub along: Option<(TVector<Real>, TVector<Real>, Real)>,
     /// Last planned position in World Units and (Work)Space Units. See [Position]
     pub last_planned_position: Position,
     /// Flag indicating if absolute positioning is enabled.
@@ -478,6 +505,8 @@ impl MotionStatusContent {
     pub const fn new() -> Self {
         Self {
             current_position: Position::new(),
+            #[cfg(feature = "grbl-compat")]
+            along: None,
             last_planned_position: Position::new(),
             absolute_positioning: true,
             relative_extrusion: false,

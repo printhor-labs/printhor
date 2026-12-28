@@ -731,7 +731,13 @@ where
         if name.is_empty() || name == "." || name == ".." {
             return Err(SDCardError::InvalidName);
         }
-        let mut path_stack = self.open_path(dir)?;
+        let mut path_stack = match self.open_path(dir) {
+            Err(SDCardError::NotFound) => {
+                self.create_dir(dir)?;
+                self.open_path(dir)?
+            }
+            other => other?,
+        };
         let parent = match path_stack.last() {
             Some(parent) => *parent,
             None => return Err(SDCardError::InconsistencyError),
@@ -792,6 +798,23 @@ where
         }
     }
 
+    /// Creates a directory of the root one, by its short name
+    fn create_dir(&mut self, path: &str) -> Result<(), SDCardError> {
+        let name = path.trim_matches('/');
+        if name.is_empty() || name.contains('/') {
+            return Err(SDCardError::NotFound);
+        }
+        let root = self.raw_open_root_dir()?;
+        let created = match &self.opened_entries[root.0 as usize] {
+            Some(Entry::Directory(directory)) => {
+                self.mgr.make_dir_in_dir(*directory, name).map_err(|_e| SDCardError::InvalidName)
+            }
+            _ => Err(SDCardError::InconsistencyError),
+        };
+        self.close_entry(root);
+        created
+    }
+
     pub fn open_file_path(
         &mut self,
         _path: &str,
@@ -810,6 +833,16 @@ where
                 .file_length(*_file)
                 .map_err(|_e| SDCardError::InternalError),
             Some(Entry::Directory(_)) => Err(SDCardError::InconsistencyError),
+            _ => Err(SDCardError::InconsistencyError),
+        }
+    }
+
+    /// The next read of a file begins `position` bytes from its beginning
+    pub fn seek(&mut self, entry_ref: EntryRef, position: u32) -> Result<(), SDCardError> {
+        match self.opened_entries.get(usize::from(entry_ref.0)) {
+            Some(Some(Entry::File(file))) => {
+                self.mgr.file_seek_from_start(*file, position).map_err(|_e| SDCardError::InternalError)
+            }
             _ => Err(SDCardError::InconsistencyError),
         }
     }

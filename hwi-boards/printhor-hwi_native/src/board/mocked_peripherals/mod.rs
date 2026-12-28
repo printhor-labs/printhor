@@ -20,7 +20,9 @@ cfg_if::cfg_if! {
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(feature = "with-serial-port-2")] {
+    if #[cfg(feature = "with-spindle-vfd")] {
+        pub mod mocked_vfd;
+    } else if #[cfg(feature = "with-serial-port-2")] {
         mod mocked_uart_sink;
         pub use mocked_uart_sink::*;
     }

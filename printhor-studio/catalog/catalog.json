@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "156c049f04d1cc1453a8ef367f2bd5171fed0ae3",
-    "dirty": false
+    "git_rev": "473cf07c747fc78fbee69053a17ade999ba43862",
+    "dirty": true
   },
   "boards": [
     {
@@ -549,6 +549,30 @@
             "fdm"
           ],
           "reason": "An FDM printer with the motion chaining does not fit the 128 KB of flash of the STM32F410RB"
+        },
+        {
+          "feature": "dialect-rs274ngc",
+          "purposes": [
+            "cnc",
+            "laser"
+          ],
+          "reason": "The G-code dialect of the CNC machines does not fit the 128 KB of flash of the STM32F410RB next to the motion chaining"
+        },
+        {
+          "feature": "with-gcode-params",
+          "purposes": [
+            "cnc",
+            "laser"
+          ],
+          "reason": "The parameters and expressions need the G-code dialect of the CNC machines, which does not fit the 128 KB of flash of the STM32F410RB"
+        },
+        {
+          "feature": "with-cutter-comp",
+          "purposes": [
+            "cnc",
+            "laser"
+          ],
+          "reason": "The cutter compensation needs the G-code dialect of the CNC machines, which does not fit the 128 KB of flash of the STM32F410RB"
         }
       ],
       "broken_features": {
@@ -920,6 +944,12 @@
       "conflicts": []
     },
     {
+      "name": "with-spindle-vfd",
+      "description": "The inverter (VFD) of a spindle over RS-485 (Modbus RTU, or the protocol of Huanyang), in the second serial port, which is not of a host then: SERIAL_PORT2_BAUD_RATE is that of the inverter. The PWM output is only for a laser ($32=1)",
+      "group": "tools",
+      "conflicts": []
+    },
+    {
       "name": "with-fan-layer",
       "description": "",
       "group": "tools",
@@ -1012,6 +1042,24 @@
     {
       "name": "grbl-compat",
       "description": "GRBL host compatibility: the `?` status and the `$` system commands (`$I`: build info)",
+      "group": "compatibility",
+      "conflicts": []
+    },
+    {
+      "name": "dialect-rs274ngc",
+      "description": "The G-code of the CNC machines (RS274NGC, as GRBL and LinuxCNC): several codes in a line, work offsets, inches, canned cycles, tool table... instead of the RepRap one",
+      "group": "compatibility",
+      "conflicts": []
+    },
+    {
+      "name": "with-gcode-params",
+      "description": "The parameters (`#1`, `#<name>`), the expressions (`[#1 * 2]`) and, in the programs of the SD card, the flow control (`o100 sub`, `if`, `while`..., `M98`) of LinuxCNC",
+      "group": "compatibility",
+      "conflicts": []
+    },
+    {
+      "name": "with-cutter-comp",
+      "description": "The cutter radius compensation (`G41`, `G42`): the tool goes at its radius of the contour programmed",
       "group": "compatibility",
       "conflicts": []
     },
@@ -1636,7 +1684,10 @@
           "with-x-axis",
           "with-y-axis",
           "with-z-axis",
-          "with-laser-or-spindle"
+          "with-laser-or-spindle",
+          "dialect-rs274ngc",
+          "with-gcode-params",
+          "with-cutter-comp"
         ],
         "cartessian-fdm": [
           "with-motion",
@@ -1661,7 +1712,10 @@
           "with-x-axis",
           "with-y-axis",
           "with-z-axis",
-          "with-laser-or-spindle"
+          "with-laser-or-spindle",
+          "dialect-rs274ngc",
+          "with-gcode-params",
+          "with-cutter-comp"
         ],
         "core-xy-fdm": [
           "with-motion",
@@ -1696,6 +1750,10 @@
         "default": [
           "native",
           "cartessian-cnc"
+        ],
+        "dialect-rs274ngc": [
+          "grbl-compat",
+          "with-motion"
         ],
         "fixed-point-128-impl": [
           "printhor-hwa-common/fixed-point-128-impl",
@@ -2095,6 +2153,10 @@
           "printhor-hwi_rp_2040?/with-coolant",
           "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-coolant"
         ],
+        "with-cutter-comp": [
+          "dialect-rs274ngc",
+          "with-arcs"
+        ],
         "with-defmt": [
           "defmt",
           "defmt-rtt",
@@ -2150,6 +2212,10 @@
         "with-firmware-retraction": [
           "with-motion",
           "with-e-axis"
+        ],
+        "with-gcode-params": [
+          "dialect-rs274ngc",
+          "async-gcode/parse-expression-text"
         ],
         "with-homing": [
           "with-endstops"
@@ -2361,6 +2427,14 @@
           "printhor-hwi_mks_robin_nano?/with-spi",
           "printhor-hwi_rp_2040?/with-spi"
         ],
+        "with-spindle-vfd": [
+          "with-laser-or-spindle",
+          "with-serial-port-2",
+          "with-motion",
+          "dialect-rs274ngc",
+          "printhor-hwa-common/with-spindle-vfd",
+          "printhor-hwi_native?/with-spindle-vfd"
+        ],
         "with-trinamic": [
           "tmc2209",
           "printhor-hwa-common/with-trinamic",
@@ -2446,7 +2520,10 @@
       ],
       "defaults": {
         "cartessian-cnc": [
-          "with-homing"
+          "with-homing",
+          "dialect-rs274ngc",
+          "with-gcode-params",
+          "with-cutter-comp"
         ],
         "cartessian-fdm": [
           "with-homing",
@@ -2456,7 +2533,10 @@
           "with-firmware-retraction"
         ],
         "core-xy-cnc": [
-          "with-homing"
+          "with-homing",
+          "dialect-rs274ngc",
+          "with-gcode-params",
+          "with-cutter-comp"
         ],
         "core-xy-fdm": [
           "with-homing",
@@ -2744,6 +2824,9 @@
         ],
         "with-spi": [
           "embedded-hal-0"
+        ],
+        "with-spindle-vfd": [
+          "with-serial-port-2"
         ],
         "with-trinamic": [],
         "with-u-axis": [],
@@ -3147,6 +3230,10 @@
         "with-spi": [
           "embedded-hal-0",
           "printhor-hwa-common/with-spi"
+        ],
+        "with-spindle-vfd": [
+          "with-serial-port-2",
+          "printhor-hwa-common/with-spindle-vfd"
         ],
         "with-trinamic": [
           "tmc2209",
@@ -4337,6 +4424,281 @@
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-motion\", feature = \"with-motion-anthropomorphic-kinematics\")",
           "default": "false",
           "docs": "Apply calculated max feed rate boundaries"
+        }
+      ]
+    },
+    {
+      "name": "CNC_FLOW_DEPTH",
+      "kind": {
+        "kind": "scalar",
+        "ty": "usize"
+      },
+      "group": "system",
+      "label": "Nested loops and calls",
+      "unit": null,
+      "advanced": false,
+      "help": "How many loops, conditions and subroutine calls can be within one another in a program of the SD card. Each one takes about 40 bytes of RAM.",
+      "min": 4.0,
+      "max": 64.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/flow.rs",
+          "line": 15,
+          "cfg": "all(feature = \"with-gcode-params\", any(feature = \"with-print-job\", test))",
+          "default": "16",
+          "docs": "The blocks and the calls within one another"
+        }
+      ]
+    },
+    {
+      "name": "CNC_PARAMS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "usize"
+      },
+      "group": "system",
+      "label": "G-code parameters",
+      "unit": null,
+      "advanced": false,
+      "help": "How many parameters (#100, #<name>) can have a value at the same time, those of every subroutine called included. Each one takes 16 to 32 bytes of RAM.",
+      "min": 32.0,
+      "max": 1000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/params.rs",
+          "line": 12,
+          "cfg": "feature = \"with-gcode-params\"",
+          "default": "96",
+          "docs": "The parameters with a value at the same time: numbered and named, of the program and of every\nsubroutine called"
+        }
+      ]
+    },
+    {
+      "name": "CNC_PARAMS_STORED",
+      "kind": {
+        "kind": "scalar",
+        "ty": "usize"
+      },
+      "group": "system",
+      "label": "Parameters kept in the EEPROM",
+      "unit": null,
+      "advanced": false,
+      "help": "How many parameters keep their value without power: from #500 on. Each one takes RAM and room in the EEPROM.",
+      "min": 0.0,
+      "max": 100.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/params.rs",
+          "line": 16,
+          "cfg": "feature = \"with-gcode-params\"",
+          "default": "16",
+          "docs": "Those from `#500` on that the EEPROM keeps"
+        }
+      ]
+    },
+    {
+      "name": "CNC_TOOLS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "usize"
+      },
+      "group": "system",
+      "label": "Tools in the table",
+      "unit": null,
+      "advanced": false,
+      "help": "How many tools the tool table holds (lengths and radii: G10 L1, G43). Each one takes RAM and room in the EEPROM.",
+      "min": 1.0,
+      "max": 99.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 158,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "16",
+          "docs": "The tools of the tool table (numbered from 1)"
+        }
+      ]
+    },
+    {
+      "name": "CNC_WCS_EXTRA",
+      "kind": {
+        "kind": "scalar",
+        "ty": "usize"
+      },
+      "group": "system",
+      "label": "Additional work offsets",
+      "unit": null,
+      "advanced": false,
+      "help": "How many work offsets there are besides G54 to G59.3: G54.1 P1 and so on, set with G10 L2 P10 and so on. Each one takes RAM and room in the EEPROM.",
+      "min": 0.0,
+      "max": 48.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 142,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "8",
+          "docs": "The additional ones: `G54.1 P1` and so on"
+        }
+      ]
+    },
+    {
+      "name": "CONTROL_INPUT_1_INVERTED",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "Control input 1: closed at rest",
+      "unit": null,
+      "advanced": false,
+      "help": "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_inputs.rs",
+          "line": 54,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "false",
+          "docs": "The control input is closed at rest (a cut wire then counts as active)"
+        }
+      ]
+    },
+    {
+      "name": "CONTROL_INPUT_1_ROLE",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u8"
+      },
+      "group": "system",
+      "label": "Control input 1: function",
+      "unit": null,
+      "advanced": false,
+      "help": "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it.",
+      "min": 0.0,
+      "max": 5.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_inputs.rs",
+          "line": 46,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "4",
+          "docs": "What the control inputs do: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start"
+        }
+      ]
+    },
+    {
+      "name": "CONTROL_INPUT_2_INVERTED",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "Control input 2: closed at rest",
+      "unit": null,
+      "advanced": false,
+      "help": "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_inputs.rs",
+          "line": 56,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "false",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "CONTROL_INPUT_2_ROLE",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u8"
+      },
+      "group": "system",
+      "label": "Control input 2: function",
+      "unit": null,
+      "advanced": false,
+      "help": "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it.",
+      "min": 0.0,
+      "max": 5.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_inputs.rs",
+          "line": 48,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "1",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "CONTROL_INPUT_3_INVERTED",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "Control input 3: closed at rest",
+      "unit": null,
+      "advanced": false,
+      "help": "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_inputs.rs",
+          "line": 58,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "false",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "CONTROL_INPUT_3_ROLE",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u8"
+      },
+      "group": "system",
+      "label": "Control input 3: function",
+      "unit": null,
+      "advanced": false,
+      "help": "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it.",
+      "min": 0.0,
+      "max": 5.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_inputs.rs",
+          "line": 50,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "5",
+          "docs": ""
         }
       ]
     },
@@ -6057,7 +6419,7 @@
         {
           "crate": "printhor-hwi_nucleo_64_arduino_cnc_hat",
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
-          "line": 1125,
+          "line": 1133,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-motion-anthropomorphic-kinematics\")",
           "default": {
             "a": "55.8614311",
@@ -6322,7 +6684,7 @@
         {
           "crate": "printhor-hwi_nucleo_64_arduino_cnc_hat",
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
-          "line": 1150,
+          "line": 1158,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-motion-anthropomorphic-kinematics\")",
           "default": {
             "a": "250.0",
@@ -6499,6 +6861,31 @@
       ]
     },
     {
+      "name": "DIALECT_RS274NGC",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "CNC dialect at start",
+      "unit": null,
+      "advanced": false,
+      "help": "Whether the machine starts reading the G-code of the CNC machines (G28 goes to the stored position and $H homes, G4 P in seconds, S in rpm), its print jobs too. Off, it starts in the RepRap dialect. A host changes it for its own port with M803.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 84,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "true",
+          "docs": "Whether the machine works in this dialect: the hosts and the jobs, unless a host asks for the other\none for its own port (`M803 S0`)"
+        }
+      ]
+    },
+    {
       "name": "DISPLAY_CHANNEL",
       "kind": {
         "kind": "scalar",
@@ -6635,6 +7022,81 @@
           "cfg": "all(feature = \"with-motion\", feature = \"with-fan-layer\")",
           "default": "200.0",
           "docs": "The speed of the head (mm/s) at which the layer fan in dynamic mode (`M106 D1`)\nreaches full power (overridable at build time). Its `M106` power is the minimum, and\nalong the moves that extrude it rises linearly with the speed of the head, up to full\npower at this speed and above. 200 mm/s: the top print speed of PrusaSlicer's\nprofiles for the MK3 (its infill)"
+        }
+      ]
+    },
+    {
+      "name": "HARD_LIMITS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "Hard limits",
+      "unit": null,
+      "advanced": false,
+      "help": "An X or Y end-stop pressed during a motion halts the machine (GRBL's $21, settable at runtime). Z only with its own option.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 216,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "false",
+          "docs": "The hard limits at the first start (GRBL's `$21`, see `tasks::task_limits`)"
+        }
+      ]
+    },
+    {
+      "name": "HARD_LIMIT_MARGIN_MM",
+      "kind": {
+        "kind": "scalar",
+        "ty": "f32"
+      },
+      "group": "system",
+      "label": "Hard limit margin",
+      "unit": "mm",
+      "advanced": false,
+      "help": "How far from its end-stop a homed axis may press it without an alarm.",
+      "min": 0.0,
+      "max": 20.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_limits.rs",
+          "line": 30,
+          "cfg": "all(feature = \"dialect-rs274ngc\", feature = \"with-homing\")",
+          "default": "2.0",
+          "docs": "How far from its end-stop a homed axis may press it (mm)"
+        }
+      ]
+    },
+    {
+      "name": "HARD_LIMIT_Z",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "Hard limit of Z",
+      "unit": null,
+      "advanced": false,
+      "help": "The Z end-stop is a hard limit too. Not with a touch plate or a probe on that input: touching it out of a probing would halt the machine.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_limits.rs",
+          "line": 35,
+          "cfg": "all(feature = \"dialect-rs274ngc\", feature = \"with-homing\", feature = \"with-z-axis\", not(feature = \"with-probe\"))",
+          "default": "false",
+          "docs": "The Z end-stop is a limit switch too, not a probe"
         }
       ]
     },
@@ -6826,7 +7288,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 40,
+          "line": 43,
           "cfg": "feature = \"with-motion\"",
           "default": "5.0",
           "docs": "Back-off before the slow approach of X and Y (Marlin `HOMING_BUMP_MM`)"
@@ -6851,7 +7313,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 46,
+          "line": 49,
           "cfg": "all(feature = \"with-motion\", feature = \"with-z-axis\")",
           "default": "2.0",
           "docs": "Back-off before the slow (fine) Z approach (Marlin `Z_HOME_BUMP_MM`)"
@@ -6876,7 +7338,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 35,
+          "line": 38,
           "cfg": "all(feature = \"with-motion\", feature = \"with-z-axis\")",
           "default": "100.0",
           "docs": "Minimum Z travel searching the bed during the homing (the machine Z size if larger)"
@@ -6901,7 +7363,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 25,
+          "line": 28,
           "cfg": "feature = \"with-motion\"",
           "default": "10.0",
           "docs": "Z raise before homing X and Y (Marlin `Z_HOMING_HEIGHT`)"
@@ -9003,6 +9465,31 @@
       ]
     },
     {
+      "name": "LASER_MODE",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "Laser mode",
+      "unit": null,
+      "advanced": false,
+      "help": "On for a laser: off during the rapids, and M4 scales the power with the speed. Turn it off for a spindle: on, it would stop in every rapid (GRBL's $32, settable at runtime).",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 212,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "true",
+          "docs": "The `M3`/`M4` output drives a laser (GRBL's `$32`): off during the rapids, `M4` dynamic"
+        }
+      ]
+    },
+    {
       "name": "MACHINE_TYPE",
       "kind": {
         "kind": "scalar",
@@ -9641,6 +10128,31 @@
       ]
     },
     {
+      "name": "PARKING_LIFT_MM",
+      "kind": {
+        "kind": "scalar",
+        "ty": "f32"
+      },
+      "group": "system",
+      "label": "Parking lift",
+      "unit": "mm",
+      "advanced": false,
+      "help": "How much Z is raised while the safety door is open, with a spindle and once homed. 0: it stays where it stopped.",
+      "min": 0.0,
+      "max": 200.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_door.rs",
+          "line": 25,
+          "cfg": "all(feature = \"dialect-rs274ngc\", feature = \"with-homing\", feature = \"with-z-axis\")",
+          "default": "0.0",
+          "docs": "How much the parking raises Z (mm), once homed and with a spindle (`$32=0`). 0: no parking"
+        }
+      ]
+    },
+    {
       "name": "PHYSICAL_UNIT_MAGNITUDE",
       "kind": {
         "kind": "scalar",
@@ -9699,7 +10211,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 29,
+          "line": 32,
           "cfg": "feature = \"with-motion\"",
           "default": "10.0",
           "docs": "Z raise before deploying the probe to take the Z sample (Marlin `Z_CLEARANCE_DEPLOY_PROBE`)"
@@ -9757,10 +10269,60 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/processing/gcode_processor.rs",
-          "line": 4510,
+          "line": 5126,
           "cfg": "all(feature = \"with-ps-on\", not(test))",
           "default": "500",
           "docs": "Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before\nconfiguring the drivers (Marlin's `PSU_POWERUP_DELAY`). Overridable at build time"
+        }
+      ]
+    },
+    {
+      "name": "SAFETY_DOOR_COOLANT_DELAY_MS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u32"
+      },
+      "group": "system",
+      "label": "Coolant start delay after the door",
+      "unit": "ms",
+      "advanced": false,
+      "help": "The time the coolant has to flow before the motion goes on after the safety door.",
+      "min": 0.0,
+      "max": 60000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_door.rs",
+          "line": 34,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "1000",
+          "docs": "The same for the coolant"
+        }
+      ]
+    },
+    {
+      "name": "SAFETY_DOOR_SPINDLE_DELAY_MS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u32"
+      },
+      "group": "system",
+      "label": "Spindle start delay after the door",
+      "unit": "ms",
+      "advanced": false,
+      "help": "The time the spindle has to reach its speed before the motion goes on after the safety door. Not for a laser.",
+      "min": 0.0,
+      "max": 60000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_door.rs",
+          "line": 30,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "4000",
+          "docs": "The time the spindle takes to its speed before the motion goes on (ms). Not for a laser"
         }
       ]
     },
@@ -10619,6 +11181,131 @@
       ]
     },
     {
+      "name": "SPINDLE_MAX_RPM",
+      "kind": {
+        "kind": "scalar",
+        "ty": "f32"
+      },
+      "group": "system",
+      "label": "Maximum spindle speed",
+      "unit": "rpm",
+      "advanced": false,
+      "help": "The speed of the spindle (or the S of the laser) at full power: S is relative to it (GRBL's $30, settable at runtime). As the CAM has it.",
+      "min": 1.0,
+      "max": 200000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 208,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "1000.0",
+          "docs": "The spindle speed at full power (GRBL's `$30`)"
+        }
+      ]
+    },
+    {
+      "name": "SPINDLE_RAMP_MS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u32"
+      },
+      "group": "system",
+      "label": "Spindle ramp",
+      "unit": "ms",
+      "advanced": false,
+      "help": "The time the spindle takes from a standstill to its maximum speed. The motion waits its share of it at each change of speed. 0: it never waits. Not for a laser.",
+      "min": 0.0,
+      "max": 60000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/gcode_processor.rs",
+          "line": 110,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "4000",
+          "docs": "The time (ms) the spindle (`$32=0`) takes from a standstill to its highest speed: the motion waits its\nshare of it at each change of speed. 0: it never waits"
+        }
+      ]
+    },
+    {
+      "name": "SPINDLE_SPEED_AT_25_PERCENT",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Spindle speed at 25 % of its PWM",
+      "unit": "‰",
+      "advanced": false,
+      "help": "The speed measured at a quarter of the PWM, in thousandths of the maximum one. 250: a linear spindle. The three points must rise. Not for a laser.",
+      "min": 1.0,
+      "max": 997.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/hwa/controllers/tool_actions.rs",
+          "line": 40,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "250",
+          "docs": "The speed the spindle reaches (thousandths of `$30`) at a quarter, a half and three quarters of its PWM.\nThe defaults are those of a linear one"
+        }
+      ]
+    },
+    {
+      "name": "SPINDLE_SPEED_AT_50_PERCENT",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Spindle speed at 50 % of its PWM",
+      "unit": "‰",
+      "advanced": false,
+      "help": "The speed measured at half of the PWM, in thousandths of the maximum one. 500: a linear spindle. The three points must rise. Not for a laser.",
+      "min": 2.0,
+      "max": 998.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/hwa/controllers/tool_actions.rs",
+          "line": 43,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "500",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "SPINDLE_SPEED_AT_75_PERCENT",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Spindle speed at 75 % of its PWM",
+      "unit": "‰",
+      "advanced": false,
+      "help": "The speed measured at three quarters of the PWM, in thousandths of the maximum one. 750: a linear spindle. The three points must rise. Not for a laser.",
+      "min": 3.0,
+      "max": 999.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/hwa/controllers/tool_actions.rs",
+          "line": 46,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "750",
+          "docs": ""
+        }
+      ]
+    },
+    {
       "name": "SPI_FREQUENCY",
       "kind": {
         "kind": "scalar",
@@ -11404,6 +12091,281 @@
       ]
     },
     {
+      "name": "VFD_ADDRESS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u8"
+      },
+      "group": "system",
+      "label": "Inverter: address",
+      "unit": null,
+      "advanced": false,
+      "help": "The address of the inverter on the RS-485 bus, as set in it.",
+      "min": 1.0,
+      "max": 247.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 21,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "1",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "VFD_COMMAND_REGISTER",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Inverter: command register",
+      "unit": null,
+      "advanced": false,
+      "help": "The Modbus register that starts and stops the spindle, in decimal. 8192 (2000H): Delta.",
+      "min": 0.0,
+      "max": 65535.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 30,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "8192",
+          "docs": "The registers of a Modbus one: the command (`2000H`), the frequency (`2001H`) and the output frequency (`2103H`)"
+        }
+      ]
+    },
+    {
+      "name": "VFD_FREQUENCY_REGISTER",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Inverter: frequency register",
+      "unit": "Hz",
+      "advanced": false,
+      "help": "The Modbus register of the frequency asked, in decimal. 8193 (2001H): Delta.",
+      "min": 0.0,
+      "max": 65535.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 32,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "8193",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "VFD_MAX_HZ",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u32"
+      },
+      "group": "system",
+      "label": "Inverter: maximum frequency",
+      "unit": "Hz",
+      "advanced": false,
+      "help": "The frequency of the inverter at the maximum speed of the spindle ($30). A 24000 rpm spindle of two poles: 400 Hz.",
+      "min": 1.0,
+      "max": 6000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 24,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "400",
+          "docs": "The frequency (Hz) of the highest speed of the spindle (`$30`)"
+        }
+      ]
+    },
+    {
+      "name": "VFD_OUTPUT_REGISTER",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Inverter: output frequency register",
+      "unit": null,
+      "advanced": false,
+      "help": "The Modbus register of the output frequency, in decimal: the machine waits for the speed read there. 8451 (2103H): Delta.",
+      "min": 0.0,
+      "max": 65535.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 34,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "8451",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "VFD_PROTOCOL",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u8"
+      },
+      "group": "system",
+      "label": "Inverter: protocol",
+      "unit": null,
+      "advanced": false,
+      "help": "0: Modbus RTU, with the registers below. 1: the one of the Huanyang inverters.",
+      "min": 0.0,
+      "max": 1.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 19,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "0",
+          "docs": "0: Modbus RTU, 1: the protocol of Huanyang"
+        }
+      ]
+    },
+    {
+      "name": "VFD_RUN_FORWARD",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Inverter: run forward",
+      "unit": null,
+      "advanced": false,
+      "help": "What the command register takes to run forward (M3), in decimal. 18 (12H): Delta.",
+      "min": 0.0,
+      "max": 65535.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 37,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "18",
+          "docs": "What the command register takes to run forward (`12H`), in reverse (`22H`), and to stop"
+        }
+      ]
+    },
+    {
+      "name": "VFD_RUN_REVERSE",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Inverter: run in reverse",
+      "unit": null,
+      "advanced": false,
+      "help": "What the command register takes to run in reverse (M4), in decimal. 34 (22H): Delta.",
+      "min": 0.0,
+      "max": 65535.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 39,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "34",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "VFD_SPEED_TIMEOUT_MS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u32"
+      },
+      "group": "system",
+      "label": "Inverter: time to its speed",
+      "unit": "ms",
+      "advanced": false,
+      "help": "How long the spindle may take to its speed before the machine halts: more than the ramp set in the inverter.",
+      "min": 1000.0,
+      "max": 120000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 44,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "15000",
+          "docs": "How long the spindle may take to its speed (ms): its ramp in the inverter, and some more"
+        }
+      ]
+    },
+    {
+      "name": "VFD_STOP",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u16"
+      },
+      "group": "system",
+      "label": "Inverter: stop",
+      "unit": null,
+      "advanced": false,
+      "help": "What the command register takes to stop (M5), in decimal. 1: Delta.",
+      "min": 0.0,
+      "max": 65535.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 41,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "1",
+          "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "VFD_UNITS_PER_HZ",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u32"
+      },
+      "group": "system",
+      "label": "Inverter: units per Hz",
+      "unit": "Hz",
+      "advanced": false,
+      "help": "The unit of the frequencies of the inverter: 100 for hundredths of Hz, 10 for tenths.",
+      "min": 1.0,
+      "max": 1000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_vfd.rs",
+          "line": 27,
+          "cfg": "feature = \"with-spindle-vfd\"",
+          "default": "100",
+          "docs": "The unit of its frequencies: 100, hundredths of Hz, or 10, tenths"
+        }
+      ]
+    },
+    {
       "name": "VOLUMETRIC_DEFAULT_ON",
       "kind": {
         "kind": "scalar",
@@ -11717,7 +12679,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 51,
+          "line": 54,
           "cfg": "feature = \"with-motion\"",
           "default": "10.0",
           "docs": "Height the homing leaves Z above the plane where the Z end-stop (or the probe) triggered\n(Marlin `Z_AFTER_HOMING`)"
@@ -12420,6 +13382,7 @@
         "with-motion"
       ],
       "roles": [
+        "control_pin",
         "e_endstop_pin"
       ],
       "signals": [
@@ -12787,6 +13750,7 @@
         "with-motion"
       ],
       "roles": [
+        "control_pin",
         "e_endstop_pin"
       ],
       "signals": [
@@ -13482,6 +14446,20 @@
     },
     {
       "board": "mks_robin_nano_v3_1",
+      "resource": "PA4",
+      "features": [
+        "with-motion"
+      ],
+      "roles": [
+        "control_1_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "up"
+    },
+    {
+      "board": "mks_robin_nano_v3_1",
       "resource": "PA5",
       "features": [
         "with-spi"
@@ -14053,6 +15031,20 @@
       "signals": [
         "ch1/pwm_out"
       ]
+    },
+    {
+      "board": "mks_robin_nano_v3_1",
+      "resource": "PE6",
+      "features": [
+        "with-motion"
+      ],
+      "roles": [
+        "control_2_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "up"
     },
     {
       "board": "mks_robin_nano_v3_1",
@@ -15030,6 +16022,34 @@
     },
     {
       "board": "nucleo64_l476rg",
+      "resource": "PA0",
+      "features": [
+        "with-motion"
+      ],
+      "roles": [
+        "abort_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "up"
+    },
+    {
+      "board": "nucleo64_l476rg",
+      "resource": "PA1",
+      "features": [
+        "with-motion"
+      ],
+      "roles": [
+        "hold_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "up"
+    },
+    {
+      "board": "nucleo64_l476rg",
       "resource": "PA10",
       "features": [
         "with-motion"
@@ -15085,10 +16105,44 @@
       "board": "nucleo64_l476rg",
       "resource": "PA4",
       "features": [
+        "with-motion",
         "with-ps-on"
       ],
       "roles": [
-        "ps_on"
+        "ps_on",
+        "resume_pin"
+      ],
+      "signals": [
+        "input",
+        "output"
+      ],
+      "pull": "up",
+      "level": "low"
+    },
+    {
+      "board": "nucleo64_l476rg",
+      "resource": "PA5",
+      "features": [
+        "with-laser-or-spindle",
+        "with-motion"
+      ],
+      "roles": [
+        "spindle_dir_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "nucleo64_l476rg",
+      "resource": "PA6",
+      "features": [
+        "with-laser-or-spindle",
+        "with-motion"
+      ],
+      "roles": [
+        "spindle_enable_pin"
       ],
       "signals": [
         "output"
@@ -15546,6 +16600,34 @@
     },
     {
       "board": "nucleo64_f410rb",
+      "resource": "PA0",
+      "features": [
+        "with-motion"
+      ],
+      "roles": [
+        "abort_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "up"
+    },
+    {
+      "board": "nucleo64_f410rb",
+      "resource": "PA1",
+      "features": [
+        "with-motion"
+      ],
+      "roles": [
+        "hold_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "up"
+    },
+    {
+      "board": "nucleo64_f410rb",
       "resource": "PA10",
       "features": [
         "with-motion"
@@ -15601,10 +16683,44 @@
       "board": "nucleo64_f410rb",
       "resource": "PA4",
       "features": [
+        "with-motion",
         "with-ps-on"
       ],
       "roles": [
-        "ps_on"
+        "ps_on",
+        "resume_pin"
+      ],
+      "signals": [
+        "input",
+        "output"
+      ],
+      "pull": "up",
+      "level": "low"
+    },
+    {
+      "board": "nucleo64_f410rb",
+      "resource": "PA5",
+      "features": [
+        "with-laser-or-spindle",
+        "with-motion"
+      ],
+      "roles": [
+        "spindle_dir_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "nucleo64_f410rb",
+      "resource": "PA6",
+      "features": [
+        "with-laser-or-spindle",
+        "with-motion"
+      ],
+      "roles": [
+        "spindle_enable_pin"
       ],
       "signals": [
         "output"

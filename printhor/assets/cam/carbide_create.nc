@@ -1,0 +1,24 @@
+%
+(In the style of Carbide Create)
+(stockMin:0.00mm, 0.00mm, -10.00mm)
+(STOCK/BLOCK,40.00, 30.00, 10.00, 0.00, 0.00, 10.00)
+G90
+G21
+(Move to safe Z to avoid workholding)
+G53G0Z-5.000
+(Pocket Toolpath 1)
+M05
+(TOOL/MILL,3.18, 0.00, 20.00, 0.0)
+M6T102
+M03S18000
+(PREPOSITION FOR RAPID PLUNGE)
+G0X12.000Y8.000
+Z1.000
+G1Z-1.000F200.0
+X28.000F1000.0
+Y22.000
+X12.000
+Y8.000
+Z5.000F304.8
+M02
+%

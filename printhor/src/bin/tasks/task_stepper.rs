@@ -57,10 +57,10 @@ use hwa::{EventFlags, EventStatus};
 /// }
 /// ```
 #[cfg(not(test))]
-const STEPPER_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const STEPPER_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Shorter in the tests (native simulator), so that the park scenarios do not wait 10 s
 #[cfg(test)]
-const STEPPER_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const STEPPER_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Whether something consumes the step queue (the stepper ticker, or the motion broadcast). When
 /// not, the moves are planned and tracked, but executed virtually (see `task_stepper`)
@@ -693,6 +693,10 @@ pub async fn task_stepper(
                         #[allow(unused_mut)]
                         let mut _push_wait_us: u64 = 0;
 
+                        // How much faster than planned the axes let the segment run (feed override)
+                        #[cfg(feature = "grbl-compat")]
+                        let mut headroom: Option<Real> = None;
+
                         // Micro-segments interpolation along segment
                         loop {
                             // Micro-segment start
@@ -703,6 +707,14 @@ pub async fn task_stepper(
                             // free) until it is resumed, or the motion stopped
                             #[cfg(feature = "grbl-compat")]
                             if feed_hold.settled() {
+                                // Where it stands, for the reports
+                                let mut stands = motor_position.clone();
+                                let mut pos = current_real_pos;
+                                pos.update_from_space_coordinates(&stands.advance_along(
+                                    &micro_segment_interpolator.advanced_steps(),
+                                    &segment.unit_vector_dir,
+                                ));
+                                motion_planner.motion_status().update_current_position(_order_num, &pos);
                                 while motion::feed_hold::requested() && !motion_aborted() {
                                     embassy_time::Timer::after_millis(10).await;
                                 }
@@ -724,8 +736,28 @@ pub async fn task_stepper(
                             // The window, under the time scale of the feed hold
                             #[cfg(feature = "grbl-compat")]
                             let sample = {
+                                let scale = feed_hold.scale();
+                                let target = match motion::feed_hold::requested() && !motion::overrides::tapping() {
+                                    true => math::ZERO,
+                                    false => motion::overrides::target(
+                                        segment.speed_programmed_su_s.is_zero(),
+                                        segment.feed_override,
+                                        |ratio| {
+                                            let highest = *headroom
+                                                .get_or_insert_with(|| motion_planner.feed_headroom(&segment));
+                                            motion::overrides::boost(
+                                                ratio,
+                                                scale,
+                                                trajectory.cruise_left(segment_iterator.current_time()),
+                                                highest,
+                                                STEPPER_PLANNER_MICROSEGMENT_PERIOD_US,
+                                                &segment.constraints,
+                                            )
+                                        },
+                                    ),
+                                };
                                 let (s_start, s_end) = feed_hold.advance(
-                                    motion::feed_hold::requested(),
+                                    target,
                                     STEPPER_PLANNER_MICROSEGMENT_PERIOD_US,
                                     &segment.constraints,
                                     || {
@@ -883,6 +915,12 @@ pub async fn task_stepper(
                                         .await;
                                 }
                                 _push_wait_us += metrics::now_us().saturating_sub(_t_push);
+                                #[cfg(feature = "grbl-compat")]
+                                motion_planner.motion_status().set_along(
+                                    &segment.src_pos,
+                                    &segment.unit_vector_dir,
+                                    segment_iterator.current_position(),
+                                );
                                 #[cfg(feature = "verbose-timings")]
                                 {
                                     tq += t1.elapsed().as_micros();
@@ -965,7 +1003,7 @@ pub async fn task_stepper(
                                             steps_advanced += STEP_DRIVER.flush().await;
                                         }
                                     }
-                                    if steps_advanced != steps_to_advance {
+                                    if steps_advanced != steps_to_advance && !motion_killed() {
                                         hwa::error!("[task_stepper] order_num:{:?} Motion assertion failure. Advanced: {:?} Expected: {:?}",
                                             _order_num, steps_advanced, steps_to_advance);
                                     }
@@ -1511,6 +1549,27 @@ pub fn abort_motion(abort: bool) {
         ABORTS.store(aborts.wrapping_add(1), core::sync::atomic::Ordering::Release);
     }
     MOTION_ABORT.store(abort, core::sync::atomic::Ordering::Release);
+    if !abort {
+        MOTION_KILL.store(false, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The abort in progress also drops the step windows already queued (see [kill_motion])
+static MOTION_KILL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Stops the motors now (a halt: a hard limit, `M112`): as [abort_motion], but the step windows
+/// already queued are dropped instead of played (up to tens of ms of motion). The steps lost are not
+/// counted: the position is unknown after it. In effect until the abort ends
+pub fn kill_motion() {
+    abort_motion(true);
+    MOTION_KILL.store(true, core::sync::atomic::Ordering::Release);
+    hwa::controllers::motion_control::STEP_DRIVER.cut();
+}
+
+/// Whether the step windows are dropped (see [kill_motion])
+#[inline]
+pub fn motion_killed() -> bool {
+    MOTION_KILL.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// The motion aborts so far (M410/M112). The abort request only lasts while the motion stops: a

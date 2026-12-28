@@ -127,7 +127,8 @@ impl Purpose {
     /// that implement and build them: the chaining, the power supply control, the probe, the homing
     /// and its end-stops on every one; the arcs on every machine but the robots; the Trinamic
     /// drivers on every purpose with steppers; the EEPROM settings on the FDM, the CNC and the laser;
-    /// Marlin compatibility (hosts and displays) on the FDM and the CNC; the print jobs from the SD
+    /// Marlin compatibility (hosts and displays) on the FDM and the CNC; the G-code dialect of the CNC
+    /// machines on the CNC and the laser; the print jobs from the SD
     /// card on the FDM, the CNC and the laser (the SD card brings SPI and the SD over SPI; a board
     /// without them goes without SPI too); the bed mesh on the FDM, the CNC and the laser (Cartesian
     /// or Core-XY, on the probe: a board without one goes without it); the pressure advance, the
@@ -144,12 +145,13 @@ impl Purpose {
             ],
             Purpose::Cnc => &[
                 "with-motion-chaining", "with-ps-on", "with-probe", "with-mesh-leveling", "with-homing", "with-endstops",
-                "with-coolant", "marlin-compat",
+                "with-coolant", "marlin-compat", "dialect-rs274ngc", "with-gcode-params", "with-cutter-comp",
                 "with-print-job", "with-sd-card",
                 "with-arcs", "with-trinamic", "with-eeprom",
             ],
             Purpose::Laser => &[
                 "with-motion-chaining", "with-ps-on", "with-probe", "with-mesh-leveling", "with-homing", "with-endstops",
+                "dialect-rs274ngc", "with-gcode-params", "with-cutter-comp",
                 "with-print-job", "with-sd-card",
                 "with-arcs", "with-trinamic", "with-eeprom",
             ],
@@ -1557,6 +1559,11 @@ mod visibility_tests {
         // The F410RB has no SD card over SPI: its CNC goes without
         let f410 = on("nucleo64_f410rb", "nucleo64-f410rb", Purpose::Cnc);
         assert!(!f410("with-sd-card") && !f410("with-spi") && f410("with-motion-chaining"));
+        // Nor the CNC dialect, which does not fit it: the others have it, but on an FDM printer
+        assert!(!f410("dialect-rs274ngc") && laser("dialect-rs274ngc") && !skr("dialect-rs274ngc"));
+        assert!(!f410("with-cutter-comp") && laser("with-cutter-comp"));
+        assert!(!f410("with-gcode-params") && laser("with-gcode-params") && !skr("with-gcode-params"));
+        assert!(on("nucleo64_l476rg", "nucleo64-l476rg", Purpose::Cnc)("dialect-rs274ngc"));
         // The robot only where its kinematics builds
         for board in ["skr_pico_v1", "mks_robin_nano_v3_1", "nucleo64_f410rb"] {
             let b = catalog.board(board).unwrap();

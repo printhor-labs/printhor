@@ -1911,6 +1911,8 @@ mod tests {
             dest_world_pos: Default::default(),
             tool_power: Default::default(),
             speed_programmed_su_s: Default::default(),
+            #[cfg(feature = "grbl-compat")]
+            feed_override: 100,
             #[cfg(feature = "with-pressure-advance")]
             pressure_advance_k: Default::default(),
             constraints: crate::motion::Constraints {
@@ -2216,7 +2218,7 @@ mod tests {
         const N: u8 = 4;
         let plain = make_collinear_rb(N, 10.0, 50.0, 500.0, 5000.0).await;
         let with_tools = make_collinear_rb(N, 10.0, 50.0, 500.0, 5000.0).await;
-        let laser_on = ToolActions { cutter: Some(CutterState::Clockwise(100)), ..ToolActions::NONE };
+        let laser_on = ToolActions { cutter: Some(CutterState::Clockwise(1000)), ..ToolActions::NONE };
         let laser_off_fan_on = ToolActions {
             cutter: Some(CutterState::Off),
             fan_layer: Some(100),
@@ -2408,6 +2410,94 @@ mod tests {
             *seg = *guard.planned_segment_from_tail((n - k) as u8).unwrap();
         }
         (c[5], c[6])
+    }
+
+    /// The feed override goes up along a queue already chained (`MotionPlanner::replan_feed`), at every
+    /// point of its execution: the plan goes on from where it is, faster, and stays executable
+    #[cfg(feature = "dialect-rs274ngc")]
+    #[futures_test::test]
+    async fn test_raising_the_feed_of_a_chained_queue() {
+        let tol = Real::from_f32(0.01);
+        let rest = Real::from_f32(2.0);
+        let time = |segs: &[Segment]| -> f64 {
+            segs.iter()
+                .map(|s| {
+                    let p = crate::motion::HybridMotionProfile::compute(
+                        s.displacement_su,
+                        s.speed_enter_su_s,
+                        s.speed_exit_su_s,
+                        s.accel_enter_su_s,
+                        s.accel_exit_su_s,
+                        &s.constraints,
+                        false,
+                    )
+                    .unwrap_or_else(|_| panic!("a segment without a profile"));
+                    crate::motion::MotionProfile::end_time(&p).to_f64()
+                })
+                .sum()
+        };
+        // Lengths (mm) and corners (the fraction of the speed): a cruise, short ones, a sharp corner
+        let path = [(8.0f32, 1.0f32), (1.0, 1.0), (0.5, 0.9), (0.5, 0.9), (6.0, 0.0), (2.0, 0.7), (0.3, 1.0), (4.0, 1.0)];
+        for v in [10.0f32, 40.0] {
+            for done in 0..path.len() - 1 {
+                let mut segs: std::vec::Vec<Segment> = path
+                    .iter()
+                    .map(|&(length, corner)| {
+                        let mut seg = create_test_segment(length, v, 500.0, 10000.0);
+                        seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
+                        seg.speed_target_su_s = Real::from_f32(v);
+                        seg.speed_programmed_su_s = Real::from_f32(v);
+                        seg.speed_enter_constrained_su_s = Real::from_f32(v);
+                        seg.speed_exit_constrained_su_s = Real::from_f32(v);
+                        (seg.speed_enter_su_s, seg.speed_exit_su_s, seg.speed_rest_su_s) = (rest, rest, rest);
+                        seg.proj_prev = Real::from_f32(corner);
+                        seg
+                    })
+                    .collect();
+                chain_behind_executing(&mut segs, false, tol).await;
+                segs.drain(..done);
+                let (before, slow) = (segs[0], time(&segs));
+                for seg in segs.iter_mut() {
+                    assert!(seg.raise_feed(150, |_| math::TWO, None));
+                    assert!(!seg.raise_feed(150, |_| math::TWO, None), "once");
+                }
+                chain_behind_executing(&mut segs, false, tol).await;
+                assert_eq!(segs[0].speed_enter_su_s, before.speed_enter_su_s);
+                assert_eq!(segs[0].accel_enter_su_s, before.accel_enter_su_s);
+                for pair in segs.windows(2) {
+                    assert_eq!(pair[0].speed_exit_su_s, pair[1].speed_enter_su_s);
+                    assert_eq!(pair[0].accel_exit_su_s, pair[1].accel_enter_su_s);
+                }
+                let fast = time(&segs);
+                assert!(fast < slow * 1.001, "v={v} from {done}: {fast} s, {slow} s before");
+                if done == 0 && v < 20.0 {
+                    assert!(fast < slow * 0.8, "{fast} s, {slow} s before");
+                }
+            }
+        }
+    }
+
+    /// What does not follow the feed, and the limits
+    #[cfg(feature = "dialect-rs274ngc")]
+    #[test]
+    fn test_raising_the_feed_of_a_move() {
+        let moving = |programmed: f32, planned: u8| {
+            let mut seg = create_test_segment(10.0, 20.0, 500.0, 10000.0);
+            seg.speed_target_su_s = Real::from_f32(20.0);
+            seg.speed_programmed_su_s = Real::from_f32(programmed);
+            seg.feed_override = planned;
+            seg
+        };
+        assert!(!moving(0.0, 100).raise_feed(150, |_| math::TWO, None), "a rapid");
+        assert!(!moving(20.0, 0).raise_feed(150, |_| math::TWO, None), "a jog");
+        assert!(!moving(20.0, 100).raise_feed(150, |_| math::ONE, None), "at its limit");
+        let mut seg = moving(20.0, 100);
+        assert!(seg.raise_feed(200, |_| Real::from_f32(1.2), None));
+        assert!((seg.speed_target_su_s.to_f64() - 24.0).abs() < 1e-2);
+        assert!((120..=121).contains(&seg.feed_override), "{}", seg.feed_override);
+        let mut seg = moving(20.0, 100);
+        assert!(seg.raise_feed(200, |_| math::TWO, Some(Real::from_f32(30.0))));
+        assert!((seg.constraints.v_max.to_f64() - 30.0).abs() < 1e-3 && (150..=151).contains(&seg.feed_override));
     }
 
     /// Batched chaining as the planner does it: several segments are appended per chaining, each
