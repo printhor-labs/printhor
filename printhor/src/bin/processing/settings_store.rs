@@ -714,6 +714,78 @@ pub async fn store(processor: &processing::GCodeProcessor) -> Result<SettingsInf
     Ok((image.len(), crc))
 }
 
+/// The image of the work offsets, the stored positions and the tools (`dialect-rs274ngc`): the magic
+/// `PCNC`, its number of values and its CRC (LE), and the values (`f32`, LE). On its own at the end
+/// of the memory: written when they change (GRBL's `G10`, `G28.1`), and kept by a firmware whose other
+/// settings changed
+#[cfg(feature = "dialect-rs274ngc")]
+const OFFSETS_LEN: usize = 8 + 4 * super::rs274::Interpreter::PERSISTENT;
+#[cfg(feature = "dialect-rs274ngc")]
+const OFFSETS_MAGIC: [u8; 4] = *b"PCNC";
+
+/// Encodes the image of the offsets (see [OFFSETS_LEN])
+#[cfg(feature = "dialect-rs274ngc")]
+pub fn encode_offsets(state: &mut super::rs274::Interpreter) -> [u8; OFFSETS_LEN] {
+    let mut image = [0u8; OFFSETS_LEN];
+    let mut at = 8;
+    state.persistent(|v| {
+        if let Some(slot) = image.get_mut(at..at + 4) {
+            slot.copy_from_slice(&(v.to_f64() as f32).to_le_bytes());
+        }
+        at += 4;
+    });
+    let crc = crc16(&image[8..]);
+    image[0..4].copy_from_slice(&OFFSETS_MAGIC);
+    image[4..6].copy_from_slice(&(super::rs274::Interpreter::PERSISTENT as u16).to_le_bytes());
+    image[6..8].copy_from_slice(&crc.to_le_bytes());
+    image
+}
+
+/// Where the image of the offsets is: the end of the memory, unless the settings reach it
+#[cfg(feature = "dialect-rs274ngc")]
+fn offsets_address(capacity: usize) -> Result<usize, SettingsError> {
+    let settings_end = <Contract as HwiContract>::EEPROM_SETTINGS_OFFSET + HEADER_LEN + PAYLOAD_LEN;
+    // At the start of a page (at most 64 bytes in these memories)
+    capacity
+        .checked_sub(OFFSETS_LEN)
+        .map(|at| at & !63)
+        .filter(|at| *at >= settings_end)
+        .ok_or(SettingsError::TooBig)
+}
+
+/// Stores the image of the offsets. Unchanged EEPROM pages are not rewritten
+#[cfg(feature = "dialect-rs274ngc")]
+pub async fn store_offsets(processor: &processing::GCodeProcessor, image: &[u8; OFFSETS_LEN]) -> Result<(), SettingsError> {
+    let mut eeprom = processor.eeprom.lock().await;
+    let at = offsets_address(eeprom.capacity())?;
+    eeprom.write(at, image).await.map_err(SettingsError::Device)
+}
+
+/// Retrieves the offsets (boot). On error, they stay as they are
+#[cfg(feature = "dialect-rs274ngc")]
+pub async fn retrieve_offsets(processor: &processing::GCodeProcessor) -> Result<(), SettingsError> {
+    let mut image = [0u8; OFFSETS_LEN];
+    {
+        let mut eeprom = processor.eeprom.lock().await;
+        let at = offsets_address(eeprom.capacity())?;
+        eeprom.read(at, &mut image).await.map_err(SettingsError::Device)?;
+    }
+    if image[0..4] != OFFSETS_MAGIC {
+        return Err(SettingsError::Empty);
+    }
+    if u16::from_le_bytes([image[4], image[5]]) as usize != super::rs274::Interpreter::PERSISTENT {
+        return Err(SettingsError::LayoutMismatch);
+    }
+    if u16::from_le_bytes([image[6], image[7]]) != crc16(&image[8..]) {
+        return Err(SettingsError::CrcMismatch);
+    }
+    let mut r = Reader { buf: &image[8..] };
+    let mut state = super::rs274::state().await;
+    state.persistent(|v| *v = r.real().unwrap_or(*v));
+    hwa::controllers::set_spindle_mode(!state.laser_mode);
+    Ok(())
+}
+
 /// Retrieves and applies the stored settings (M501 and boot). On error, nothing is changed.
 pub async fn retrieve(
     processor: &processing::GCodeProcessor,

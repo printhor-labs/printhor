@@ -18,7 +18,7 @@ pub fn feature_group(name: &str, board_features: &[String]) -> FeatureGroup {
     const COMMUNICATION: [&str; 7] =
         ["with-serial-usb", "with-serial-port-1", "with-serial-port-2", "with-spi", "with-i2c", "with-defmt", "with-log"];
     const PERIPHERALS: [&str; 5] = ["with-trinamic", "with-probe", "with-ps-on", "with-ps-on-default-on", "with-endstops"];
-    const COMPATIBILITY: [&str; 2] = ["marlin-compat", "grbl-compat"];
+    const COMPATIBILITY: [&str; 3] = ["marlin-compat", "grbl-compat", "dialect-rs274ngc"];
 
     let is_axis = |n: &str| {
         n.strip_prefix("with-")

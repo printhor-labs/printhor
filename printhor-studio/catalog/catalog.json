@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "156c049f04d1cc1453a8ef367f2bd5171fed0ae3",
-    "dirty": false
+    "git_rev": "a02725ab7850c843c54cfb4f88162b9de47934d4",
+    "dirty": true
   },
   "boards": [
     {
@@ -549,6 +549,14 @@
             "fdm"
           ],
           "reason": "An FDM printer with the motion chaining does not fit the 128 KB of flash of the STM32F410RB"
+        },
+        {
+          "feature": "dialect-rs274ngc",
+          "purposes": [
+            "cnc",
+            "laser"
+          ],
+          "reason": "The G-code dialect of the CNC machines does not fit the 128 KB of flash of the STM32F410RB next to the motion chaining"
         }
       ],
       "broken_features": {
@@ -1012,6 +1020,12 @@
     {
       "name": "grbl-compat",
       "description": "GRBL host compatibility: the `?` status and the `$` system commands (`$I`: build info)",
+      "group": "compatibility",
+      "conflicts": []
+    },
+    {
+      "name": "dialect-rs274ngc",
+      "description": "The G-code of the CNC machines (RS274NGC, as GRBL and LinuxCNC): several codes in a line, work offsets, inches, canned cycles, tool table... instead of the RepRap one",
       "group": "compatibility",
       "conflicts": []
     },
@@ -1636,7 +1650,8 @@
           "with-x-axis",
           "with-y-axis",
           "with-z-axis",
-          "with-laser-or-spindle"
+          "with-laser-or-spindle",
+          "dialect-rs274ngc"
         ],
         "cartessian-fdm": [
           "with-motion",
@@ -1661,7 +1676,8 @@
           "with-x-axis",
           "with-y-axis",
           "with-z-axis",
-          "with-laser-or-spindle"
+          "with-laser-or-spindle",
+          "dialect-rs274ngc"
         ],
         "core-xy-fdm": [
           "with-motion",
@@ -1696,6 +1712,10 @@
         "default": [
           "native",
           "cartessian-cnc"
+        ],
+        "dialect-rs274ngc": [
+          "grbl-compat",
+          "with-motion"
         ],
         "fixed-point-128-impl": [
           "printhor-hwa-common/fixed-point-128-impl",
@@ -2446,7 +2466,8 @@
       ],
       "defaults": {
         "cartessian-cnc": [
-          "with-homing"
+          "with-homing",
+          "dialect-rs274ngc"
         ],
         "cartessian-fdm": [
           "with-homing",
@@ -2456,7 +2477,8 @@
           "with-firmware-retraction"
         ],
         "core-xy-cnc": [
-          "with-homing"
+          "with-homing",
+          "dialect-rs274ngc"
         ],
         "core-xy-fdm": [
           "with-homing",
@@ -4337,6 +4359,31 @@
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-motion\", feature = \"with-motion-anthropomorphic-kinematics\")",
           "default": "false",
           "docs": "Apply calculated max feed rate boundaries"
+        }
+      ]
+    },
+    {
+      "name": "CNC_TOOLS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "usize"
+      },
+      "group": "system",
+      "label": "Tools in the table",
+      "unit": null,
+      "advanced": false,
+      "help": "How many tools the tool table holds (lengths and radii: G10 L1, G43). Each one takes RAM and room in the EEPROM.",
+      "min": 1.0,
+      "max": 99.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 114,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "16",
+          "docs": "The tools of the tool table (numbered from 1)"
         }
       ]
     },
@@ -6499,6 +6546,31 @@
       ]
     },
     {
+      "name": "DIALECT_RS274NGC",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "CNC dialect at start",
+      "unit": null,
+      "advanced": false,
+      "help": "Whether the machine starts reading the G-code of the CNC machines (G28 goes to the stored position and $H homes, G4 P in seconds, S in rpm), its print jobs too. Off, it starts in the RepRap dialect. A host changes it for its own port with M803.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 67,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "true",
+          "docs": "Whether the machine works in this dialect: the hosts and the jobs, unless a host asks for the other\none for its own port (`M803 S0`)"
+        }
+      ]
+    },
+    {
       "name": "DISPLAY_CHANNEL",
       "kind": {
         "kind": "scalar",
@@ -6635,6 +6707,56 @@
           "cfg": "all(feature = \"with-motion\", feature = \"with-fan-layer\")",
           "default": "200.0",
           "docs": "The speed of the head (mm/s) at which the layer fan in dynamic mode (`M106 D1`)\nreaches full power (overridable at build time). Its `M106` power is the minimum, and\nalong the moves that extrude it rises linearly with the speed of the head, up to full\npower at this speed and above. 200 mm/s: the top print speed of PrusaSlicer's\nprofiles for the MK3 (its infill)"
+        }
+      ]
+    },
+    {
+      "name": "HARD_LIMITS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "Hard limits",
+      "unit": null,
+      "advanced": false,
+      "help": "An X or Y end-stop pressed during a motion halts the machine (GRBL's $21, settable at runtime). Not Z, whose input is the probe's.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 126,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "false",
+          "docs": "The hard limits at the first start (GRBL's `$21`, see `tasks::task_limits`)"
+        }
+      ]
+    },
+    {
+      "name": "HARD_LIMIT_MARGIN_MM",
+      "kind": {
+        "kind": "scalar",
+        "ty": "f32"
+      },
+      "group": "system",
+      "label": "Hard limit margin",
+      "unit": "mm",
+      "advanced": false,
+      "help": "How far from its end-stop a homed axis may press it without an alarm.",
+      "min": 0.0,
+      "max": 20.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/tasks/task_limits.rs",
+          "line": 24,
+          "cfg": "all(feature = \"dialect-rs274ngc\", feature = \"with-homing\")",
+          "default": "2.0",
+          "docs": "How far from its end-stop a homed axis may press it (mm)"
         }
       ]
     },
@@ -6826,7 +6948,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 40,
+          "line": 43,
           "cfg": "feature = \"with-motion\"",
           "default": "5.0",
           "docs": "Back-off before the slow approach of X and Y (Marlin `HOMING_BUMP_MM`)"
@@ -6851,7 +6973,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 46,
+          "line": 49,
           "cfg": "all(feature = \"with-motion\", feature = \"with-z-axis\")",
           "default": "2.0",
           "docs": "Back-off before the slow (fine) Z approach (Marlin `Z_HOME_BUMP_MM`)"
@@ -6876,7 +6998,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 35,
+          "line": 38,
           "cfg": "all(feature = \"with-motion\", feature = \"with-z-axis\")",
           "default": "100.0",
           "docs": "Minimum Z travel searching the bed during the homing (the machine Z size if larger)"
@@ -6901,7 +7023,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 25,
+          "line": 28,
           "cfg": "feature = \"with-motion\"",
           "default": "10.0",
           "docs": "Z raise before homing X and Y (Marlin `Z_HOMING_HEIGHT`)"
@@ -9003,6 +9125,31 @@
       ]
     },
     {
+      "name": "LASER_MODE",
+      "kind": {
+        "kind": "scalar",
+        "ty": "bool"
+      },
+      "group": "system",
+      "label": "Laser mode",
+      "unit": null,
+      "advanced": false,
+      "help": "On for a laser: off during the rapids, and M4 scales the power with the speed. Turn it off for a spindle: on, it would stop in every rapid (GRBL's $32, settable at runtime).",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 122,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "true",
+          "docs": "The `M3`/`M4` output drives a laser (GRBL's `$32`): off during the rapids, `M4` dynamic"
+        }
+      ]
+    },
+    {
       "name": "MACHINE_TYPE",
       "kind": {
         "kind": "scalar",
@@ -9699,7 +9846,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 29,
+          "line": 32,
           "cfg": "feature = \"with-motion\"",
           "default": "10.0",
           "docs": "Z raise before deploying the probe to take the Z sample (Marlin `Z_CLEARANCE_DEPLOY_PROBE`)"
@@ -9757,7 +9904,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/processing/gcode_processor.rs",
-          "line": 4510,
+          "line": 4689,
           "cfg": "all(feature = \"with-ps-on\", not(test))",
           "default": "500",
           "docs": "Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before\nconfiguring the drivers (Marlin's `PSU_POWERUP_DELAY`). Overridable at build time"
@@ -10615,6 +10762,31 @@
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-motion\", feature = \"with-motion-anthropomorphic-kinematics\")",
           "default": "º",
           "docs": ""
+        }
+      ]
+    },
+    {
+      "name": "SPINDLE_MAX_RPM",
+      "kind": {
+        "kind": "scalar",
+        "ty": "f32"
+      },
+      "group": "system",
+      "label": "Maximum spindle speed",
+      "unit": "rpm",
+      "advanced": false,
+      "help": "The speed of the spindle (or the S of the laser) at full power: S is relative to it (GRBL's $30, settable at runtime). As the CAM has it.",
+      "min": 1.0,
+      "max": 200000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/processing/rs274.rs",
+          "line": 118,
+          "cfg": "feature = \"dialect-rs274ngc\"",
+          "default": "1000.0",
+          "docs": "The spindle speed at full power (GRBL's `$30`)"
         }
       ]
     },
@@ -11717,7 +11889,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/drivers/motion_driver.rs",
-          "line": 51,
+          "line": 54,
           "cfg": "feature = \"with-motion\"",
           "default": "10.0",
           "docs": "Height the homing leaves Z above the plane where the Z end-stop (or the probe) triggered\n(Marlin `Z_AFTER_HOMING`)"

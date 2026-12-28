@@ -12,6 +12,27 @@
 #[allow(unused_imports)]
 use crate::hwa;
 
+/// The cutter is a spindle (GRBL's `$32=0`), not a laser: it keeps turning in the rapids and while the
+/// motion stops
+#[cfg(feature = "dialect-rs274ngc")]
+static SPINDLE_MODE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(!crate::processing::rs274::LASER_MODE);
+
+/// Whether the cutter is a spindle (see [set_spindle_mode])
+#[inline(always)]
+pub fn spindle_mode() -> bool {
+    #[cfg(feature = "dialect-rs274ngc")]
+    return SPINDLE_MODE.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "dialect-rs274ngc"))]
+    false
+}
+
+/// The cutter is a spindle (`true`) or a laser. To be changed without motion
+#[cfg(feature = "dialect-rs274ngc")]
+pub fn set_spindle_mode(on: bool) {
+    SPINDLE_MODE.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Laser or spindle state (`M3`/`M4`/`M5`). The power is a percentage, `[0, 100]`.
 ///
 /// Its discriminants start at 1, as [Switch], so that `Option<CutterState>` is `None` = 0

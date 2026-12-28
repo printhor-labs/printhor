@@ -788,6 +788,13 @@ async fn init_controllers_and_spawn_tasks(
             hwa::warn!("Using the default settings: {}", _e.description());
         }
     }
+    #[cfg(all(feature = "with-eeprom", feature = "dialect-rs274ngc"))]
+    match processing::settings_store::retrieve_offsets(&processor).await {
+        Ok(()) | Err(processing::settings_store::SettingsError::Empty) => {}
+        Err(_e) => {
+            hwa::warn!("The work offsets are lost: {}", _e.description());
+        }
+    }
 
     //#endregion
 
@@ -904,6 +911,9 @@ async fn init_controllers_and_spawn_tasks(
         ));
 
     //#endregion
+
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
+    spawn_task(spawner, "hard limits task", tasks::task_limits::task_limits(processor.clone()));
 
     //#region "Spawn the telemetry task of the browser simulator (wasm)"
 

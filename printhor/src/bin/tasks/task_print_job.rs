@@ -302,6 +302,25 @@ pub async fn task_print_job(
                                         }
                                         // A GRBL system command refused (`$...`): ignored, as
                                         // the codes not implemented
+                                        // A block refused: the rest would cut without it
+                                        #[cfg(feature = "dialect-rs274ngc")]
+                                        Err(CodeExecutionFailure::Grbl(_code))
+                                            if matches!(gcode.value, GCodeValue::Block(_)) =>
+                                        {
+                                            fatal_error = true;
+                                            hwa::error!("[task-print-job] Block refused: error {}", _code);
+                                            processor
+                                                .write(
+                                                    channel,
+                                                    crate::processing::LineBuf::<48>::from_fmt(format_args!(
+                                                        "[MSG:Job line refused: error {}]\n",
+                                                        _code
+                                                    ))
+                                                    .as_str(),
+                                                )
+                                                .await;
+                                            break;
+                                        }
                                         #[cfg(feature = "grbl-compat")]
                                         Err(CodeExecutionFailure::Grbl(_code)) => {
                                             hwa::warn!(
@@ -328,6 +347,10 @@ pub async fn task_print_job(
                                         }
                                     }
                                 }
+                            }
+                            if gcode.ends_program() {
+                                processor.write(channel, "echo: Print job terminated\n").await;
+                                break;
                             }
                         }
                         Err(error) => {
@@ -377,13 +400,40 @@ pub async fn task_print_job(
                                         _gcode.as_str(),
                                         current_line
                                     );
+                                    // A cycle or a move this firmware does not know: not skipped
+                                    if processing::cnc_dialect() {
+                                        fatal_error = true;
+                                        break;
+                                    }
                                 }
+                                // Going on without its commands (a mode, a move) would cut the
+                                // rest of the job in the wrong place
+                                processing::GCodeLineParserError::MultipleCommands(_ln) => {
+                                    processor
+                                        .write(channel, "echo: Several commands in a line are not supported\n")
+                                        .await;
+                                    fatal_error = true;
+                                    hwa::error!(
+                                        "[task-print-job] Several commands in line {}",
+                                        current_line
+                                    );
+                                    break;
+                                }
+                                // The marks around a program (`%`)
+                                processing::GCodeLineParserError::ParseError(
+                                    _,
+                                    processing::ParseFailure::UnexpectedByte(b'%'),
+                                ) if processing::cnc_dialect() => {}
                                 processing::GCodeLineParserError::ParseError(_ln, _why) => {
                                     hwa::warn!(
                                         "[task-print-job] Parse error at line {}: {} (skipped)",
                                         current_line,
                                         _why
                                     );
+                                    if processing::cnc_dialect() {
+                                        fatal_error = true;
+                                        break;
+                                    }
                                 }
                                 // A file line with a checksum (e.g. written with M28 by a host
                                 // that numbers its lines): skipped as any line not parsed

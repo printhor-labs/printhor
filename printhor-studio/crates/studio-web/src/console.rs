@@ -281,6 +281,7 @@ pub async fn read_report(studio: Studio) -> Result<Report, String> {
 /// refused: `echo:?…`, followed by `ok`)
 pub async fn send_all(studio: Studio, commands: &[String], timeout_ms: u32) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
+    speak_reprap(studio).await;
     for command in commands {
         let lines = request(studio, command, timeout_ms).await?;
         if let Some(error) = failure(&lines) {
@@ -305,6 +306,7 @@ pub async fn stream(studio: Studio, name: String, tag: &str, lines: Vec<String>,
         return Err(t!("A print is running"));
     }
     let total = lines.len();
+    speak_reprap(studio).await;
     console.push(LineKind::Note, t!("Printing {name}: {n} lines", name = name.clone(), n = total));
     console.cancel.set_value(Halt::No);
     console.quiet.set_value(true);
@@ -566,6 +568,16 @@ pub fn disconnect(studio: Studio) {
     });
 }
 
+/// What the studio sends next is read as it means it ([REPRAP_DIALECT]), also after the board restarted
+/// or the user changed the dialect by hand. Only a board with the CNC dialect is asked
+async fn speak_reprap(studio: Studio) {
+    let console = studio.console;
+    if console.firmware.with_untracked(|f| f.as_ref().is_some_and(|f| f.has_cnc_dialect())) {
+        // Its reply does not matter: applied as it is read, also by a halted board (which refuses it)
+        let _ = console.command(studio_core::console::REPRAP_DIALECT, SHORT_TIMEOUT_MS).await;
+    }
+}
+
 /// `M115`: what runs on the board
 async fn identify(studio: Studio) {
     let console = studio.console;
@@ -576,7 +588,12 @@ async fn identify(studio: Studio) {
         Ok(lines) => match parse_m115(&lines) {
             Some(info) => {
                 let printhor = info.is_printhor();
+                let cnc = info.has_cnc_dialect();
                 console.firmware.set(Some(info));
+                speak_reprap(studio).await;
+                if cnc {
+                    console.push(LineKind::Note, t!("This board reads the G-code of the CNC machines. The studio writes the RepRap one: M803 S0 sent, for this port only. To send CNC G-code by hand, send M803 S1 first."));
+                }
                 // Whether it is homed (printhor reports it after the position, asked: `M114 H`):
                 // what needs a homing does not ask for one then
                 if printhor {

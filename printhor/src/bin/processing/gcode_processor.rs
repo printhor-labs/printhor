@@ -871,7 +871,7 @@ impl GCodeProcessor {
     #[cfg(feature = "with-motion")]
     // Out of line: awaited from several commands (its future is not repeated in each one)
     #[inline(never)]
-    async fn require_motion_ready(&self, _channel: CommChannel) -> Result<(), CodeExecutionFailure> {
+    pub(crate) async fn require_motion_ready(&self, _channel: CommChannel) -> Result<(), CodeExecutionFailure> {
         self.require_power().await?;
         if crate::helpers::wait_for_flags_timeout(
             &self.event_bus,
@@ -1752,6 +1752,13 @@ impl GCodeProcessor {
     /// The planned position is synchronized with the real one afterward.
     #[cfg(feature = "with-motion")]
     pub async fn quick_stop(&self) {
+        self.stop_motion(true).await;
+    }
+
+    /// Stops the motion and discards its queue (see [Self::quick_stop]). `tools_off`: the laser/spindle
+    /// and the coolant too
+    #[cfg(feature = "with-motion")]
+    pub(crate) async fn stop_motion(&self, tools_off: bool) {
         crate::tasks::task_stepper::abort_motion(true);
         let _ = embassy_time::with_timeout(embassy_time::Duration::from_secs(5), async {
             self.wait_for_motion_idle().await;
@@ -1762,7 +1769,9 @@ impl GCodeProcessor {
         .await;
         // The queued tool actions were discarded with the motion. A laser (or spindle) left on
         // over a still head burns a spot: it is turned off (and the coolant)
-        self.cutter_off_now().await;
+        if tools_off {
+            self.cutter_off_now().await;
+        }
         // The planned position is where the head stopped. Not when that is unknown: a homing
         // stopped lost it, and copying it would mark its stale coordinates as known (the next move
         // accepted from a wrong position, instead of requiring a homing)
@@ -1869,6 +1878,8 @@ impl GCodeProcessor {
     async fn cutter_off_now(&self) {
         #[cfg(feature = "grbl-compat")]
         crate::processing::grbl::tools_off();
+        #[cfg(feature = "dialect-rs274ngc")]
+        crate::processing::rs274::state().await.tools_off();
         #[cfg(feature = "with-motion")]
         hwa::controllers::motion_control::STEP_DRIVER
             .apply_tools_now(&hwa::controllers::ToolActions::CUTTER_AND_COOLANT_OFF);
@@ -2048,6 +2059,8 @@ impl GCodeProcessor {
             | GCodeValue::M503(_)
             | GCodeValue::M79
             | GCodeValue::M999 => true,
+            #[cfg(feature = "dialect-rs274ngc")]
+            GCodeValue::M803(_) => true,
             #[cfg(feature = "with-motion")]
             GCodeValue::M92(_) => true,
             #[cfg(feature = "with-mesh-leveling")]
@@ -2202,6 +2215,150 @@ impl GCodeProcessor {
         // Its moves not queued yet when the motion is aborted are discarded
         #[cfg(feature = "with-motion")]
         crate::tasks::task_stepper::command_begins(channel);
+        #[cfg(feature = "dialect-rs274ngc")]
+        match &gc.value {
+            GCodeValue::Block(block) => return self.execute_block(channel, gc, block).await,
+            // Its target in the work coordinates
+            GCodeValue::GRBLCmd(crate::processing::GrblCmd::Jog(jog))
+                if crate::processing::rs274::enabled(channel) && jog.refusal().is_none() =>
+            {
+                self.motion_planner.motion_status().set_absolute_positioning(true);
+                let jog = crate::processing::rs274::state().await.resolve_jog(jog);
+                if jog.relative == Some(false) && self.motion_planner.beyond_travel(&jog.coords.as_vector()) {
+                    return Err(CodeExecutionFailure::Grbl(crate::processing::rs274::error::TRAVEL_EXCEEDED));
+                }
+                let jog = GCodeCmd::new(
+                    gc.order_num,
+                    gc.line_tag,
+                    GCodeValue::GRBLCmd(crate::processing::GrblCmd::Jog(jog)),
+                );
+                return self.dispatch(channel, &jog, _blocking).await;
+            }
+            _ => {}
+        }
+        self.dispatch(channel, gc, _blocking).await
+    }
+
+    /// Runs a block of the RS274NGC dialect: checked as a whole, then its steps in order, each one
+    /// queued before the next one is computed. A stop (`M410`, `M112`) drops the steps left
+    #[cfg(feature = "dialect-rs274ngc")]
+    async fn execute_block(
+        &mut self,
+        channel: CommChannel,
+        gc: &GCodeCmd,
+        block: &crate::processing::rs274::Block,
+    ) -> CodeExecutionResult {
+        use crate::processing::rs274::{self, Execution, Machine, Pause, Refusal, Step};
+        // Its steps are not of a host: neither answered nor deferred on their own
+        const STEPS: CommChannel = CommChannel::Sink;
+        self.refuse_when_halted(channel, &gc.value).await?;
+        let begun = crate::tasks::task_stepper::aborts();
+        rs274::state().await.check(block).map_err(CodeExecutionFailure::Grbl)?;
+        // The interpreter owns the distance mode: what it gives is absolute
+        self.motion_planner.motion_status().set_absolute_positioning(true);
+        let cfg = self.motion_planner.motion_config();
+        let mut rapid = math::ONE;
+        cfg.get_max_speed().foreach_values(|_, v| rapid = rapid.max(*v));
+        // The diagonal of the axes: each one is held to its own limit by the planner
+        let rapid = rapid * math::Real::from_lit(60 * 2, 0);
+        let mut run = Execution::new();
+        loop {
+            #[cfg(feature = "with-motion-core")]
+            crate::tasks::task_motion_core::barrier().await;
+            let position = self.motion_planner.motion_status().get_last_planned_position();
+            let machine = Machine {
+                position: position.is_set.then_some(position.world_pos),
+                rapid,
+            };
+            let step = rs274::state().await.next(block, &mut run, &machine);
+            let value = match step {
+                Ok(None) => break,
+                Ok(Some(Step::Run(value))) => value,
+                Ok(Some(Step::Spindle(state, power))) => {
+                    let power = crate::processing::S { s: Some(power.round()), ..crate::processing::S::new() };
+                    match state {
+                        3 => GCodeValue::M3(power),
+                        4 => GCodeValue::M4(power),
+                        _ => GCodeValue::M5,
+                    }
+                }
+                Ok(Some(Step::Pause(pause))) => {
+                    self.wait_for_motion_idle().await;
+                    if crate::tasks::task_stepper::aborted_since(begun) {
+                        break;
+                    }
+                    let msg = match pause {
+                        Pause::Program => LineBuf::<48>::from("[MSG:Program paused: ~ resumes it]\n"),
+                        Pause::Tool(tool) => LineBuf::<48>::from_fmt(format_args!("[MSG:Put tool {}, then ~]\n", tool)),
+                    };
+                    self.write_all(msg.as_str()).await;
+                    crate::motion::feed_hold::request(true);
+                    // Ended by the cycle start (`~`) or by a stop
+                    while crate::motion::feed_hold::requested() {
+                        if self.event_bus.has_flags(EventFlags::SYS_ALARM).await {
+                            return Err(CodeExecutionFailure::Halted);
+                        }
+                        embassy_time::Timer::after_millis(20).await;
+                    }
+                    if crate::tasks::task_stepper::aborted_since(begun) {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(Some(Step::End)) => {
+                    self.wait_for_motion_idle().await;
+                    self.write(channel, "[MSG:Pgm End]\n").await;
+                    continue;
+                }
+                Err(Refusal::Error(code)) => return Err(CodeExecutionFailure::Grbl(code)),
+                Err(Refusal::Homing) => return Err(CodeExecutionFailure::HomingRequired),
+            };
+            // Clipped, it would cut somewhere else
+            let target = match &value {
+                GCodeValue::G0(t) => Some(t.into()),
+                GCodeValue::G1(t) => Some(t.as_vector()),
+                #[cfg(all(feature = "with-homing", feature = "with-z-axis"))]
+                GCodeValue::G38(t, _) => Some(t.into()),
+                #[cfg(feature = "with-arcs")]
+                GCodeValue::G2(t) | GCodeValue::G3(t) => Some(t.coords.as_vector()),
+                _ => None,
+            };
+            if target.is_some_and(|t| self.motion_planner.beyond_travel(&t)) {
+                return Err(CodeExecutionFailure::Grbl(rs274::error::TRAVEL_EXCEEDED));
+            }
+            crate::processing::grbl::note(&value);
+            let step = GCodeCmd::new(gc.order_num, gc.line_tag, value);
+            if let CodeExecutionSuccess::DEFERRED(_) = self.dispatch(STEPS, &step, true).await? {
+                self.wait_for_motion_idle().await;
+            }
+            if crate::tasks::task_stepper::aborted_since(begun) {
+                break;
+            }
+        }
+        self.store_offsets().await;
+        Ok(CodeExecutionSuccess::OK)
+    }
+
+    /// Stores the offsets, the stored positions and the tools when they changed, as GRBL (without
+    /// waiting for an `M500`)
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub(crate) async fn store_offsets(&self) {
+        let mut state = crate::processing::rs274::state().await;
+        if !core::mem::take(&mut state.dirty) {
+            return;
+        }
+        #[cfg(feature = "with-eeprom")]
+        {
+            let image = crate::processing::settings_store::encode_offsets(&mut state);
+            drop(state);
+            if let Err(_e) = crate::processing::settings_store::store_offsets(self, &image).await {
+                hwa::warn!("[settings] The work offsets are not stored: {}", _e.description());
+            }
+        }
+    }
+
+    /// Routes a command to the core that runs it
+    async fn dispatch(&mut self, channel: CommChannel, gc: &GCodeCmd, _blocking: bool) -> CodeExecutionResult {
         // The moves of a host are built here and queued on the motion core, the other motion
         // commands run there, and the rest after the moves handed to it (see
         // `tasks::task_motion_core`)
@@ -2598,6 +2755,17 @@ impl GCodeProcessor {
             #[cfg(feature = "with-motion")]
             GCodeValue::G29_2 => Ok(CodeExecutionSuccess::OK),
             GCodeValue::G80 => Ok(CodeExecutionSuccess::OK),
+            // The dialect of the channel changed when the line was read. The modes of the machine stay:
+            // a job or another host may be using them
+            #[cfg(feature = "dialect-rs274ngc")]
+            GCodeValue::M803(s) => {
+                let _ = s;
+                self.write(channel, match crate::processing::rs274::enabled(channel) {
+                    true => "echo:Dialect: RS274NGC (M803 S1)\n",
+                    false => "echo:Dialect: RepRap on this channel (M803 S0)\n",
+                }).await;
+                Ok(CodeExecutionSuccess::OK)
+            }
             #[cfg(feature = "with-motion")]
             GCodeValue::G90 => {
                 self.motion_planner
@@ -2633,8 +2801,13 @@ impl GCodeProcessor {
             }
             GCodeValue::M4(p) => {
                 let power = Self::power_percent(p.s);
+                let cutter = match hwa::controllers::spindle_mode() {
+                    // No dynamic power: it turns at its speed whatever the motion does
+                    true => hwa::controllers::CutterState::Clockwise(power),
+                    false => hwa::controllers::CutterState::CounterClockwise(power),
+                };
                 self.queue_tool_actions(channel, gc.order_num, hwa::controllers::ToolActions {
-                    cutter: Some(hwa::controllers::CutterState::CounterClockwise(power)),
+                    cutter: Some(cutter),
                     ..hwa::controllers::ToolActions::NONE
                 })
                 .await
@@ -3152,6 +3325,8 @@ impl GCodeProcessor {
                     result
                 }
             },
+            #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+            GCodeValue::G38(target, mode) => self.probe_towards(channel, gc.order_num, target, *mode).await,
             #[cfg(all(feature = "with-probe", feature = "with-z-axis"))]
             GCodeValue::G30(_xy) => {
                 #[cfg(feature = "with-x-axis")]
@@ -3983,6 +4158,8 @@ impl GCodeProcessor {
                 let _ = self.write(channel, FIRMWARE_VERSION).await;
                 let _ = self.write(channel, " FIRMWARE_URL: ").await;
                 let _ = self.write(channel, hwa::Contract::FIRMWARE_URL).await;
+                #[cfg(feature = "dialect-rs274ngc")]
+                self.write(channel, " DIALECT_RS274NGC:1").await;
                 let _ = self.write(channel, " MACHINE_TYPE: ").await;
                 let _ = self.write(channel, hwa::Contract::MACHINE_TYPE).await;
                 let _ = self.write(channel, " MACHINE_BOARD: ").await;
@@ -4497,6 +4674,8 @@ const M115_CAPABILITIES: &[(&str, bool)] = &[
     ("CHAMBER_TEMPERATURE", false),
     ("COOLER_TEMPERATURE", false),
     ("MEATPACK", false),
+    #[cfg(feature = "dialect-rs274ngc")]
+    ("DIALECT_RS274NGC", true),
 ];
 
 /// "Cap:" + the longest name + ":1\n"

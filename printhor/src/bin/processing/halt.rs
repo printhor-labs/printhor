@@ -35,7 +35,7 @@ pub enum HaltReason {
     /// A heater fault: its description and the heater (Marlin's `Heater_ID`: `0` the first hot-end,
     /// `-1` the bed, `-2` the chamber)
     Heater { fault: &'static str, id: &'static str },
-    /// A hard limit passed (the simulator): the axis and whether at its maximum
+    /// A hard limit (`tasks::task_limits`, or the frame of the simulator): the axis and whether at its maximum
     HardLimit { axis: &'static str, at_max: bool },
 }
 
@@ -50,7 +50,7 @@ impl core::fmt::Display for HaltReason {
             // Marlin's words: hosts and displays know them
             HaltReason::Heater { fault, id } => write!(f, "{}, system stopped! Heater_ID: {}", fault, id),
             HaltReason::HardLimit { axis, at_max } => {
-                write!(f, "Hard limit: {} beyond its {} (simulator)", axis, if *at_max { "maximum" } else { "minimum" })
+                write!(f, "Hard limit: {} at its {}", axis, if *at_max { "maximum" } else { "minimum" })
             }
         }
     }

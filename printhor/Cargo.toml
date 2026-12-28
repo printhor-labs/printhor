@@ -141,6 +141,9 @@ wip-tests = []
 
 # GRBL host compatibility: the `?` status and the `$` system commands (`$I`: build info)
 grbl-compat = ["async-gcode/parse-grbl-commands"]
+# The G-code of the CNC machines (RS274NGC, as GRBL and LinuxCNC): several codes in a line, work offsets,
+# inches, canned cycles, tool table... instead of the RepRap one
+dialect-rs274ngc = ["grbl-compat", "with-motion"]
 
 with-x-axis = ["printhor-hwi_native?/with-x-axis", "printhor-hwi_wasm?/with-x-axis", "printhor-hwi_skr_mini_e3?/with-x-axis", "printhor-hwi_mks_robin_nano?/with-x-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-x-axis", "printhor-hwi_rp_2040?/with-x-axis"]
 with-y-axis = ["printhor-hwi_native?/with-y-axis", "printhor-hwi_wasm?/with-y-axis", "printhor-hwi_skr_mini_e3?/with-y-axis", "printhor-hwi_mks_robin_nano?/with-y-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-y-axis", "printhor-hwi_rp_2040?/with-y-axis"]
@@ -328,6 +331,7 @@ cartessian-cnc = [
     "with-homing", # default
     "with-x-axis", "with-y-axis", "with-z-axis",
     "with-laser-or-spindle",
+    "dialect-rs274ngc", # default
 ]
 
 # An FDM printer, Core-XY
@@ -348,6 +352,7 @@ core-xy-cnc = [
     "with-homing", # default
     "with-x-axis", "with-y-axis", "with-z-axis",
     "with-laser-or-spindle",
+    "dialect-rs274ngc", # default
 ]
 
 # A quadruped robot: four legs of three joints (servos over I2C, the only way to broadcast the motion

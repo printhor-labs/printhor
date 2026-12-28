@@ -61,11 +61,14 @@ pub struct Jog {
     pub coords: EFSXYZ,
     /// `G91` (`Some(true)`), `G90` (`Some(false)`), or the modal distance mode (`None`)
     pub relative: Option<bool>,
-    /// `G20`: the coordinates and the feed rate are in inches
-    pub inches: bool,
+    /// `G20` (`Some(true)`): the coordinates and the feed rate are in inches. `G21` millimeters, or
+    /// the modal units (`None`)
+    pub inches: Option<bool>,
+    /// `G53`: the target is in the machine frame, without the work offsets
+    pub machine: bool,
     /// The `=` was read: the words of the move follow it
     pub assigned: bool,
-    /// A word a jog does not take (`G53`, `S`, `M3`...), or none before `=`: `error:16`
+    /// A word a jog does not take (`S`, `M3`...), or none before `=`: `error:16`
     pub invalid: bool,
 }
 
@@ -75,7 +78,8 @@ impl Jog {
         Self {
             coords: EFSXYZ::new(),
             relative: None,
-            inches: false,
+            inches: None,
+            machine: false,
             assigned: false,
             invalid: false,
         }
@@ -88,8 +92,9 @@ impl Jog {
             _ if !self.assigned => self.invalid = true,
             ('g', Some((90, 0))) => self.relative = Some(false),
             ('g', Some((91, 0))) => self.relative = Some(true),
-            ('g', Some((20, 0))) => self.inches = true,
-            ('g', Some((21, 0))) => self.inches = false,
+            ('g', Some((20, 0))) => self.inches = Some(true),
+            ('g', Some((21, 0))) => self.inches = Some(false),
+            ('g', Some((53, 0))) => self.machine = true,
             ('f' | 'x' | 'y' | 'z' | 'a' | 'b' | 'c' | 'i' | 'j' | 'k' | 'u' | 'v' | 'w', Some(_)) => {
                 set_coord(&mut self.coords)
             }
@@ -388,7 +393,34 @@ const OFFSETS: &str = "[G54:0.000,0.000,0.000]\n[G55:0.000,0.000,0.000]\n[G56:0.
 /// `$<n>=<value>`: the longest line of `$$` (`$135=-999999.999`)
 const SETTING_LINE_CAPACITY: usize = 6 + crate::processing::FIXED3_LEN + 1;
 /// The status report: `<Alarm|MPos:` + 3 coordinates + `|FS:` + 2 integers + `|Pn:XYZ>` + `\n`
-const STATUS_CAPACITY: usize = 12 + 3 * (crate::processing::FIXED3_LEN + 1) + 4 + 2 * 11 + 1 + 7 + 2;
+const STATUS_CAPACITY: usize = 12 + 3 * (crate::processing::FIXED3_LEN + 1) + 4 + 2 * 11 + 1 + 7 + 2
+    + if cfg!(feature = "dialect-rs274ngc") { 5 + 3 * (crate::processing::FIXED3_LEN + 1) } else { 0 };
+/// The parser state of the RS274NGC dialect: `[GC:G38.2 G59.3 G17 G20 G90 G94 M3 M7 M8 T65535 F<n> S<n>]`
+#[cfg(feature = "dialect-rs274ngc")]
+const CNC_STATE_CAPACITY: usize = 96;
+/// `[G59.1:<x>,<y>,<z>]`
+#[cfg(feature = "dialect-rs274ngc")]
+pub(crate) const OFFSET_LINE_CAPACITY: usize = 7 + 3 * (crate::processing::FIXED3_LEN + 1) + 2;
+
+/// The coordinate of an axis as GRBL numbers it (0 X, 1 Y, 2 Z), 0 without it
+#[cfg(feature = "dialect-rs274ngc")]
+fn coordinate(v: &hwa::math::TVector<Real>, axis: u16) -> f32 {
+    AXES.iter()
+        .find(|(_, n)| *n == axis)
+        .and_then(|(coord, _)| v.get_coord(*coord))
+        .map_or(0.0, |v| v.to_f64() as f32)
+}
+
+/// `<x>,<y>,<z>`
+#[cfg(feature = "dialect-rs274ngc")]
+fn push_xyz<const N: usize>(line: &mut LineBuf<N>, v: &hwa::math::TVector<Real>) {
+    for axis in 0..3 {
+        if axis > 0 {
+            line.push_str(",");
+        }
+        line.push_fixed3(coordinate(v, axis));
+    }
+}
 /// The parser state: `[GC:G0 G54 G17 G21 G90 G94 M5 M7 M8 T0 F<n> S<n>]` + `\n`
 const PARSER_STATE_CAPACITY: usize = 36 + 2 * (2 + 11) + 2;
 
@@ -415,7 +447,18 @@ impl GCodeProcessor {
             }
             GrblCmd::Settings => {
                 for &key in SETTINGS {
-                    if let Some(value) = self.grbl_setting(key) {
+                    #[allow(unused_mut)]
+                    let mut setting = self.grbl_setting(key);
+                    #[cfg(feature = "dialect-rs274ngc")]
+                    if setting.is_some() && matches!(key, 30..=32) && crate::processing::rs274::enabled(channel) {
+                        let state = crate::processing::rs274::state().await;
+                        setting = Some(match key {
+                            30 => Setting::Number(state.max_rpm()),
+                            31 => Setting::Number(state.min_rpm),
+                            _ => Setting::Integer(state.laser_mode as i32),
+                        });
+                    }
+                    if let Some(value) = setting {
                         let mut line = LineBuf::<SETTING_LINE_CAPACITY>::new();
                         line.push_str("$");
                         line.push_u32(key as u32);
@@ -431,9 +474,80 @@ impl GCodeProcessor {
                 }
                 Ok(CodeExecutionSuccess::OK)
             }
+            #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
+            GrblCmd::Set(21, Some(value)) => {
+                crate::processing::rs274::set_hard_limits(!value.is_zero());
+                crate::processing::rs274::state().await.dirty = true;
+                self.store_offsets().await;
+                Ok(CodeExecutionSuccess::OK)
+            }
+            // The spindle of the dialect: its speeds and whether it is a laser
+            #[cfg(feature = "dialect-rs274ngc")]
+            GrblCmd::Set(key @ 30..=32, Some(value)) if cfg!(feature = "with-laser-or-spindle") => {
+                if *value < math::ZERO {
+                    return Err(CodeExecutionFailure::Grbl(error::NEGATIVE_VALUE));
+                }
+                // Not under a move that relies on the mode
+                self.wait_for_motion_idle().await;
+                let mut state = crate::processing::rs274::state().await;
+                match key {
+                    30 => state.set_max_rpm(*value),
+                    31 => state.min_rpm = *value,
+                    _ => {
+                        state.laser_mode = !value.is_zero();
+                        hwa::controllers::set_spindle_mode(!state.laser_mode);
+                    }
+                }
+                state.dirty = true;
+                drop(state);
+                self.store_offsets().await;
+                Ok(CodeExecutionSuccess::OK)
+            }
             GrblCmd::Set(key, Some(value)) => self.set_grbl_setting(*key, *value).map(|_| CodeExecutionSuccess::OK),
+            #[cfg(feature = "dialect-rs274ngc")]
+            GrblCmd::ParserState if crate::processing::rs274::enabled(channel) => {
+                use core::fmt::Write;
+                let mut line = LineBuf::<CNC_STATE_CAPACITY>::new();
+                {
+                    let state = crate::processing::rs274::state().await;
+                    line.push_str("[GC:");
+                    let _ = state.write_modes(&mut line);
+                    let feed = state.feed().unwrap_or(math::ZERO);
+                    let _ = write!(line, " F{} S{}]\n", feed.round().int(), state.spindle().1.round().int());
+                }
+                self.write(channel, line.as_str()).await;
+                Ok(CodeExecutionSuccess::OK)
+            }
             GrblCmd::ParserState => {
                 self.write(channel, self.grbl_parser_state().as_str()).await;
+                Ok(CodeExecutionSuccess::OK)
+            }
+            #[cfg(feature = "dialect-rs274ngc")]
+            GrblCmd::Offsets if crate::processing::rs274::enabled(channel) => {
+                const WCS: [&str; crate::processing::rs274::WCS_COUNT] =
+                    ["[G54:", "[G55:", "[G56:", "[G57:", "[G58:", "[G59:", "[G59.1:", "[G59.2:", "[G59.3:"];
+                for k in 0..WCS.len() + 4 {
+                    let (name, v) = {
+                        let state = crate::processing::rs274::state().await;
+                        match (WCS.get(k), k - WCS.len().min(k)) {
+                            (Some(name), _) => (*name, state.offset(k)),
+                            (None, 0) => ("[G28:", state.stored_positions().0),
+                            (None, 1) => ("[G30:", state.stored_positions().1),
+                            (None, 2) => ("[G92:", state.g92()),
+                            (None, _) => ("[TLO:", state.tool_length()),
+                        }
+                    };
+                    let mut line = LineBuf::<OFFSET_LINE_CAPACITY>::new();
+                    line.push_str(name);
+                    match name {
+                        "[TLO:" => line.push_fixed3(coordinate(&v, 2)),
+                        _ => push_xyz(&mut line, &v),
+                    }
+                    line.push_str("]\n");
+                    self.write(channel, line.as_str()).await;
+                }
+                let line = self.probed_line().await;
+                self.write(channel, line.as_str()).await;
                 Ok(CodeExecutionSuccess::OK)
             }
             GrblCmd::Offsets => {
@@ -443,6 +557,17 @@ impl GCodeProcessor {
             GrblCmd::Home => Err(CodeExecutionFailure::Grbl(error::HOMING_DISABLED)),
             _ => Err(CodeExecutionFailure::Grbl(error::UNSUPPORTED_COMMAND)),
         }
+    }
+
+    /// `[PRB:<x>,<y>,<z>:<found>]`: where the last probing ended
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub(crate) async fn probed_line(&self) -> LineBuf<OFFSET_LINE_CAPACITY> {
+        let (at, found) = crate::processing::rs274::state().await.probed();
+        let mut line = LineBuf::<OFFSET_LINE_CAPACITY>::new();
+        line.push_str("[PRB:");
+        push_xyz(&mut line, &at);
+        line.push_str(if found { ":1]\n" } else { ":0]\n" });
+        line
     }
 
     /// The value of a setting, `None` when printhor has no equivalent of it (not listed by `$$`)
@@ -465,7 +590,10 @@ impl GCodeProcessor {
             // The soft limits (`M211`)
             #[cfg(feature = "with-motion")]
             20 => flag(self.motion_planner.motion_status().soft_endstops()),
-            // No hard limits: the end-stops are only watched by the homing and the probing
+            // The hard limits (see `tasks::task_limits`): of the CNC dialect
+            #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
+            21 => flag(crate::processing::rs274::hard_limits()),
+            #[cfg(not(all(feature = "dialect-rs274ngc", feature = "with-homing")))]
             21 => flag(false),
             22 => flag(cfg!(feature = "with-homing")),
             // The axes homed towards their minimum (GRBL homes towards the maximum by default)
@@ -631,9 +759,36 @@ impl GCodeProcessor {
     ///   resumes. Ignored in any other state
     /// - `0xA0` (flood) and `0xA1` (mist): the coolant toggled at once, idle, running or in a hold,
     ///   as GRBL (the parser state, `$G`, follows). Ignored in an alarm, a homing or a jog
-    /// - the others (soft reset Ctrl-X, safety door, jog cancel, the feed, rapid and spindle
-    ///   overrides): ignored, so that they do not break the line they fall in
-    pub(crate) async fn grbl_real_time(&self, byte: u8) {
+    /// - `0x18` (soft reset, Ctrl-X): the motion stops and its queue is discarded, the laser/spindle and
+    ///   the coolant off, the modes as at the start, and the greeting of GRBL. The position is kept (the
+    ///   steps done are counted, unlike GRBL's alarm). With a job printing it halts (the alarm), so
+    ///   that the job ends too
+    /// - `0x85` (jog cancel): a jog slows down to a standstill, and the ones queued are discarded
+    /// - the others (safety door, the feed, rapid and spindle overrides): ignored, so that they do not
+    ///   break the line they fall in
+    pub(crate) async fn grbl_real_time(&self, channel: CommChannel, byte: u8) {
+        if byte == 0x18 {
+            #[cfg(feature = "with-motion")]
+            {
+                let flags = self.event_bus.get_status().await;
+                if flags.intersects(EventFlags::JOB_PRINTING | EventFlags::HOMING) {
+                    self.emergency_stop(crate::processing::HaltReason::EmergencyStop).await;
+                } else if !flags.contains(EventFlags::SYS_ALARM) {
+                    self.quick_stop().await;
+                }
+                self.motion_planner.motion_status().set_absolute_positioning(true);
+                self.motion_planner.motion_status().set_plane(hwa::controllers::Plane::XY);
+            }
+            #[cfg(feature = "dialect-rs274ngc")]
+            {
+                crate::processing::rs274::ask(channel, None);
+                crate::processing::rs274::state().await.restart();
+            }
+            #[cfg(grbl_replies)]
+            self.write(channel, "\r\nGrbl 1.1h ['$' for help]\r\n").await;
+            let _ = channel;
+            return;
+        }
         #[cfg(feature = "with-motion")]
         {
             use hwa::controllers::{CutterState, Switch, ToolActions};
@@ -664,6 +819,22 @@ impl GCodeProcessor {
                         cutter: Some(CutterState::Off),
                         ..ToolActions::NONE
                     });
+                    return;
+                }
+                0x85 => {
+                    let moving = flags.contains(EventFlags::MOVING) || !flags.contains(EventFlags::MOV_QUEUE_EMPTY);
+                    if !moving || !JOGGING.load(Ordering::Relaxed) || flags.contains(EventFlags::SYS_ALARM) {
+                        return;
+                    }
+                    // Along its path to a standstill, then the rest is discarded
+                    crate::motion::feed_hold::request(true);
+                    let _ = embassy_time::with_timeout(embassy_time::Duration::from_secs(2), async {
+                        while self::feed_hold(self.event_bus.has_flags(EventFlags::MOVING).await) == Some(false) {
+                            embassy_time::Timer::after_millis(5).await;
+                        }
+                    })
+                    .await;
+                    self.stop_motion(false).await;
                     return;
                 }
                 0xA0 | 0xA1 => {
@@ -739,13 +910,32 @@ impl GCodeProcessor {
             }
             line.push_fixed3(value.to_f64() as f32);
         }
-        line.push_str("|FS:");
-        line.push_u32(self.grbl_feed_rate());
-        line.push_str(",");
-        line.push_u32(match CUTTER.load(Ordering::Relaxed) {
+        #[allow(unused_mut)]
+        let mut feed_speed = (self.grbl_feed_rate(), match CUTTER.load(Ordering::Relaxed) {
             5 => 0,
             _ => SPINDLE_SPEED.load(Ordering::Relaxed) as u32,
         });
+        #[cfg(feature = "dialect-rs274ngc")]
+        let work_offset = match crate::processing::rs274::enabled(channel) {
+            true => {
+                let state = crate::processing::rs274::state().await;
+                let integer = |v: Real| v.round().to_i32().unwrap_or(0).max(0) as u32;
+                let (spindle, speed) = state.spindle();
+                feed_speed = (integer(state.feed().unwrap_or(math::ZERO)), if spindle == 5 { 0 } else { integer(speed) });
+                Some(state.work_offset())
+            }
+            false => None,
+        };
+        line.push_str("|FS:");
+        line.push_u32(feed_speed.0);
+        line.push_str(",");
+        line.push_u32(feed_speed.1);
+        // In every report: the hosts keep the last one, and a report lost costs nothing
+        #[cfg(feature = "dialect-rs274ngc")]
+        if let Some(offset) = work_offset {
+            line.push_str("|WCO:");
+            push_xyz(&mut line, &offset);
+        }
         #[cfg(all(feature = "with-motion", feature = "with-endstops"))]
         {
             let actuator = self.motion_planner.step_actuator();

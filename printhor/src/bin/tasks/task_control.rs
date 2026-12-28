@@ -40,6 +40,14 @@ const ERR_INTERNAL: &str = "error; Internal error\n";
 #[cfg(grbl_replies)]
 const ERR_INTERNAL: &str = "[MSG:Internal error]\n";
 
+/// A line with more than one command
+#[cfg(feature = "marlin-compat")]
+const ERR_MULTIPLE_COMMANDS: &str = "Error:Several commands in a line (not implemented): none executed\n";
+#[cfg(not(any(feature = "marlin-compat", grbl_replies)))]
+const ERR_MULTIPLE_COMMANDS: &str = "error; Several commands in a line (NotImplemented): none executed\n";
+#[cfg(grbl_replies)]
+const ERR_MULTIPLE_COMMANDS: &str = "[MSG:Several commands in a line: none executed]\n";
+
 /// The answer of a failed command, after the lines that say why: `ok`, so that the hosts
 /// (OctoPrint, Pronterface...) do not stall. With the GRBL replies (`cfg(grbl_replies)`), the GRBL
 /// answer `error:<code>` instead (`$code`, a GRBL error code, see `processing::grbl::error`): a
@@ -373,6 +381,13 @@ pub async fn task_control(
                 processor.write(channel, s.as_str()).await;
                 answer_failure!(processor, channel, processing::grbl::error::UNSUPPORTED_GCODE);
             }
+            // Several commands in a line: none runs (see `GCodeLineParserError::MultipleCommands`)
+            Ok((Err(processing::GCodeLineParserError::MultipleCommands(_ln)), channel)) => {
+                stream_start.start(channel);
+                hwa::warn!("[{:?}] Several commands in a line: refused", channel);
+                processor.write(channel, ERR_MULTIPLE_COMMANDS).await;
+                answer_failure!(processor, channel, processing::grbl::error::UNSUPPORTED_GCODE);
+            }
             Ok((Err(processing::GCodeLineParserError::FatalError), channel)) => {
                 hwa::error!("[{:?}] GCode N/A (Internal error)", channel);
                 let s = ERR_INTERNAL;
@@ -531,7 +546,7 @@ async fn execute_reading(
                     // The other GRBL real-time commands: at once, never answered
                     #[cfg(feature = "grbl-compat")]
                     processing::GCodeValue::RealTime(byte) => {
-                        stopper.grbl_real_time(*byte).await;
+                        stopper.grbl_real_time(channel, *byte).await;
                         continue;
                     }
                     _ => {
@@ -654,7 +669,7 @@ pub async fn execute(
         }
         #[cfg(feature = "grbl-compat")]
         processing::GCodeValue::RealTime(byte) => {
-            processor.grbl_real_time(*byte).await;
+            processor.grbl_real_time(channel, *byte).await;
             Ok(processing::CodeExecutionSuccess::CONSUMED)
         }
         #[cfg(all(feature = "with-sd-card", feature = "with-print-job"))]

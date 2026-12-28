@@ -13,6 +13,8 @@ pub mod task_motion_broadcast;
 
 #[cfg(any(test, feature = "integration-test"))]
 pub mod task_integration;
+#[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
+pub mod task_limits;
 #[cfg(feature = "with-motion-core")]
 pub mod task_motion_core;
 #[cfg(feature = "with-print-job")]

@@ -264,6 +264,8 @@ struct Machine {
     /// How far below the trigger of the probe the bed is (Z steps, see [configure_probe_below]).
     /// `None`: the probe offset of the board contract
     probe_below: Option<i64>,
+    /// An object the probe touches (see [configure_probe_object])
+    probe_object: Option<[[i64; 2]; 3]>,
 }
 
 /// The height of the bed (Z steps) under the head at X, Y (steps from the end-stops)
@@ -296,6 +298,7 @@ impl Machine {
             bed: None,
             stuck: [false; NUM_AXES],
             probe_below: None,
+            probe_object: None,
         }
     }
 
@@ -493,6 +496,12 @@ pub fn configure_bed(surface: Option<BedSurface>) {
     machine().bed = surface;
 }
 
+/// Puts an object in the machine, its corners in head steps (`[min, max]` of X, Y, Z): the probe input
+/// (the Z end-stop) is active with the head in it. It stops nothing. `None`: none
+pub fn configure_probe_object(corners: Option<[[i64; 2]; 3]>) {
+    machine().probe_object = corners;
+}
+
 /// Keeps the end-stop of `axis` pressed wherever the head is (`stuck`): a switch stuck, or the head
 /// on another switch of its pin (e.g. the one at the other end of the axis). Until released
 pub fn configure_stuck_end_stop(axis: Axis, stuck: bool) {
@@ -509,6 +518,14 @@ pub fn end_stop_active(axis: Axis) -> bool {
     let m = machine();
     if m.stuck[axis as usize] {
         return true;
+    }
+    if let (2, Some(object)) = (axis as usize, m.probe_object) {
+        let at = motors_to_head(m.motors);
+        #[cfg(feature = "with-motion-core-xy-kinematics")]
+        let at = [at[0] / 2, at[1] / 2, at[2]];
+        if at.iter().zip(object).all(|(at, [min, max])| (min..=max).contains(at)) {
+            return true;
+        }
     }
     let head = motors_to_head(m.motors)[axis as usize];
     // The Z end-stop (the probe) touches the bed under the head

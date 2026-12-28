@@ -619,3 +619,43 @@ help = "USB full speed packets carry at most 64 bytes."
 [params.PROCESSOR_SYS_CK_MHZ]
 label = "System clock"
 advanced = true
+
+# The CNC dialect (dialect-rs274ngc)
+
+[params.DIALECT_RS274NGC]
+label = "CNC dialect at start"
+group = "system"
+help = "Whether the machine starts reading the G-code of the CNC machines (G28 goes to the stored position and $H homes, G4 P in seconds, S in rpm), its print jobs too. Off, it starts in the RepRap dialect. A host changes it for its own port with M803."
+
+[params.SPINDLE_MAX_RPM]
+label = "Maximum spindle speed"
+group = "system"
+unit = "rpm"
+min = 1
+max = 200000
+help = "The speed of the spindle (or the S of the laser) at full power: S is relative to it (GRBL's $30, settable at runtime). As the CAM has it."
+
+[params.LASER_MODE]
+label = "Laser mode"
+group = "system"
+help = "On for a laser: off during the rapids, and M4 scales the power with the speed. Turn it off for a spindle: on, it would stop in every rapid (GRBL's $32, settable at runtime)."
+
+[params.CNC_TOOLS]
+label = "Tools in the table"
+group = "system"
+min = 1
+max = 99
+help = "How many tools the tool table holds (lengths and radii: G10 L1, G43). Each one takes RAM and room in the EEPROM."
+
+[params.HARD_LIMITS]
+label = "Hard limits"
+group = "system"
+help = "An X or Y end-stop pressed during a motion halts the machine (GRBL's $21, settable at runtime). Not Z, whose input is the probe's."
+
+[params.HARD_LIMIT_MARGIN_MM]
+label = "Hard limit margin"
+group = "system"
+unit = "mm"
+min = 0
+max = 20
+help = "How far from its end-stop a homed axis may press it without an alarm."

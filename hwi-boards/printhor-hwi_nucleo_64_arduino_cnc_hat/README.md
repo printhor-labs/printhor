@@ -25,7 +25,9 @@ These development boards have a built-in ST-LINK (SWD) probe, so probe-rs can fl
 https://os.mbed.com/platforms/ST-Nucleo-F410RB/
 
 Please note that this board is very limited in terms of flash and memory (32kB SRAM, 128kB flash): the firmware only fits
-when it is optimized for size, with the `release-opt` profile. As of 0.1.0, a CNC with the motion chaining (the command
+when it is optimized for size, with the `release-opt` profile. The `cartessian-cnc` profile does not fit
+with the motion chaining: its G-code dialect (`dialect-rs274ngc`) is over by 9 kB, so the command below lists the features
+of the profile without it (the G-code is the RepRap one, see `doc/GCODE_DIALECTS.md`). As of 0.1.0, a CNC with the motion chaining (the command
 below) takes about 103kB of flash. An FDM printer (motion, homing, X/Y/Z/E, hot-end and hot-bed; `cartessian-fdm` does not
 build here: it brings the layer fan, which has no timer on this MCU) takes about 116kB, and 128kB with the motion
 chaining (`with-motion-chaining`): it fits, with almost nothing to spare.
@@ -50,7 +52,7 @@ cargo install flip-link
 ```
 
 ```shell
-RUST_BACKTRACE=0 RUSTFLAGS='--cfg board="nucleo64-f410rb"' cargo run --profile release-opt --no-default-features --features nucleo64-f410rb_base,cartessian-cnc,with-motion-chaining --target thumbv7em-none-eabihf --bin printhor
+RUST_BACKTRACE=0 RUSTFLAGS='--cfg board="nucleo64-f410rb"' cargo run --profile release-opt --no-default-features --features nucleo64-f410rb_base,with-motion,with-motion-stepper,with-motion-cartessian-kinematics,with-homing,with-x-axis,with-y-axis,with-z-axis,with-laser-or-spindle,with-motion-chaining --target thumbv7em-none-eabihf --bin printhor
 ```
 
 ### nucleo-l476rg

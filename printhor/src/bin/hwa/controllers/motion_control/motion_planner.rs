@@ -1352,8 +1352,8 @@ impl MotionQueue {
             return Err(processing::CodeExecutionFailure::HomingRequired);
         }
         let scale = match jog.inches {
-            true => Real::from_lit(254, 1),
-            false => math::ONE,
+            Some(true) => Real::from_lit(254, 1),
+            _ => math::ONE,
         };
         let given = jog.coords.as_vector().selecting(hwa::CoordSel::motion_relevant_axis()) * scale;
         let given = match jog.relative.unwrap_or(!self.motion_status.is_absolute_positioning()) {
@@ -2124,6 +2124,18 @@ impl MotionQueue {
             });
         }
         target
+    }
+
+    /// Whether a target (logical, the coordinates given) is beyond the travel: a move to it would be
+    /// clipped (see [Self::clip_to_travel])
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub fn beyond_travel(&self, target_wu: &TVector<Real>) -> bool {
+        let clipped = self.clip_to_travel(target_wu);
+        let mut beyond = false;
+        target_wu.foreach_values(|coord, v| {
+            beyond |= clipped.get_coord(coord).is_some_and(|c| (c - *v).abs() > Real::from_lit(1, 3));
+        });
+        beyond
     }
 
     /// Schedules the displacement from `p0_pos` to `target_wu` (only the set coordinates are

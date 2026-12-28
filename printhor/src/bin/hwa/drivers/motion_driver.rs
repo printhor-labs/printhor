@@ -16,7 +16,10 @@ use math::{CoordSel, Real, TVector};
 
 // The Z probing (`sample_z`)
 #[cfg(all(feature = "with-probe", feature = "with-homing", feature = "with-z-axis"))]
-use hwa::controllers::{PROBE_SETTLE_US, PROBE_SW_MODE_SETTLE_US};
+use hwa::controllers::PROBE_SW_MODE_SETTLE_US;
+// Stowed before any homing
+#[cfg(all(feature = "with-probe", feature = "with-homing"))]
+use hwa::controllers::PROBE_SETTLE_US;
 
 // ── Homing configuration (world units, mm), as Marlin's. Overridable at build time ─────────
 
@@ -186,6 +189,34 @@ enum TouchTarget {
     Z { max_travel: Real },
 }
 
+/// What ends a move of the motion driver before its end (see [MotionDriver::shabbily_move_to])
+#[cfg(feature = "with-homing")]
+#[cfg_attr(not(any(feature = "with-x-axis", feature = "with-y-axis", feature = "with-z-axis")), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq)]
+enum Watch {
+    Nothing,
+    /// The end-stops of the axes of the move
+    EndStops,
+    /// The probe input (the Z end-stop), whatever the axes of the move: until the contact, or until it
+    /// is lost (`release`)
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+    Probe { release: bool },
+}
+
+/// How a probing move ended (see [MotionDriver::probe_move])
+#[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ProbeStop {
+    /// Where the probe input changed
+    Found,
+    /// At the end of the move: it did not change
+    NotFound,
+    /// Not moved: the probe input was already so
+    AlreadyThere,
+    /// Stopped (`M410`, `M112`, a soft reset)
+    Aborted,
+}
+
 pub struct MotionDriver {
     #[cfg(feature = "with-motion")]
     pub step_actuator: hwa::controllers::StepActuatorController,
@@ -345,7 +376,7 @@ impl MotionDriver {
                     raise,
                     _steps_per_world_unit,
                     Self::homing_rate(&up, &_steps_per_world_unit, 1.0, HOMING_FAST_STEP_FREQUENCY),
-                    false,
+                    Watch::Nothing,
                     Some(&mut displacement),
                 )
                 .await;
@@ -519,7 +550,7 @@ impl MotionDriver {
                     },
                     steps_per_world_unit,
                     rate,
-                    !back_off,
+                    if back_off { Watch::Nothing } else { Watch::EndStops },
                     displacement.as_deref_mut(),
                 )
                 .await
@@ -560,7 +591,7 @@ impl MotionDriver {
         let up_rate = Self::homing_rate(&up, &steps_per_world_unit, 1.0, HOMING_FAST_STEP_FREQUENCY);
         if raise.is_defined_positive()
             && !self
-                .shabbily_move_to(up, raise, steps_per_world_unit, up_rate, false, None)
+                .shabbily_move_to(up, raise, steps_per_world_unit, up_rate, Watch::Nothing, None)
                 .await
         {
             return Err(ProbeError::Aborted);
@@ -598,7 +629,7 @@ impl MotionDriver {
             return Err(ProbeError::NotTriggered);
         }
         if !self
-            .shabbily_move_to(up, homing_z_clearance(), steps_per_world_unit, up_rate, false, None)
+            .shabbily_move_to(up, homing_z_clearance(), steps_per_world_unit, up_rate, Watch::Nothing, None)
             .await
         {
             return Err(ProbeError::Aborted);
@@ -630,10 +661,50 @@ impl MotionDriver {
             let up = TVector::new().with_coord(CoordSel::Z, Some(math::ONE));
             let rate = Self::homing_rate(&up, &steps_per_world_unit, 1.0, HOMING_FAST_STEP_FREQUENCY);
             let _ = self
-                .shabbily_move_to(up, homing_z_clearance(), steps_per_world_unit, rate, false, None)
+                .shabbily_move_to(up, homing_z_clearance(), steps_per_world_unit, rate, Watch::Nothing, None)
                 .await;
         }
         result
+    }
+
+    /// Moves `delta` (world units, a straight line) at `speed` (world units/s, up to the homing feed
+    /// rate: it starts and stops in a step) until the probe input changes (see [Watch::Probe]). How it
+    /// ended and the displacement done, from the steps.
+    ///
+    /// The motion queue must be idle: the steps are generated here, as in the homing.
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+    pub async fn probe_move(
+        &mut self,
+        motion_config: &hwa::controllers::MotionConfig,
+        delta: &TVector<Real>,
+        speed: Real,
+        release: bool,
+    ) -> (ProbeStop, TVector<Real>) {
+        let steps_per_world_unit = motion_config.get_steps_per_space_unit_as_vector();
+        let mut moved = delta.map_values(|_, _| Some(math::ZERO));
+        let Some(module) = delta.norm2().filter(|m| m.is_defined_positive()) else {
+            return (ProbeStop::NotFound, moved);
+        };
+        let vdir = *delta / module;
+        let fastest = Self::homing_rate(&vdir, &steps_per_world_unit, 1.0, HOMING_FAST_STEP_FREQUENCY);
+        // The motor with the most steps sets the pace
+        let mut major = math::ZERO;
+        Self::world_to_motor_direction(&vdir).foreach_values(|coord, v| {
+            if let Some(spm) = steps_per_world_unit.get_coord(coord) {
+                major = major.max((*v * spm).abs());
+            }
+        });
+        let rate = (speed * major).round().to_i64().map_or(1, |r| r.max(1) as u64).min(fastest);
+        let aborts = crate::tasks::task_stepper::aborts();
+        let found = self
+            .shabbily_move_to(vdir, module, steps_per_world_unit, rate, Watch::Probe { release }, Some(&mut moved))
+            .await;
+        let stop = match (crate::tasks::task_stepper::aborted_since(aborts), found) {
+            (true, _) => ProbeStop::Aborted,
+            (false, true) => ProbeStop::Found,
+            (false, false) => ProbeStop::NotFound,
+        };
+        (stop, moved)
     }
 
     /// Translates a direction in world coordinates to motor (space) coordinates.
@@ -719,7 +790,7 @@ impl MotionDriver {
                 module,
                 steps_per_world_unit,
                 Self::homing_rate(&vdir, &steps_per_world_unit, 1.0, HOMING_FAST_STEP_FREQUENCY),
-                false,
+                Watch::Nothing,
                 Some(&mut moved),
             )
             .await;
@@ -837,7 +908,7 @@ impl MotionDriver {
         module: Real,
         steps_per_mm: TVector<Real>,
         step_frequency: u64,
-        check_endstops: bool,
+        watch: Watch,
         position: Option<&mut TVector<Real>>,
     ) -> bool {
         use crate::tasks::task_stepper::{
@@ -852,10 +923,13 @@ impl MotionDriver {
         // The end-stops to check are the ones of the world axis of the move
         let mut endstop_channel = hwa::CoordSel::empty();
         vdir.foreach_values(|coord, v| endstop_channel.set(coord, !v.is_zero()));
-        let endstops = match check_endstops {
-            true => endstop_channel,
-            false => hwa::CoordSel::empty(),
+        let endstops = match watch {
+            Watch::EndStops => endstop_channel,
+            Watch::Nothing => hwa::CoordSel::empty(),
+            #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+            Watch::Probe { .. } => CoordSel::Z,
         };
+        let check_endstops = !matches!(watch, Watch::Nothing);
         // The direction is given in world coordinates: translate it to motors
         let vdir = Self::world_to_motor_direction(&vdir);
 
@@ -888,6 +962,10 @@ impl MotionDriver {
         // was applied before
         STEP_DRIVER.reset();
         STEP_DRIVER.begin_watch();
+        #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+        if watch == (Watch::Probe { release: true }) {
+            STEP_DRIVER.watch_for_release();
+        }
 
         // Simulators may speed the homing moves up (the same steps and end-stop checks, faster)
         let step_frequency = (step_frequency * Contract::HOMING_STEP_FREQUENCY_SCALE).max(1);

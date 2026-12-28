@@ -97,6 +97,30 @@ where
         channel: CommChannel,
     ) -> Result<GCodeCmd, GCodeLineParserError> {
         let result = self.next_gcode_unchecked(channel).await;
+        // A line refused by its content (not by its transmission) was received: the next one is
+        // expected after it. Otherwise the host would resend the refused line forever
+        let received_tag = match &result {
+            Ok(cmd) => cmd.line_tag,
+            Err(GCodeLineParserError::GCodeNotImplemented(..) | GCodeLineParserError::MultipleCommands(_)) => {
+                self.tagged_line_num
+            }
+            Err(_) => None,
+        };
+        if result.is_err() && let Some(n) = received_tag {
+            match self.last_line_num {
+                Some(last) if self.check_line_numbers && n != last.wrapping_add(1) => {
+                    return Err(GCodeLineParserError::LineNumberMismatch(last));
+                }
+                _ => self.last_line_num = Some(n),
+            }
+        }
+        // The dialect changes with the next line read, whatever the command waits for
+        #[cfg(feature = "dialect-rs274ngc")]
+        if let Ok(GCodeCmd { value: GCodeValue::M803(s), .. }) = &result
+            && let Some(s) = s.s
+        {
+            crate::processing::rs274::ask(channel, Some(!s.is_zero()));
+        }
         if let Ok(cmd) = &result {
             // M110 [N<line>] sets the current line number (Marlin semantics)
             if let GCodeValue::M110(arg) = &cmd.value {
@@ -135,6 +159,8 @@ where
 
         let mut tagged_line_num = None;
         let mut skip_gcode = false;
+        // The line has a second command word (G or M): refused as a whole at its end
+        let mut multiple_commands = false;
 
         loop {
             self.current_line = self.raw_parser.get_current_line();
@@ -142,6 +168,9 @@ where
                 None => {
                     hwa::trace!("EOF reading from stream");
                     self.tagged_line_num = tagged_line_num;
+                    if multiple_commands {
+                        return Err(GCodeLineParserError::MultipleCommands(self.raw_parser.get_current_line()));
+                    }
                     match current_gcode.take() {
                         None => {
                             match raw_gcode_spec.take() {
@@ -207,7 +236,43 @@ where
                                         ) => Some((f.integer_part(), f.scale())),
                                         _ => None,
                                     };
+                                    // The words of a block, up to a command that is not of the
+                                    // dialect (`M104`, `$`...): alone in its line, as any
+                                    #[cfg(feature = "dialect-rs274ngc")]
+                                    if raw_gcode_spec.is_none()
+                                        && (current_gcode.is_some() || crate::processing::rs274::enabled(_channel))
+                                    {
+                                        use crate::processing::rs274::{Block, Push};
+                                        match &mut current_gcode {
+                                            Some(GCodeCmd { value: GCodeValue::Block(block), .. }) => {
+                                                if block.push(ch, frx) == Push::Foreign {
+                                                    block.refuse_foreign();
+                                                }
+                                                continue;
+                                            }
+                                            Some(_) => {}
+                                            None => {
+                                                let mut block = Block::new();
+                                                if block.push(ch, frx) == Push::Taken {
+                                                    current_gcode.replace(GCodeCmd::new(
+                                                        self.current_line,
+                                                        tagged_line_num,
+                                                        GCodeValue::Block(block),
+                                                    ));
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                    }
                                     if let Some(current_gcode) = &mut current_gcode {
+                                        if is_second_command(&current_gcode.value, ch) {
+                                            // Neither command runs: executing the first one alone
+                                            // would drop the other silently (`G90 G0 X10`), or run
+                                            // it in the wrong mode (`G0 G90 X10`)
+                                            multiple_commands = true;
+                                            skip_gcode = true;
+                                            continue;
+                                        }
                                         // We already are building a GCodeCmd, so we update its fields
                                         update_current(current_gcode, ch, frx, fv)
                                     } else {
@@ -251,6 +316,9 @@ where
                                     // Reset skip_gcode status
                                     skip_gcode = false;
                                     self.tagged_line_num = tagged_line_num;
+                                    if multiple_commands {
+                                        return Err(GCodeLineParserError::MultipleCommands(self.current_line));
+                                    }
                                     match current_gcode.take() {
                                         None => {
                                             match raw_gcode_spec.take() {
@@ -409,6 +477,16 @@ where
     pub fn into_stream(self) -> STREAM {
         self.raw_parser.into_inner()
     }
+}
+
+/// Whether the word `ch` starts another command in a line that already has one. The words of a GRBL
+/// system command (`$J=G91 X10 F600`) are its own
+fn is_second_command(_current: &GCodeValue, ch: char) -> bool {
+    #[cfg(feature = "grbl-compat")]
+    if matches!(_current, GCodeValue::GRBLCmd(_)) {
+        return false;
+    }
+    matches!(ch, 'g' | 'm')
 }
 
 /// Initialize and EMPTY GCodeValue variant from ch, frx spec coming from parser
@@ -599,6 +677,8 @@ fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
         ('m', Some((800, 0))) => Some(GCodeValue::M800(SJ::new())),
         #[cfg(feature = "with-motion")]
         ('m', Some((801, 0))) => Some(GCodeValue::M801),
+        #[cfg(feature = "dialect-rs274ngc")]
+        ('m', Some((803, 0))) => Some(GCodeValue::M803(S::new())),
         #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
         ('m', Some((802, 0))) => Some(GCodeValue::M802),
         #[cfg(feature = "with-motion")]
@@ -818,6 +898,8 @@ fn update_current(
             set_word(&mut p.p, 'p', ch, frx);
             set_word(&mut p.d, 'd', ch, frx);
         }
+        #[cfg(feature = "dialect-rs274ngc")]
+        GCodeValue::M803(p) => set_word(&mut p.s, 's', ch, frx),
         GCodeValue::M3(p) | GCodeValue::M4(p) => set_word(&mut p.s, 's', ch, frx),
         #[cfg(all(feature = "with-hot-end", feature = "with-e-axis"))]
         GCodeValue::M302(p) => {
@@ -1308,6 +1390,8 @@ pub enum GCodeLineParserError {
     BadChecksum(u32, u8, u8),
     /// The Gcode was not implemented. Holds its name (no heap: a G/M code fits in 24 bytes)
     GCodeNotImplemented(u32, GCodeName),
+    /// The line has more than one command (`G90 G0 X10`): refused as a whole, nothing of it runs
+    MultipleCommands(u32),
     /// EOF Reading from parser
     EOF,
     /// Unexpected fatal error
@@ -1461,6 +1545,9 @@ impl defmt::Format for GCodeLineParserError {
                     ln,
                     string.as_str()
                 );
+            }
+            GCodeLineParserError::MultipleCommands(ln) => {
+                defmt::write!(fmt, "MultipleCommands(line={})", ln);
             }
             GCodeLineParserError::FatalError => {
                 defmt::write!(fmt, "FatalError");
@@ -1806,18 +1893,18 @@ mod tests {
         }
         // As UGS sends it: the units, the distance mode, the displacement and the feed rate
         let j = jog!("$J=G21G91X-10.5F600");
-        assert_eq!((j.relative, j.inches, j.refusal()), (Some(true), false, None));
+        assert_eq!((j.relative, j.inches, j.refusal()), (Some(true), Some(false), None));
         assert_eq!((j.coords.x, j.coords.y, j.coords.f), (Some(r(-105, 1)), None, Some(r(600, 0))));
         // Spaces, an absolute target in inches
         let j = jog!("$J= G20 G90 X1 Y2 F10");
-        assert_eq!((j.relative, j.inches, j.refusal()), (Some(false), true, None));
+        assert_eq!((j.relative, j.inches, j.refusal()), (Some(false), Some(true), None));
         assert_eq!((j.coords.x, j.coords.y), (Some(r(1, 0)), Some(r(2, 0))));
         // The modal distance mode when none is given
         assert_eq!(jog!("$J=X1F100").relative, None);
         // Refused: without the feed rate, without `=`, with a word a jog does not take
         assert_eq!(jog!("$J=G91X5").refusal(), Some(22));
         assert_eq!(jog!("$JX5F100").refusal(), Some(16));
-        assert_eq!(jog!("$J=G53X5F100").refusal(), Some(16));
+        assert!(jog!("$J=G53X5F100").machine);
         assert_eq!(jog!("$J=G91 M3 X5 F100").refusal(), Some(16));
         assert_eq!(jog!("$J=G91 S100 X5 F100").refusal(), Some(16));
         assert_eq!(jog!("$J=G91 X5 F0").refusal(), Some(22));
@@ -2700,6 +2787,57 @@ mod tests {
         let stream = BufferStream::new(line.to_vec().into());
         let mut parser = GCodeLineParser::new(stream);
         parser.next_gcode(CommChannel::Internal).await.map(|cmd| cmd.value)
+    }
+
+    /// A line with several commands is refused as a whole, whatever their order, and the next line is
+    /// read as usual
+    #[cfg(feature = "with-motion")]
+    #[futures_test::test]
+    async fn several_commands_in_a_line_are_refused() {
+        for line in ["G90 G0 X10 Y10", "G0 G90 X10", "G21 G90 G17", "G28 G91 Z0", "G1 X1 M3 S100", "M3 S10 G1 X1", "G90G0X1"] {
+            // Ended by a new line, and by the end of the file
+            for (end, next) in [("\nM115\n", true), ("", false)] {
+                let text = alloc::format!("{}{}", line, end);
+                let mut parser = GCodeLineParser::new(BufferStream::new(text.into_bytes().into()));
+                let result = parser.next_gcode(CommChannel::Internal).await;
+                assert!(matches!(result, Err(GCodeLineParserError::MultipleCommands(_))), "{}: {:?}", line, result);
+                if next {
+                    assert!(matches!(
+                        parser.next_gcode(CommChannel::Internal).await,
+                        Ok(GCodeCmd { value: GCodeValue::M115, .. })
+                    ));
+                }
+            }
+        }
+        // A block deleted, comments and texts are not commands
+        assert!(matches!(parse_one(b"/G90 G0 X1\nM115\n").await, Ok(GCodeValue::M115)));
+        assert!(matches!(parse_one(b"G90 (G0 X1) ; G1\n").await, Ok(GCodeValue::G90)));
+        assert!(matches!(parse_one(b"M117 G0 M3\n").await, Ok(GCodeValue::M117(Some(_)))));
+        #[cfg(feature = "grbl-compat")]
+        assert!(matches!(parse_one(b"$J=G91 G21 X1 F10\n").await, Ok(GCodeValue::GRBLCmd(_))));
+    }
+
+    /// A numbered line refused by its content counts as received: the host is not asked for it again
+    #[cfg(feature = "with-motion")]
+    #[futures_test::test]
+    async fn a_refused_numbered_line_is_not_asked_again() {
+        let text = b"N1 M115\nN2 G90 G0 X1\nN3 M9999\nN4 M115\nN6 G90 G0 X1\n";
+        let mut parser = GCodeLineParser::new(BufferStream::new(text.to_vec().into())).with_line_number_check();
+        assert!(parser.next_gcode(CommChannel::Internal).await.is_ok());
+        assert!(matches!(
+            parser.next_gcode(CommChannel::Internal).await,
+            Err(GCodeLineParserError::MultipleCommands(_))
+        ));
+        assert!(matches!(
+            parser.next_gcode(CommChannel::Internal).await,
+            Err(GCodeLineParserError::GCodeNotImplemented(..))
+        ));
+        assert!(parser.next_gcode(CommChannel::Internal).await.is_ok());
+        // Out of sequence: that one is asked again
+        assert_eq!(
+            parser.next_gcode(CommChannel::Internal).await.err(),
+            Some(GCodeLineParserError::LineNumberMismatch(4))
+        );
     }
 
     /// The codes without words, and the words a code does not take (ignored, as Marlin)

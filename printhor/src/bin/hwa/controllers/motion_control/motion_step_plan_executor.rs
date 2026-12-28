@@ -275,6 +275,10 @@ pub struct StepPlanExecutor {
     /// Whether an end-stop of the watched plans triggered (see [SoftTimer::begin_watch])
     watch_triggered: bool,
 
+    /// The watched plans end when no end-stop is triggered, instead (see [SoftTimer::watch_for_release])
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+    watch_release: bool,
+
     /// Steps emitted by the watched plans, per motor (see [SoftTimer::begin_watch])
     watch_steps: hwa::math::TVector<u32>,
 
@@ -634,6 +638,9 @@ impl StepPlanExecutor {
     #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
     fn apply_laser_power(&mut self, speed_ratio: Option<u16>, stopped: bool) {
         use hwa::controllers::CutterState;
+        if hwa::controllers::spindle_mode() {
+            return;
+        }
         let thousandths = match (self.applied_tools.cutter, stopped) {
             (Some(CutterState::CounterClockwise(_)), true) => 0,
             (Some(CutterState::CounterClockwise(power)), false) => {
@@ -720,12 +727,17 @@ impl StepPlanExecutor {
     #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
     fn watch_tick(&mut self, endstops: hwa::CoordSel, channels: hwa::CoordSel) -> hwa::CoordSel {
         // Without end-stops there are no watched plans (no homing, no probing): nothing to read
+        #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+        let release = self.watch_release;
+        #[cfg(not(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis")))]
+        #[cfg(feature = "with-endstops")]
+        let release = false;
         #[cfg(feature = "with-endstops")]
         if !endstops.is_empty()
             && self
                 .actuator
                 .as_ref()
-                .is_some_and(|pins| pins.end_stop_triggered(endstops))
+                .is_some_and(|pins| pins.end_stop_triggered(endstops) != release)
         {
             hwa::debug!("ENDSTOP TRIGGERED");
             self.watch_triggered = true;
@@ -1248,6 +1260,8 @@ impl SoftTimer {
             tool_outputs: ToolOutputsSlot::Vacant,
             applied_tools: hwa::controllers::ToolActions::NONE,
             watch_triggered: false,
+            #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+            watch_release: false,
             watch_steps: hwa::math::TVector::new(),
             laser_thousandths: 0,
             #[cfg(feature = "with-fan-layer")]
@@ -1347,7 +1361,17 @@ impl SoftTimer {
         self.with(|r| {
             r.watch_triggered = false;
             r.watch_steps = hwa::math::TVector::zero();
+            #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+            {
+                r.watch_release = false;
+            }
         })
+    }
+
+    /// The move started by [Self::begin_watch] ends when the end-stops are released, instead
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+    pub fn watch_for_release(&self) {
+        self.with(|r| r.watch_release = true)
     }
 
     /// Whether an end-stop of the watched plans triggered

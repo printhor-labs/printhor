@@ -419,6 +419,14 @@ pub const PANELS: &[Panel] = &[
         scalars: &["DEFAULT_INPUT_SHAPING_TYPE"],
     },
     Panel {
+        id: "cnc",
+        title: crate::n!("CNC"),
+        intro: crate::n!("The G-code of the CNC machines (doc/GCODE_DIALECTS.md): the dialect the machine starts in, its spindle or laser and its tool table. The maximum speed and the laser mode are also GRBL's $30 and $32, stored on the board when they change."),
+        columns: Columns::Axes,
+        rows: &[],
+        scalars: &["DIALECT_RS274NGC", "SPINDLE_MAX_RPM", "LASER_MODE", "CNC_TOOLS", "HARD_LIMITS", "HARD_LIMIT_MARGIN_MM"],
+    },
+    Panel {
         id: "communication",
         title: crate::n!("Communication"),
         intro: crate::n!("Serial ports, USB and buses."),

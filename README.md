@@ -56,6 +56,7 @@ This means that the main short-term goal is not to develop a production firmware
 * Highly customizable behavior: cargo features, build-time parameters and [Printhor Studio](printhor-studio/README.md).
 * Low-level action distribution leveraging dedicated breakout boards (`with-motion-broadcast`: a PCA9685 servo driver over I2C).
 * Wide GCode standard coverage, with Marlin (`marlin-compat`) and GRBL (`grbl-compat`) host compatibility.
+* The G-code dialect of the CNC machines (`dialect-rs274ngc`, incubation): several codes in a line, work offsets, inches, tool lengths, canned cycles. See [G-code dialects](doc/GCODE_DIALECTS.md).
 * Native simulation for development and benchmarking, and a simulator in the browser ([Printhor Studio](printhor-studio/README.md)).
 * Many others coming.
 
@@ -176,7 +177,8 @@ __Note__: The native simulator enables the `with-sd-card` feature by default, wh
 RUST_LOG=info cargo run --bin printhor
 ```
 
-The default machine is a cartesian CNC (`cartessian-cnc`). Another machine profile is chosen with
+The default machine is a cartesian CNC (`cartessian-cnc`), in the [CNC dialect](doc/GCODE_DIALECTS.md):
+`$H` homes it, not `G28`. Another machine profile is chosen with
 the features, e.g. an FDM printer:
 
 ```shell
@@ -457,18 +459,20 @@ With `grbl-compat`, printhor also speaks the part of the GRBL 1.1 protocol that 
 
 | Command | Behavior |
 |---------|----------|
-| `?` | Status report, answered at once (also while a command runs), without `ok`: `<Idle\|MPos:x,y,z\|FS:feed,speed\|Pn:XYZ>`. The state is `Alarm` (halted), `Home`, `Hold:1` (the feed hold slowing the motion down), `Hold:0` (standing still in it, or a job paused), `Jog`, `Run` or `Idle`. `MPos` is the position the G-code uses (no work offsets: no `WCO`), at the end of the last segment run; `FS` the modal feed rate (units/min) and the `S` of `M3`/`M4` while on; `Pn` the end-stops triggered |
+| `?` | Status report, answered at once (also while a command runs), without `ok`: `<Idle\|MPos:x,y,z\|FS:feed,speed\|Pn:XYZ>`. The state is `Alarm` (halted), `Home`, `Hold:1` (the feed hold slowing the motion down), `Hold:0` (standing still in it, or a job paused), `Jog`, `Run` or `Idle`. `MPos` is the position the G-code uses (with the CNC dialect, the machine's, and `WCO` the work offset), at the end of the last segment run; `FS` the modal feed rate (units/min) and the `S` of `M3`/`M4` while on; `Pn` the end-stops triggered |
 | `$`, `$I` | Build info (`[VER:1.1 ...]`) |
 | `$$` | The settings printhor has an equivalent of (see below), with their live values |
 | `$<n>=<value>` | Changes a setting: `ok`, `error:3` (unknown, or fixed by the build and another value), `error:4` (not positive) |
 | `$G` | Parser state `[GC:...]`: the plane, `G90`/`G91`, `M3`/`M4`/`M5`, the coolant (`M5 M9` after `M112`/`M410`, which turn them off), `F` and `S` (`G0`, `G54`, `G21`, `G94` and `T0` fixed) |
-| `$#` | Offsets: all zero (no coordinate systems, tool length offset or stored positions) |
+| `$#` | Offsets: the work offsets, stored positions, tool length and last probing with the CNC dialect; without it, all zero |
 | `$H` | Homing of every axis (`G28`). `error:5` without `with-homing`. As GRBL's pull-off check, an X/Y end-stop still pressed after the back-off fails the homing (the alarm): a switch stuck, or the head on the other switch of the same pin at the far end of the axis |
 | `$J=<move>` | Jog: the axes (`X Y Z...`) and `F` (required, units/min), with `G90`/`G91` (the modal one when absent) and `G20`/`G21`, for the jog only: the modal distance mode and feed rate do not change. Planned as a rapid at its feed rate (the laser off), clipped to the travel as any move (the soft end-stops, `M211`: once homed, Z without a lower one), not refused (GRBL's `error:15`). `error:16` with any other word, `error:22` without `F` |
 | `$X` | Unlock (`M999`) |
 | Other `$` | `error:3` |
 | `!` | Feed hold (real-time, as the next ones: a byte out of the lines, between them or within one, never answered): the motion slows down to a standstill along its path and waits there, the commands queued behind it too; idle, the next move does not start. The path and the end positions are exact: it scales the time of the motion (a smooth ramp of about `1.9·v_max/a_max`, so the stop takes about twice GRBL's). The laser/spindle stays as it is (`M4` power follows the speed: none while still). Ignored in an alarm and a homing |
 | `~` | Cycle start: out of the feed hold, the motion goes on from where it stands, the laser/spindle the spindle stop turned off back on first. Ignored without a hold |
+| `0x18` (Ctrl-X) | Soft reset: the motion stops and its queue is discarded, the laser/spindle and the coolant off, the modes as at the start. The position is kept. During a print job or a homing it halts the machine (the alarm) |
+| `0x85` | Jog cancel: the jog slows down to a standstill, and the ones queued are discarded |
 | `0x9E` | Spindle stop: only in a hold (the feed hold, or a paused job), as GRBL: the laser/spindle off, back on with the next `0x9E`, the cycle start `~` or when the job resumes (`M24`). Ignored in any other state: Universal G-code Sender's "Toggle spindle" works after its "Pause" (`!`) |
 | `0xA0`, `0xA1` | Flood and mist coolant toggles: at once, idle, running or in a hold (not in an alarm, a homing or a jog), as GRBL; `$G` follows (`M7`/`M8`/`M9`) |
 
@@ -478,17 +482,17 @@ With `grbl-compat`, printhor also speaks the part of the GRBL 1.1 protocol that 
 | `$5` | End-stop signals inverted (`<axis>_ENDSTOP_INVERTED`): `1` all, `0` none, else the mask (as grblHAL) | Fixed |
 | `$13` | `0`: millimeters | Fixed |
 | `$20` | Soft limits (`M211`) | Live, not stored by `M500` (as `M211`) |
-| `$21` | `0`: no hard limits (the end-stops are only watched by the homing and the probing) | Fixed |
+| `$21` | Hard limits of X and Y, off by default (CNC dialect); without it, `0` | With the CNC dialect |
 | `$22` | Homing: `1` with `with-homing` | Fixed |
 | `$23` | Axes homed towards their minimum (`X_HOME_TO_MAX`/`Y_HOME_TO_MAX` not set; Z always), mask | Fixed |
-| `$30`, `$31` | `255`, `0`: the `S` range of `M3`/`M4` (`with-laser-or-spindle`) | Fixed |
-| `$32` | Laser mode: `1` with `with-laser-or-spindle` (printhor drives it as GRBL's laser mode) | Fixed |
+| `$30`, `$31` | `255`, `0`: the `S` range of `M3`/`M4` (`with-laser-or-spindle`). In the CNC dialect, rpm (`1000`, `0`) | With the CNC dialect |
+| `$32` | Laser mode: `1` with `with-laser-or-spindle` (printhor drives it as GRBL's laser mode). `0` for a spindle | With the CNC dialect |
 | `$100`... | Steps per unit (`M92`) of X, Y, Z (A, B, C: `$103`...) | Live, stored by `M500` |
 | `$110`... | Max rate, units/min (`M203` × 60) | Live, stored by `M500` |
 | `$120`... | Max acceleration, units/s² (`M201`) | Live, stored by `M500` |
 | `$130`... | Max travel: the size of the machine (default `DEFAULT_WORLD_SIZE_FU_<axis>`): the soft end-stops follow it at once; an axis homed towards its maximum is homed again before its next move. Reset by `M502` | Live, stored by `M500` |
 
-A fixed setting accepts its own value (`$21=0`) and refuses any other one (`error:3`).
+A fixed setting accepts its own value (`$13=0`) and refuses any other one (`error:3`).
 
 Without `marlin-compat`, a failed command is answered as GRBL does: `error:<code>` alone (`1` a line
 not parsed, `3` a `$` command refused, `9` homing or power required, `20` a code not supported...),
@@ -504,9 +508,9 @@ output (`[MSG:...]`, `[GC:...]`, the data of an answer held: the ` T:...` of the
 held go out. With `marlin-compat` too, the replies are Marlin's: the answer of a command that waits
 comes after those of the lines run meanwhile.
 
-Not supported: the real-time commands other than `?`, `!`, `~`, `0x9E`, `0xA0` and `0xA1` (reset
-`Ctrl-X`, safety door `0x84`, jog cancel `0x85`, overrides `0x90`-`0x9D`...), skipped without
-breaking the line they fall in; the work coordinate systems (`G54`-`G59`, `G10 L2`/`L20`:
+Not supported: the real-time commands other than `?`, `!`, `~`, `0x18`, `0x85`, `0x9E`, `0xA0` and `0xA1`
+(safety door `0x84`, overrides `0x90`-`0x9D`...), skipped without breaking the line they fall in; without
+the CNC dialect, the work coordinate systems (`G54`-`G59`, `G10 L2`/`L20`:
 Universal G-code Sender's "Reset zero" sends `G10 P0 L20`, which printhor takes as its `G10`: a
 firmware retraction with `with-firmware-retraction`, nothing otherwise; `G92` sets the position), the check mode (`$C`), the sleep (`$SLP`) and the startup lines (`$N`).
 
