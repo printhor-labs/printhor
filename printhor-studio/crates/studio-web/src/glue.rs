@@ -112,6 +112,8 @@ extern "C" {
     async fn serial_close_js();
     #[wasm_bindgen(catch, js_name = serial_urgent)]
     async fn serial_urgent_js(text: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = serial_real_time)]
+    async fn serial_real_time_js(text: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = serial_sync)]
     async fn serial_sync_js(quiet_ms: u32, timeout_ms: u32) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = usb_reboot_bootsel)]
@@ -399,6 +401,11 @@ pub async fn sleep(ms: i32) {
 /// Writes a line at once, past the queue of commands (they fail with "stopped")
 pub async fn serial_urgent(text: &str) -> Result<(), String> {
     serial_urgent_js(text).await.map(|_| ()).map_err(message)
+}
+
+/// Writes a real-time character: past the queue of commands, which go on
+pub async fn serial_real_time(text: &str) -> Result<(), String> {
+    serial_real_time_js(text).await.map(|_| ()).map_err(message)
 }
 
 /// Realigns the replies after [serial_urgent]: waits until the board is quiet for `quiet_ms` (its

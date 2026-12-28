@@ -108,6 +108,8 @@ fn chaining_batched(batch: usize, verbose: bool) {
             dest_world_pos: Default::default(),
             tool_power: hwa::math::ZERO,
             speed_programmed_su_s: hwa::math::ZERO,
+            #[cfg(feature = "grbl-compat")]
+            feed_override: 100,
             #[cfg(feature = "with-pressure-advance")]
             pressure_advance_k: Default::default(),
             constraints: constraints(),

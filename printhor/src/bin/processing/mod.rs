@@ -9,8 +9,14 @@ pub mod halt;
 pub mod settings_store;
 #[cfg(feature = "dialect-rs274ngc")]
 pub mod rs274;
+#[cfg(feature = "with-cutter-comp")]
+mod cutter_comp;
+#[cfg(feature = "with-gcode-params")]
+pub mod params;
+#[cfg(all(feature = "with-gcode-params", any(feature = "with-print-job", test)))]
+pub mod flow;
 #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
-mod probing;
+pub(crate) mod probing;
 
 pub use gcode_parser::{GCodeLineParser, GCodeLineParserError, ParseFailure};
 pub use gcode_processor::GCodeProcessor;
@@ -38,10 +44,12 @@ pub use gcode_processor::HEATERS_ON;
 pub(crate) use gcode_processor::PSU_POWERUP_DELAY_MS;
 
 pub use gcode_multiplexed_io::{GCodeMultiplexedInputStream, InputEvent};
+#[cfg(feature = "dialect-rs274ngc")]
+pub use gcode_multiplexed_io::TURN;
 #[cfg(any(
     feature = "with-serial-usb",
     feature = "with-serial-port-1",
-    feature = "with-serial-port-2",
+    host_port_2,
     feature = "with-print-job"
 ))]
 pub use gcode_multiplexed_io::GCodeInputStream;
@@ -1351,9 +1359,10 @@ pub enum GCodeValue {
 
     /// The dialect of the G-code (`dialect-rs274ngc`): `S1` RS274NGC (CNC), `S0` RepRap. It applies to
     /// the next lines of the channel that sends it (the jobs and the other hosts keep the one of the
-    /// machine), until a soft reset. Without `S` it reports the one in use
+    /// machine), until a soft reset. Without `S` it reports the one in use. With `P1` it is the one of the
+    /// machine that changes, and it is stored
     #[cfg(feature = "dialect-rs274ngc")]
-    M803(S),
+    M803(SP),
 
     /// `G38.<mode>` of the RS274NGC dialect, resolved: to an absolute target (see `processing::probing`).
     /// Not listed by `G`: it is a step of a block

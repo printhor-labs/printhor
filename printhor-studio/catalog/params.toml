@@ -647,10 +647,38 @@ min = 1
 max = 99
 help = "How many tools the tool table holds (lengths and radii: G10 L1, G43). Each one takes RAM and room in the EEPROM."
 
+[params.CNC_PARAMS_STORED]
+label = "Parameters kept in the EEPROM"
+group = "system"
+min = 0
+max = 100
+help = "How many parameters keep their value without power: from #500 on. Each one takes RAM and room in the EEPROM."
+
+[params.CNC_WCS_EXTRA]
+label = "Additional work offsets"
+group = "system"
+min = 0
+max = 48
+help = "How many work offsets there are besides G54 to G59.3: G54.1 P1 and so on, set with G10 L2 P10 and so on. Each one takes RAM and room in the EEPROM."
+
+[params.CNC_PARAMS]
+label = "G-code parameters"
+group = "system"
+min = 32
+max = 1000
+help = "How many parameters (#100, #<name>) can have a value at the same time, those of every subroutine called included. Each one takes 16 to 32 bytes of RAM."
+
+[params.CNC_FLOW_DEPTH]
+label = "Nested loops and calls"
+group = "system"
+min = 4
+max = 64
+help = "How many loops, conditions and subroutine calls can be within one another in a program of the SD card. Each one takes about 40 bytes of RAM."
+
 [params.HARD_LIMITS]
 label = "Hard limits"
 group = "system"
-help = "An X or Y end-stop pressed during a motion halts the machine (GRBL's $21, settable at runtime). Not Z, whose input is the probe's."
+help = "An X or Y end-stop pressed during a motion halts the machine (GRBL's $21, settable at runtime). Z only with its own option."
 
 [params.HARD_LIMIT_MARGIN_MM]
 label = "Hard limit margin"
@@ -659,3 +687,179 @@ unit = "mm"
 min = 0
 max = 20
 help = "How far from its end-stop a homed axis may press it without an alarm."
+
+[params.HARD_LIMIT_Z]
+label = "Hard limit of Z"
+group = "system"
+help = "The Z end-stop is a hard limit too. Not with a touch plate or a probe on that input: touching it out of a probing would halt the machine."
+
+[params.CONTROL_INPUT_1_ROLE]
+label = "Control input 1: function"
+group = "system"
+min = 0
+max = 5
+help = "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it."
+
+[params.CONTROL_INPUT_2_ROLE]
+label = "Control input 2: function"
+group = "system"
+min = 0
+max = 5
+help = "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it."
+
+[params.CONTROL_INPUT_3_ROLE]
+label = "Control input 3: function"
+group = "system"
+min = 0
+max = 5
+help = "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it."
+
+[params.CONTROL_INPUT_1_INVERTED]
+label = "Control input 1: closed at rest"
+group = "system"
+help = "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active."
+
+[params.CONTROL_INPUT_2_INVERTED]
+label = "Control input 2: closed at rest"
+group = "system"
+help = "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active."
+
+[params.CONTROL_INPUT_3_INVERTED]
+label = "Control input 3: closed at rest"
+group = "system"
+help = "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active."
+
+[params.SPINDLE_RAMP_MS]
+label = "Spindle ramp"
+group = "system"
+unit = "ms"
+min = 0
+max = 60000
+help = "The time the spindle takes from a standstill to its maximum speed. The motion waits its share of it at each change of speed. 0: it never waits. Not for a laser."
+
+[params.VFD_PROTOCOL]
+label = "Inverter: protocol"
+group = "system"
+min = 0
+max = 1
+help = "0: Modbus RTU, with the registers below. 1: the one of the Huanyang inverters."
+
+[params.VFD_ADDRESS]
+label = "Inverter: address"
+group = "system"
+min = 1
+max = 247
+help = "The address of the inverter on the RS-485 bus, as set in it."
+
+[params.VFD_MAX_HZ]
+label = "Inverter: maximum frequency"
+group = "system"
+unit = "Hz"
+min = 1
+max = 6000
+help = "The frequency of the inverter at the maximum speed of the spindle ($30). A 24000 rpm spindle of two poles: 400 Hz."
+
+[params.VFD_UNITS_PER_HZ]
+label = "Inverter: units per Hz"
+group = "system"
+min = 1
+max = 1000
+help = "The unit of the frequencies of the inverter: 100 for hundredths of Hz, 10 for tenths."
+
+[params.VFD_COMMAND_REGISTER]
+label = "Inverter: command register"
+group = "system"
+min = 0
+max = 65535
+help = "The Modbus register that starts and stops the spindle, in decimal. 8192 (2000H): Delta."
+
+[params.VFD_FREQUENCY_REGISTER]
+label = "Inverter: frequency register"
+group = "system"
+min = 0
+max = 65535
+help = "The Modbus register of the frequency asked, in decimal. 8193 (2001H): Delta."
+
+[params.VFD_OUTPUT_REGISTER]
+label = "Inverter: output frequency register"
+group = "system"
+min = 0
+max = 65535
+help = "The Modbus register of the output frequency, in decimal: the machine waits for the speed read there. 8451 (2103H): Delta."
+
+[params.VFD_RUN_FORWARD]
+label = "Inverter: run forward"
+group = "system"
+min = 0
+max = 65535
+help = "What the command register takes to run forward (M3), in decimal. 18 (12H): Delta."
+
+[params.VFD_RUN_REVERSE]
+label = "Inverter: run in reverse"
+group = "system"
+min = 0
+max = 65535
+help = "What the command register takes to run in reverse (M4), in decimal. 34 (22H): Delta."
+
+[params.VFD_STOP]
+label = "Inverter: stop"
+group = "system"
+min = 0
+max = 65535
+help = "What the command register takes to stop (M5), in decimal. 1: Delta."
+
+[params.VFD_SPEED_TIMEOUT_MS]
+label = "Inverter: time to its speed"
+group = "system"
+unit = "ms"
+min = 1000
+max = 120000
+help = "How long the spindle may take to its speed before the machine halts: more than the ramp set in the inverter."
+
+[params.SPINDLE_SPEED_AT_25_PERCENT]
+label = "Spindle speed at 25 % of its PWM"
+group = "system"
+unit = "‰"
+min = 1
+max = 997
+help = "The speed measured at a quarter of the PWM, in thousandths of the maximum one. 250: a linear spindle. The three points must rise. Not for a laser."
+
+[params.SPINDLE_SPEED_AT_50_PERCENT]
+label = "Spindle speed at 50 % of its PWM"
+group = "system"
+unit = "‰"
+min = 2
+max = 998
+help = "The speed measured at half of the PWM, in thousandths of the maximum one. 500: a linear spindle. The three points must rise. Not for a laser."
+
+[params.SPINDLE_SPEED_AT_75_PERCENT]
+label = "Spindle speed at 75 % of its PWM"
+group = "system"
+unit = "‰"
+min = 3
+max = 999
+help = "The speed measured at three quarters of the PWM, in thousandths of the maximum one. 750: a linear spindle. The three points must rise. Not for a laser."
+
+[params.PARKING_LIFT_MM]
+label = "Parking lift"
+group = "system"
+unit = "mm"
+min = 0
+max = 200
+help = "How much Z is raised while the safety door is open, with a spindle and once homed. 0: it stays where it stopped."
+
+[params.SAFETY_DOOR_SPINDLE_DELAY_MS]
+label = "Spindle start delay after the door"
+group = "system"
+unit = "ms"
+min = 0
+max = 60000
+help = "The time the spindle has to reach its speed before the motion goes on after the safety door. Not for a laser."
+
+[params.SAFETY_DOOR_COOLANT_DELAY_MS]
+label = "Coolant start delay after the door"
+group = "system"
+unit = "ms"
+min = 0
+max = 60000
+help = "The time the coolant has to flow before the motion goes on after the safety door."

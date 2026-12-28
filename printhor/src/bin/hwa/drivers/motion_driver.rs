@@ -95,6 +95,24 @@ pub fn homing_z_clearance() -> Real {
     Real::from_f32(Z_AFTER_HOMING_MM)
 }
 
+/// The speed (world units/s) of the fast approach of the homing of an axis alone, or of the slow one
+#[cfg(all(feature = "with-homing", feature = "grbl-compat"))]
+pub fn homing_speed(axis: CoordSel, steps_per_world_unit: &TVector<Real>, fast: bool) -> Real {
+    let (divisor, fallback) = match (axis, fast) {
+        #[cfg(feature = "with-z-axis")]
+        (CoordSel::Z, true) => (1.0, HOMING_FAST_Z_STEP_FREQUENCY),
+        #[cfg(feature = "with-z-axis")]
+        (CoordSel::Z, false) => (HOMING_BUMP_DIVISOR_Z, HOMING_SLOW_Z_STEP_FREQUENCY),
+        #[cfg(any(feature = "with-x-axis", feature = "with-y-axis"))]
+        (_, false) => (HOMING_BUMP_DIVISOR_XY, HOMING_SLOW_XY_STEP_FREQUENCY),
+        _ => (1.0, HOMING_FAST_STEP_FREQUENCY),
+    };
+    let along = TVector::new().with_coord(axis, Some(math::ONE));
+    let steps_per_s = MotionDriver::homing_rate(&along, steps_per_world_unit, divisor, fallback);
+    let spm = steps_per_world_unit.get_coord(axis).filter(|spm| spm.is_defined_positive()).unwrap_or(math::ONE);
+    Real::from_lit(steps_per_s as i64, 0) / spm
+}
+
 /// Z raise (world units) before homing X and Y (see `HOMING_Z_RAISE_MM`): above the bed when the
 /// Z position is known
 pub fn homing_z_raise() -> Real {
@@ -705,6 +723,19 @@ impl MotionDriver {
             (false, false) => ProbeStop::NotFound,
         };
         (stop, moved)
+    }
+
+    /// Raises Z by `lift` (world units), or lowers it back (negative), at its homing feed rate. The same
+    /// steps in both directions. `false`: interrupted by a stop.
+    ///
+    /// The motion must stand still, also in a feed hold: the steps are generated here
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+    pub async fn park_z(&mut self, motion_config: &hwa::controllers::MotionConfig, lift: Real) -> bool {
+        let steps = motion_config.get_steps_per_space_unit_as_vector();
+        let up = if lift < math::ZERO { math::ONE.neg() } else { math::ONE };
+        let vdir = TVector::new().with_coord(CoordSel::Z, Some(up));
+        let rate = Self::homing_rate(&vdir, &steps, 1.0, HOMING_FAST_STEP_FREQUENCY);
+        self.shabbily_move_to(vdir, lift.abs(), steps, rate, Watch::Nothing, None).await
     }
 
     /// Translates a direction in world coordinates to motor (space) coordinates.

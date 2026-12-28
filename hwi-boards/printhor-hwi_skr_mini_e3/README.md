@@ -141,6 +141,12 @@ compare, and that match loads the next time of its ring:
 - `M800` prints its counters (windows stretched, underruns, parks, motor-ticks and the busy time of
   its interrupt).
 
+### Spindle with an inverter (`with-spindle-vfd`)
+
+The RS-485 transceiver goes to the TFT header (USART2: TX PA2, RX PA3), instead of the display, with
+`SERIAL_PORT2_BAUD_RATE` as set in the inverter. See
+[Spindle with an inverter](../../doc/GCODE_DIALECTS.md#spindle-with-an-inverter-vfd).
+
 ### Settings persistence (EEPROM)
 
 With the `with-eeprom` feature, the on-board AT24C32 (4KB) EEPROM stores the settings:

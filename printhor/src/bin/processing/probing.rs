@@ -7,6 +7,7 @@
 //! deployed first (`M401`), and stowed after (`M402`).
 use super::{CodeExecutionFailure, CodeExecutionResult, CodeExecutionSuccess, FXYZ, GCodeProcessor, HaltReason, rs274};
 use crate::hwa;
+use core::sync::atomic::{AtomicBool, Ordering};
 use hwa::controllers::motion_control::STEP_DRIVER;
 use hwa::drivers::motion_driver::ProbeStop;
 use hwa::math::{self, Real, TVector};
@@ -15,6 +16,14 @@ use hwa::{CommChannel, EventFlags};
 /// GRBL's alarms: the probe input was already as the cycle ends, or it never changed
 const ALARM_INITIAL: &str = "ALARM:4\n";
 const ALARM_NOT_FOUND: &str = "ALARM:5\n";
+
+/// A probing move runs: it cannot be held
+static PROBING: AtomicBool = AtomicBool::new(false);
+
+/// Whether a probing move runs
+pub(crate) fn active() -> bool {
+    PROBING.load(Ordering::Relaxed)
+}
 
 impl GCodeProcessor {
     /// `G38.<mode>` to `target` (absolute, G-code frame) at its feed rate: `2` and `3` until the contact,
@@ -97,6 +106,7 @@ impl GCodeProcessor {
         });
         // mm/min to mm/s
         let speed = target.f.unwrap_or(math::ZERO) / Real::from_lit(60, 0);
+        PROBING.store(true, Ordering::Relaxed);
         let (result, moved) = self
             .motion_planner
             .motion_driver()
@@ -104,6 +114,7 @@ impl GCodeProcessor {
             .await
             .probe_move(self.motion_planner.motion_config(), &delta, speed, release)
             .await;
+        PROBING.store(false, Ordering::Relaxed);
         // Not planned: where the steps done took it
         let mut reached: TVector<Real> = TVector::new();
         moved.foreach_values(|coord, d| {

@@ -15,6 +15,12 @@ pub mod task_motion_broadcast;
 pub mod task_integration;
 #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
 pub mod task_limits;
+#[cfg(feature = "with-spindle-vfd")]
+pub mod task_vfd;
+#[cfg(feature = "dialect-rs274ngc")]
+pub mod task_door;
+#[cfg(feature = "dialect-rs274ngc")]
+pub mod task_inputs;
 #[cfg(feature = "with-motion-core")]
 pub mod task_motion_core;
 #[cfg(feature = "with-print-job")]

@@ -76,12 +76,7 @@ async fn hard_limit(processor: &GCodeProcessor, limit: printhor_hwi_wasm::simula
         keep_position(processor, homed);
     }
     // The alert of `GCodeProcessor::emergency_stop`
-    #[cfg(not(grbl_replies))]
     processor.alert_halt().await;
-    #[cfg(grbl_replies)]
-    if crate::processing::halt::take_alert() {
-        processor.write_all(&format!("ALARM:1\n[MSG:{}. '$X' to unlock]\n", reason)).await;
-    }
 }
 
 /// The position where the motion stopped (the halt marked it unknown), kept with the axes homed
@@ -240,6 +235,7 @@ async fn report(processor: &GCodeProcessor) -> String {
                 Some(CutterState::CounterClockwise(power)) => ("M4", power),
                 _ => ("M5", 0),
             };
+            let power = (power + 5) / 10;
             let _ = write!(out, ",\"cutter\":{{\"tool\":{tool},\"mode\":\"{mode}\",\"power\":{power}}}");
         }
         #[cfg(feature = "with-coolant")]

@@ -5990,7 +5990,7 @@ pub async fn task_integration(
             fail!("the run was not completed", out);
         }
         let expected = [
-            (ToolActions { cutter: Some(CutterState::Clockwise(100)), ..ToolActions::NONE }, 15.0),
+            (ToolActions { cutter: Some(CutterState::Clockwise(1000)), ..ToolActions::NONE }, 15.0),
             (
                 ToolActions {
                     cutter: Some(CutterState::Off),
@@ -7261,7 +7261,7 @@ pub async fn task_integration(
             check!("G11\n", &["ok"]);
         }
         #[cfg(feature = "grbl-compat")]
-        check!("$I\n", &["[VER:1.1 ", "[MSG: Machine: "]);
+        check!("$I\n", &["[VER:1.1 ", "[OPT:", "[MSG: Machine: "]);
         #[cfg(all(feature = "with-ps-on", feature = "with-hot-bed"))]
         {
             check!("M81\n", &["ok"]);
@@ -8758,7 +8758,7 @@ pub async fn task_integration(
         let cfg = processor.motion_planner.motion_config();
         #[cfg(feature = "with-ps-on")]
         ok!("M80\n", ["ok"]);
-        ok!("$I\n", ["[VER:1.1 ", "[MSG: Machine: "]);
+        ok!("$I\n", ["[VER:1.1 ", "[OPT:", "[MSG: Machine: "]);
 
         // The settings: those printhor has an equivalent of, with their live values
         let out = ok!("$$\n", ["$13=0\n", "$20=1\n", "$21=0\n", "$22=1\n", "$32="]);
@@ -8797,8 +8797,12 @@ pub async fn task_integration(
         refused!("$100=0\n", 4);
         refused!("$110=-5\n", 4);
         // Fixed by the build: only their own value
-        ok!("$21=0\n", ["ok"]);
+        #[cfg(not(feature = "dialect-rs274ngc"))]
         refused!("$21=1\n", 3);
+        // The hard limits come with the CNC dialect
+        #[cfg(feature = "dialect-rs274ngc")]
+        ok!("$21=1\n", ["ok"]);
+        ok!("$21=0\n", ["ok"]);
         ok!("$22=1\n", ["ok"]);
         // The travel (the size of the machine, which M500 stores): the soft end-stops follow it
         ok!(&alloc::format!("$130={:.3}\n", travel_x - 10.0), ["ok"]);
@@ -8813,7 +8817,8 @@ pub async fn task_integration(
         // Unknown or unsupported
         refused!("$999=1\n", 3);
         refused!("$21\n", 3);
-        refused!("$C\n", 3);
+        refused!("$Q\n", 3);
+        ok!("$\n", ["[HLP:$$ "]);
 
         // The parser state (the tools off: the earlier scenarios may have left them on) and the
         // offsets

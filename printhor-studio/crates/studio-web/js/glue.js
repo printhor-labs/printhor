@@ -427,6 +427,14 @@ export async function serial_urgent(text) {
   await serial_write(text + "\n");
 }
 
+/// Writes a real-time character (`~`): past the queue, without a reply and without cutting any command
+export async function serial_real_time(text) {
+  if (!serial.port?.writable) {
+    throw new Error("the port is not open");
+  }
+  await serial_write(text);
+}
+
 /// Realigns the replies after an urgent write: waits until the board is quiet for quiet_ms (the
 /// late replies of the dropped commands come right after the stop; they are shown, not taken as
 /// replies), for timeout_ms at most. No echo needed (printhor's M118 echoes to its host channel)

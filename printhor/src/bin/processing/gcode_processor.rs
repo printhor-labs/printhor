@@ -59,7 +59,7 @@ use hwa::{CommChannel, DeferAction, DeferEvent, EventFlags, EventStatus};
 use strum::VariantNames;
 
 cfg_if::cfg_if! {
-    if #[cfg(any(feature = "with-serial-port-1", feature="with-serial-port-2"))]
+    if #[cfg(any(feature = "with-serial-port-1", host_port_2))]
     {
         #[allow(unused)]
         use embedded_io_async::Write;
@@ -102,6 +102,20 @@ pub fn fan_extra1_power(manual: u8) -> u8 {
 /// step executor keeps it (see `ToolOutputs`)
 #[cfg(all(feature = "with-coolant", not(feature = "with-motion")))]
 static COOLANT_STATE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// The time (ms) the spindle (`$32=0`) takes from a standstill to its highest speed: the motion waits its
+/// share of it at each change of speed. 0: it never waits
+#[cfg(feature = "dialect-rs274ngc")]
+#[const_env::env_item("SPINDLE_RAMP_MS")]
+const SPINDLE_RAMP_MS: u32 = 4000;
+
+/// The speed of the spindle after the last command queued: thousandths of the highest one, negative
+/// counter-clockwise
+#[cfg(feature = "dialect-rs274ngc")]
+static SPINDLE_QUEUED: core::sync::atomic::AtomicI16 = core::sync::atomic::AtomicI16::new(0);
+/// It was turned off since, out of the queue
+#[cfg(feature = "dialect-rs274ngc")]
+static SPINDLE_CUT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The extruder whose E motor extrudes (`T<n>`), with more than one (`NUM_EXTRUDERS` > 1). The
 /// step actuator selects the same one (see [GCodeProcessor::select_extruder])
@@ -237,7 +251,7 @@ const HOST_CHANNELS: &[CommChannel] = &[
     CommChannel::SerialUsb,
     #[cfg(feature = "with-serial-port-1")]
     CommChannel::SerialPort1,
-    #[cfg(feature = "with-serial-port-2")]
+    #[cfg(host_port_2)]
     CommChannel::SerialPort2,
     CommChannel::Internal,
 ];
@@ -336,7 +350,7 @@ pub struct GCodeProcessor {
     #[cfg(feature = "with-serial-port-1")]
     pub serial_port1_tx: hwa::types::SerialPort1TxController,
 
-    #[cfg(feature = "with-serial-port-2")]
+    #[cfg(host_port_2)]
     pub serial_port2_tx: hwa::types::SerialPort2TxController,
 
     #[cfg(feature = "with-ps-on")]
@@ -381,7 +395,7 @@ impl GCodeProcessor {
         event_bus: hwa::types::EventBus,
         #[cfg(feature = "with-serial-usb")] serial_usb_tx: hwa::types::SerialUsbTxController,
         #[cfg(feature = "with-serial-port-1")] serial_port1_tx: hwa::types::SerialPort1TxController,
-        #[cfg(feature = "with-serial-port-2")] serial_port2_tx: hwa::types::SerialPort2TxController,
+        #[cfg(host_port_2)] serial_port2_tx: hwa::types::SerialPort2TxController,
         #[cfg(feature = "with-motion")] motion_planner: hwa::controllers::MotionPlanner,
         #[cfg(feature = "with-ps-on")] ps_on: hwa::types::PSOnController,
 
@@ -408,7 +422,7 @@ impl GCodeProcessor {
             serial_usb_tx,
             #[cfg(feature = "with-serial-port-1")]
             serial_port1_tx,
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             serial_port2_tx,
             #[cfg(feature = "with-ps-on")]
             ps_on,
@@ -697,7 +711,7 @@ impl GCodeProcessor {
                 let _ = mg.wrapped_write(_msg.as_bytes()).await;
                 mg.wrapped_flush().await;
             }
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             CommChannel::SerialPort2 => {
                 #[allow(unused)]
                 use hwa::AsyncWrapperWriter;
@@ -738,7 +752,7 @@ impl GCodeProcessor {
                 let mut mg = self.serial_port1_tx.lock().await;
                 mg.wrapped_flush().await;
             }
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             CommChannel::SerialPort2 => {
                 use hwa::AsyncWrapperWriter;
                 let mut mg = self.serial_port2_tx.lock().await;
@@ -1788,9 +1802,122 @@ impl GCodeProcessor {
 
     /// A tool power word (`S` of M106, M3, M4) in [0, 255], full power by default, as a
     /// percentage [0, 100]
+    #[cfg(any(feature = "with-fan-layer", feature = "with-fan-extra-1"))]
     fn power_percent(s: Option<math::Real>) -> u8 {
         let s = s.and_then(|v| v.to_i32()).unwrap_or(255).clamp(0, 255);
         ((s * 100 + 127) / 255) as u8
+    }
+
+    /// The power word of the laser/spindle, as [Self::power_percent] in thousandths
+    fn power_thousandths(s: Option<math::Real>) -> u16 {
+        let full = math::Real::from_lit(255, 0);
+        let s = s.unwrap_or(full).max(math::ZERO).min(full);
+        (s * math::Real::from_lit(1000, 0) / full).round().to_i32().unwrap_or(0).clamp(0, 1000) as u16
+    }
+
+    /// The laser/spindle (`M3`, `M4`, `M5`), at its place in the motion queue. The motion after it waits
+    /// while a spindle changes its speed ([SPINDLE_RAMP_MS]), and one that turns the other way round
+    /// stops first
+    async fn set_cutter(
+        &mut self,
+        channel: CommChannel,
+        order_num: u32,
+        cutter: hwa::controllers::CutterState,
+    ) -> CodeExecutionResult {
+        use hwa::controllers::ToolActions;
+        #[cfg(feature = "dialect-rs274ngc")]
+        if hwa::controllers::spindle_mode() {
+            use core::sync::atomic::Ordering::Relaxed;
+            use hwa::controllers::CutterState;
+            let begun = crate::tasks::task_stepper::aborts();
+            let next = match cutter {
+                CutterState::CounterClockwise(power) => -(power as i16),
+                _ => cutter.power() as i16,
+            };
+            let mut now = SPINDLE_QUEUED.load(Relaxed);
+            // Turned off out of the queue, it may still be turning
+            let cut = SPINDLE_CUT.load(Relaxed);
+            if (now < 0 && next > 0) || (now > 0 && next < 0) {
+                let stop = ToolActions { cutter: Some(CutterState::Off), ..ToolActions::NONE };
+                self.queue_tool_actions(CommChannel::Sink, order_num, stop).await?;
+                SPINDLE_QUEUED.store(0, Relaxed);
+                #[cfg(feature = "with-spindle-vfd")]
+                self.wait_for_spindle(Some(CutterState::Off)).await?;
+                self.spindle_dwell(order_num, now).await?;
+                now = 0;
+            } else if cut {
+                now = 0;
+            }
+            if crate::tasks::task_stepper::aborted_since(begun) {
+                return Ok(CodeExecutionSuccess::OK);
+            }
+            let result =
+                self.queue_tool_actions(channel, order_num, ToolActions { cutter: Some(cutter), ..ToolActions::NONE }).await?;
+            // Dropped by a stop meanwhile
+            if !crate::tasks::task_stepper::aborted_since(begun) {
+                SPINDLE_QUEUED.store(next, Relaxed);
+                SPINDLE_CUT.store(false, Relaxed);
+                #[cfg(feature = "with-spindle-vfd")]
+                self.wait_for_spindle(Some(cutter)).await?;
+                self.spindle_dwell(order_num, next - now).await?;
+            }
+            return Ok(result);
+        }
+        self.queue_tool_actions(channel, order_num, ToolActions { cutter: Some(cutter), ..ToolActions::NONE }).await
+    }
+
+    /// Waits for the motion to end, and for the inverter to turn the spindle as asked: `cutter`, or whatever
+    /// it has to. A stop ends it. The machine halts when the spindle takes too long
+    #[cfg(feature = "with-spindle-vfd")]
+    async fn wait_for_spindle(&self, cutter: Option<hwa::controllers::CutterState>) -> Result<(), CodeExecutionFailure> {
+        use crate::tasks::{task_door, task_vfd};
+        // Virtual: nothing turns
+        if self.event_bus.has_flags(EventFlags::DRY_RUN).await {
+            return Ok(());
+        }
+        let begun = crate::tasks::task_stepper::aborts();
+        self.wait_for_motion_idle().await;
+        let mut waited = 0;
+        loop {
+            if self.event_bus.has_flags(EventFlags::SYS_ALARM).await {
+                return Err(CodeExecutionFailure::Halted);
+            }
+            if crate::tasks::task_stepper::aborted_since(begun) {
+                return Ok(());
+            }
+            // The door stops the spindle, and brings it back
+            if task_door::state().is_none() {
+                let applied = hwa::controllers::motion_control::STEP_DRIVER.applied_tools().cutter;
+                if task_vfd::at_speed() && cutter.is_none_or(|c| applied.unwrap_or(hwa::controllers::CutterState::Off) == c) {
+                    return Ok(());
+                }
+                waited += 10;
+            }
+            if waited > task_vfd::SPEED_TIMEOUT_MS {
+                self.emergency_stop(crate::processing::HaltReason::SpindleSpeed).await;
+                return Err(CodeExecutionFailure::Halted);
+            }
+            embassy_time::Timer::after_millis(10).await;
+        }
+    }
+
+    /// The motion waits while the spindle changes its speed by `change` (thousandths of the highest one)
+    #[cfg(feature = "dialect-rs274ngc")]
+    async fn spindle_dwell(&mut self, order_num: u32, change: i16) -> Result<(), CodeExecutionFailure> {
+        // The scenarios do not wait as long
+        let ramp = match cfg!(any(test, feature = "integration-test")) {
+            // The inverter tells its speed
+            _ if cfg!(feature = "with-spindle-vfd") => 0,
+            true => 400,
+            false => SPINDLE_RAMP_MS,
+        };
+        let ms = ramp * u32::from(change.unsigned_abs()) / 1000;
+        if ms > 0 {
+            let wait = crate::processing::SP { s: None, p: Some(math::Real::from_lit(ms.into(), 0)) };
+            let dwell = GCodeCmd::new(order_num, None, GCodeValue::G4(wait));
+            self.motion_planner.plan(CommChannel::Sink, &dwell, true, &self.event_bus).await?;
+        }
+        Ok(())
     }
 
     /// The tool actions of `M106`: `S` in [0, 255] (full power without `S`, as Marlin) mapped to
@@ -1834,6 +1961,11 @@ impl GCodeProcessor {
         _order_num: u32,
         actions: hwa::controllers::ToolActions,
     ) -> CodeExecutionResult {
+        // Nothing is turned on with the safety door open: it waits, and a stop drops it
+        #[cfg(feature = "dialect-rs274ngc")]
+        if !crate::tasks::task_door::allows(&actions).await {
+            return Ok(CodeExecutionSuccess::OK);
+        }
         #[cfg(feature = "with-motion")]
         {
             self.motion_planner
@@ -1854,11 +1986,7 @@ impl GCodeProcessor {
             #[cfg(feature = "with-laser-or-spindle")]
             if let Some(cutter) = actions.cutter {
                 // Without motion, the dynamic power (M4) is always off
-                let power = match cutter {
-                    hwa::controllers::CutterState::CounterClockwise(_) => 0,
-                    _ => cutter.power(),
-                };
-                self._laser.lock().await.set_power(power);
+                self._laser.lock().await.set_power_thousandths(cutter.steady_power());
             }
             #[cfg(feature = "with-coolant")]
             if actions.coolant_mist.is_some() || actions.coolant_flood.is_some() {
@@ -1875,7 +2003,9 @@ impl GCodeProcessor {
 
     /// Turns the laser/spindle and the coolant off right away, out of the motion queue
     /// (emergency stop, M410)
-    async fn cutter_off_now(&self) {
+    pub(crate) async fn cutter_off_now(&self) {
+        #[cfg(feature = "dialect-rs274ngc")]
+        SPINDLE_CUT.store(true, core::sync::atomic::Ordering::Relaxed);
         #[cfg(feature = "grbl-compat")]
         crate::processing::grbl::tools_off();
         #[cfg(feature = "dialect-rs274ngc")]
@@ -1983,6 +2113,10 @@ impl GCodeProcessor {
         why.push_str("\n");
         const KILLED: &str = "Error:Printer halted. kill() called!\n";
         for &channel in HOST_CHANNELS {
+            #[cfg(grbl_replies)]
+            if let Some(alarm) = reason.and_then(|r| r.alarm()) {
+                self.write_bounded(channel, alarm).await;
+            }
             #[cfg(not(grbl_replies))]
             self.write_bounded(channel, "//action:cancel\n").await;
             let (first, last) = match channel == Contract::DISPLAY_CHANNEL {
@@ -1998,6 +2132,9 @@ impl GCodeProcessor {
     /// The halt of [Self::emergency_stop], without its alert to the hosts (see [Self::alert_halt]):
     /// the reason is kept for the messages of the alarm mode (see `processing::halt`)
     pub(crate) async fn halt(&self, reason: crate::processing::HaltReason) {
+        // First of all: what follows waits for others
+        #[cfg(feature = "with-motion")]
+        crate::tasks::task_stepper::kill_motion();
         hwa::warn!("[GCodeProcessor] Emergency stop: {:?}", reason);
         crate::processing::halt::raise(reason);
         self.event_bus
@@ -2039,7 +2176,7 @@ impl GCodeProcessor {
     /// Whether the command can be executed while the machine is halted (SYS_ALARM): the reports,
     /// and the settings that neither move nor heat. A BTT TFT polls some of them (`M220`, `M221`,
     /// `M211`, `M92`, `M420`, `M73`): refused, each poll would pop the refusal up
-    fn allowed_while_halted(value: &GCodeValue) -> bool {
+    pub(crate) fn allowed_while_halted(value: &GCodeValue) -> bool {
         match value {
             GCodeValue::Nop
             | GCodeValue::G
@@ -2205,6 +2342,14 @@ impl GCodeProcessor {
         gc: &GCodeCmd,
         _blocking: bool,
     ) -> CodeExecutionResult {
+        #[cfg(feature = "dialect-rs274ngc")]
+        if let Some(code) = self.grbl_refusal(&gc.value) {
+            return Err(CodeExecutionFailure::Grbl(code));
+        }
+        #[cfg(feature = "dialect-rs274ngc")]
+        if let Some(result) = self.execute_grbl_mode(channel, gc).await {
+            return result;
+        }
         // The GRBL homing and unlock (`$H`, `$X`) run as `G28` and `M999`
         #[cfg(feature = "grbl-compat")]
         let equivalent = crate::processing::grbl::equivalent(gc);
@@ -2212,18 +2357,34 @@ impl GCodeProcessor {
         let gc = equivalent.as_ref().unwrap_or(gc);
         #[cfg(feature = "grbl-compat")]
         crate::processing::grbl::note(&gc.value);
+        // The homing takes the tool out of anywhere
+        #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
+        if matches!(gc.value, GCodeValue::G28(_)) {
+            crate::tasks::task_door::set_under(false);
+        }
         // Its moves not queued yet when the motion is aborted are discarded
         #[cfg(feature = "with-motion")]
         crate::tasks::task_stepper::command_begins(channel);
         #[cfg(feature = "dialect-rs274ngc")]
         match &gc.value {
-            GCodeValue::Block(block) => return self.execute_block(channel, gc, block).await,
+            GCodeValue::Block(block) => {
+                let result = self.execute_block(channel, gc, block).await;
+                #[cfg(feature = "with-gcode-params")]
+                self.note_position().await;
+                return result;
+            }
             // Its target in the work coordinates
             GCodeValue::GRBLCmd(crate::processing::GrblCmd::Jog(jog))
                 if crate::processing::rs274::enabled(channel) && jog.refusal().is_none() =>
             {
                 self.motion_planner.motion_status().set_absolute_positioning(true);
-                let jog = crate::processing::rs274::state().await.resolve_jog(jog);
+                let position = self.motion_planner.motion_status().get_last_planned_position();
+                let position = position.is_set.then_some(position.world_pos);
+                let jog = match crate::processing::rs274::state().await.resolve_jog(jog, position.as_ref()) {
+                    Ok(jog) => jog,
+                    Err(crate::processing::rs274::Refusal::Error(code)) => return Err(CodeExecutionFailure::Grbl(code)),
+                    Err(crate::processing::rs274::Refusal::Homing) => return Err(CodeExecutionFailure::HomingRequired),
+                };
                 if jog.relative == Some(false) && self.motion_planner.beyond_travel(&jog.coords.as_vector()) {
                     return Err(CodeExecutionFailure::Grbl(crate::processing::rs274::error::TRAVEL_EXCEEDED));
                 }
@@ -2236,7 +2397,117 @@ impl GCodeProcessor {
             }
             _ => {}
         }
-        self.dispatch(channel, gc, _blocking).await
+        let result = self.dispatch(channel, gc, _blocking).await;
+        #[cfg(feature = "with-gcode-params")]
+        self.note_position().await;
+        #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
+        if result.is_ok() && equivalent.as_ref().is_some_and(|e| matches!(e.value, GCodeValue::G28(_))) {
+            crate::processing::grbl::STARTUP.signal(());
+        }
+        result
+    }
+
+    /// The position the parameters of the next line read (`#5420`, `#<_x>`). With the motion core, a move
+    /// built advances it before it is queued: nothing to wait for (the lines would stop overlapping)
+    #[cfg(feature = "with-gcode-params")]
+    async fn note_position(&self) {
+        let planned = self.motion_planner.motion_status().get_last_planned_position();
+        let mut state = crate::processing::rs274::state().await;
+        let position = state.checked_position().or(planned.is_set.then_some(planned.world_pos));
+        // With the cutter compensation, that of the program and not that of the tool
+        #[cfg(feature = "with-cutter-comp")]
+        let position = state.programmed(position.as_ref()).or(position);
+        state.position = position;
+    }
+
+    /// The cutter is a spindle without a direction output: it can not turn counter-clockwise
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-laser-or-spindle"))]
+    fn spindle_only_forward(&self) -> bool {
+        // The inverter turns it both ways
+        !cfg!(feature = "with-spindle-vfd")
+            && hwa::controllers::spindle_mode()
+            && !self.motion_planner.step_actuator().spindle_reversible()
+    }
+
+    /// Whether a hole can be tapped: it needs a spindle that comes back
+    #[cfg(feature = "dialect-rs274ngc")]
+    fn can_tap(&self) -> bool {
+        #[cfg(feature = "with-laser-or-spindle")]
+        return hwa::controllers::spindle_mode() && !self.spindle_only_forward();
+        #[cfg(not(feature = "with-laser-or-spindle"))]
+        false
+    }
+
+    /// The tapping of a hole begins or ends (see [crate::motion::overrides::Tapping]), once the motion
+    /// before it does and out of any feed hold. The spindle takes its time to the speed that was asked for
+    #[cfg(feature = "dialect-rs274ngc")]
+    async fn set_tapping(
+        &mut self,
+        order_num: u32,
+        guard: &mut Option<crate::motion::overrides::Tapping>,
+        on: bool,
+    ) -> Result<(), CodeExecutionFailure> {
+        self.wait_for_motion_idle().await;
+        while on && crate::motion::feed_hold::requested() {
+            if self.event_bus.has_flags(EventFlags::SYS_ALARM).await {
+                return Err(CodeExecutionFailure::Halted);
+            }
+            embassy_time::Timer::after_millis(20).await;
+        }
+        *guard = on.then(crate::motion::overrides::Tapping::begin);
+        let power = i32::from(SPINDLE_QUEUED.load(core::sync::atomic::Ordering::Relaxed).unsigned_abs());
+        let overridden = (power * i32::from(crate::motion::overrides::get().2) / 100).min(1000);
+        #[cfg(feature = "with-spindle-vfd")]
+        self.wait_for_spindle(None).await?;
+        self.spindle_dwell(order_num, (overridden - power) as i16).await
+    }
+
+    /// `M62`, `M63` and `M67`: the `M106` of an auxiliary output, that goes in the queue of the motion
+    #[cfg(all(feature = "dialect-rs274ngc", any(feature = "with-fan-layer", feature = "with-fan-extra-1")))]
+    fn output_command(output: u8, percent: u8) -> crate::processing::SPD {
+        crate::processing::SPD {
+            s: Some(math::Real::from_lit(i64::from(percent) * 255 / 100, 0)),
+            p: Some(math::Real::from_lit(output.into(), 0)),
+            d: None,
+        }
+    }
+
+    /// `M66`: once the motion ends, until the input is as asked or the time is over. A stop ends it
+    #[cfg(feature = "dialect-rs274ngc")]
+    async fn wait_for_input(&self, wait: &crate::processing::rs274::Wait, begun: u32) -> Result<(), CodeExecutionFailure> {
+        use crate::processing::rs274::Until;
+        use crate::tasks::task_inputs::level;
+        self.wait_for_motion_idle().await;
+        let start = embassy_time::Instant::now();
+        let timeout_ms = (wait.timeout_s * math::Real::from_lit(1000, 0)).round().int().max(0) as u64;
+        let mut before = level(wait.input);
+        let _read = loop {
+            let now = level(wait.input);
+            let done = match wait.until {
+                Until::Now => true,
+                Until::Rise => now && !before,
+                Until::Fall => !now && before,
+                Until::On => now,
+                Until::Off => !now,
+            };
+            if done {
+                break Some(now);
+            }
+            if start.elapsed().as_millis() >= timeout_ms {
+                break None;
+            }
+            if self.event_bus.has_flags(EventFlags::SYS_ALARM).await {
+                return Err(CodeExecutionFailure::Halted);
+            }
+            if crate::tasks::task_stepper::aborted_since(begun) {
+                return Ok(());
+            }
+            before = now;
+            embassy_time::Timer::after_millis(5).await;
+        };
+        #[cfg(feature = "with-gcode-params")]
+        crate::processing::rs274::state().await.set_waited(_read);
+        Ok(())
     }
 
     /// Runs a block of the RS274NGC dialect: checked as a whole, then its steps in order, each one
@@ -2248,12 +2519,72 @@ impl GCodeProcessor {
         gc: &GCodeCmd,
         block: &crate::processing::rs274::Block,
     ) -> CodeExecutionResult {
-        use crate::processing::rs274::{self, Execution, Machine, Pause, Refusal, Step};
-        // Its steps are not of a host: neither answered nor deferred on their own
-        const STEPS: CommChannel = CommChannel::Sink;
+        use crate::processing::rs274::{self, Execution};
+        if block.is_empty() {
+            return Ok(CodeExecutionSuccess::OK);
+        }
         self.refuse_when_halted(channel, &gc.value).await?;
         let begun = crate::tasks::task_stepper::aborts();
+        #[cfg(feature = "with-cutter-comp")]
+        rs274::state().await.stops(begun);
+        if !self.can_tap() && rs274::state().await.taps(block) {
+            return Err(CodeExecutionFailure::Grbl(rs274::error::UNSUPPORTED));
+        }
         rs274::state().await.check(block).map_err(CodeExecutionFailure::Grbl)?;
+        if let Some(input) = block.waits_for() {
+            let wired = self.motion_planner.step_actuator().control_inputs().wired;
+            if wired.checked_shr(input.into()).is_none_or(|w| w & 1 == 0) {
+                return Err(CodeExecutionFailure::Grbl(rs274::error::OUT_OF_RANGE));
+            }
+        }
+        #[cfg(feature = "with-laser-or-spindle")]
+        if block.spindle == 4 && self.spindle_only_forward() {
+            return Err(CodeExecutionFailure::Grbl(rs274::error::UNSUPPORTED));
+        }
+        self.run_steps(channel, gc, block, Execution::new(), begun).await
+    }
+
+    /// The program read up to the command `gc` (`$L`) begins at it: the machine goes where it would be
+    #[cfg(all(feature = "dialect-rs274ngc", feature = "with-print-job"))]
+    pub(crate) async fn start_from(&mut self, channel: CommChannel, gc: &GCodeCmd) -> CodeExecutionResult {
+        use crate::processing::rs274::{self, Block, Execution};
+        let begun = crate::tasks::task_stepper::aborts();
+        if !self.motion_planner.motion_status().get_last_planned_position().is_set {
+            self.write(channel, "[MSG:Home the machine before]\n").await;
+            return Err(CodeExecutionFailure::Grbl(rs274::error::NOT_FROM_HERE));
+        }
+        let approach = rs274::state().await.scan_end();
+        let approach = match approach {
+            Ok(approach) => approach,
+            Err(missing) => {
+                if let Some(tool) = missing {
+                    let msg = LineBuf::<80>::from_fmt(format_args!("[MSG:It needs the tool {}: T{} M6 before, or M61 Q{}]\n", tool, tool, tool));
+                    self.write(channel, msg.as_str()).await;
+                }
+                return Err(CodeExecutionFailure::Grbl(rs274::error::NOT_FROM_HERE));
+            }
+        };
+        let done = self.run_steps(channel, gc, &Block::new(), Execution::approaching(approach), begun).await;
+        if done.is_err() || crate::tasks::task_stepper::aborted_since(begun) {
+            rs274::state().await.restart();
+            return done.and(Err(CodeExecutionFailure::ERR));
+        }
+        done
+    }
+
+    /// The steps of a block, or of an approach. A stop since `begun` drops the ones left
+    #[cfg(feature = "dialect-rs274ngc")]
+    async fn run_steps(
+        &mut self,
+        channel: CommChannel,
+        gc: &GCodeCmd,
+        block: &crate::processing::rs274::Block,
+        mut run: crate::processing::rs274::Execution,
+        begun: u32,
+    ) -> CodeExecutionResult {
+        use crate::processing::rs274::{self, Machine, Pause, Refusal, Step};
+        // Its steps are not of a host: neither answered nor deferred on their own
+        const STEPS: CommChannel = CommChannel::Sink;
         // The interpreter owns the distance mode: what it gives is absolute
         self.motion_planner.motion_status().set_absolute_positioning(true);
         let cfg = self.motion_planner.motion_config();
@@ -2261,26 +2592,95 @@ impl GCodeProcessor {
         cfg.get_max_speed().foreach_values(|_, v| rapid = rapid.max(*v));
         // The diagonal of the axes: each one is held to its own limit by the planner
         let rapid = rapid * math::Real::from_lit(60 * 2, 0);
-        let mut run = Execution::new();
+        let mut tapping = None;
         loop {
             #[cfg(feature = "with-motion-core")]
             crate::tasks::task_motion_core::barrier().await;
             let position = self.motion_planner.motion_status().get_last_planned_position();
+            let mut state = rs274::state().await;
+            // The check mode (`$C`): nothing moves, nothing is turned on
+            let checked = state.checked_position();
             let machine = Machine {
-                position: position.is_set.then_some(position.world_pos),
+                position: checked.or(position.is_set.then_some(position.world_pos)),
                 rapid,
+                travel: {
+                    let (low, high) = self.motion_planner.motion_config().get_logical_travel();
+                    low.get_coord(rs274::tool_axis()).zip(high.get_coord(rs274::tool_axis()))
+                },
             };
-            let step = rs274::state().await.next(block, &mut run, &machine);
+            let step = state.next(block, &mut run, &machine);
+            let scanning = state.scanning();
+            if scanning && let Ok(Some(Step::Output { output, percent, .. })) = &step {
+                state.scan_output(*output, *percent);
+            }
+            drop(state);
+            let step = match (checked, step) {
+                (Some(_), Ok(Some(
+                    Step::Spindle(..) | Step::Tapping(_) | Step::Under(_) | Step::Output { .. } | Step::Wait(_) | Step::Pause(_),
+                ))) => continue,
+                (Some(_), Ok(Some(Step::End))) if scanning => continue,
+                // What it would find is not known
+                #[cfg(all(feature = "with-homing", feature = "with-z-axis"))]
+                (Some(_), Ok(Some(Step::Run(GCodeValue::G38(..))))) if scanning => {
+                    return Err(CodeExecutionFailure::Grbl(rs274::error::NOT_FROM_HERE));
+                }
+                (Some(_), Ok(Some(Step::End))) => {
+                    self.write(channel, "[MSG:Pgm End]\n").await;
+                    continue;
+                }
+                (_, step) => step,
+            };
             let value = match step {
                 Ok(None) => break,
                 Ok(Some(Step::Run(value))) => value,
                 Ok(Some(Step::Spindle(state, power))) => {
-                    let power = crate::processing::S { s: Some(power.round()), ..crate::processing::S::new() };
+                    let power = crate::processing::S { s: Some(power), ..crate::processing::S::new() };
                     match state {
                         3 => GCodeValue::M3(power),
                         4 => GCodeValue::M4(power),
                         _ => GCodeValue::M5,
                     }
+                }
+                Ok(Some(Step::Tapping(on))) => {
+                    self.set_tapping(gc.order_num, &mut tapping, on).await?;
+                    if crate::tasks::task_stepper::aborted_since(begun) {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(Some(Step::Under(on))) => {
+                    // Until it is out
+                    if !on {
+                        self.wait_for_motion_idle().await;
+                        if crate::tasks::task_stepper::aborted_since(begun) {
+                            break;
+                        }
+                    }
+                    crate::tasks::task_door::set_under(on);
+                    continue;
+                }
+                // Without any of them the block is refused
+                #[cfg(not(any(feature = "with-fan-layer", feature = "with-fan-extra-1")))]
+                Ok(Some(Step::Output { .. })) => continue,
+                #[cfg(any(feature = "with-fan-layer", feature = "with-fan-extra-1"))]
+                Ok(Some(Step::Output { output, percent, now })) => {
+                    if now {
+                        let mut actions = hwa::controllers::ToolActions::NONE;
+                        match output {
+                            0 => actions.fan_layer = Some(percent),
+                            _ => actions.fan_extra1 = Some(percent),
+                        }
+                        hwa::controllers::motion_control::STEP_DRIVER.apply_tools_now(&actions);
+                        continue;
+                    }
+                    GCodeValue::M106(Self::output_command(output, percent))
+                }
+                Ok(Some(Step::Wait(wait))) => {
+                    self.wait_for_input(&wait, begun).await?;
+                    if crate::tasks::task_stepper::aborted_since(begun) {
+                        break;
+                    }
+                    continue;
                 }
                 Ok(Some(Step::Pause(pause))) => {
                     self.wait_for_motion_idle().await;
@@ -2288,8 +2688,12 @@ impl GCodeProcessor {
                         break;
                     }
                     let msg = match pause {
-                        Pause::Program => LineBuf::<48>::from("[MSG:Program paused: ~ resumes it]\n"),
-                        Pause::Tool(tool) => LineBuf::<48>::from_fmt(format_args!("[MSG:Put tool {}, then ~]\n", tool)),
+                        Pause::Program => LineBuf::<80>::from("[MSG:Program paused: ~ resumes it]\n"),
+                        Pause::Tool(tool) => LineBuf::<80>::from_fmt(format_args!("[MSG:Put tool {}, then ~]\n", tool)),
+                        Pause::Approach => LineBuf::<80>::from("[MSG:Over the line: check the place, then ~]\n"),
+                        Pause::Orient => {
+                            LineBuf::<80>::from("[MSG:Turn the tool by hand: its edge away from I J, then ~]\n")
+                        }
                     };
                     self.write_all(msg.as_str()).await;
                     crate::motion::feed_hold::request(true);
@@ -2307,6 +2711,9 @@ impl GCodeProcessor {
                 }
                 Ok(Some(Step::End)) => {
                     self.wait_for_motion_idle().await;
+                    crate::motion::overrides::reset();
+                    crate::tasks::task_door::set_under(false);
+                    hwa::controllers::motion_control::STEP_DRIVER.power_override_changed();
                     self.write(channel, "[MSG:Pgm End]\n").await;
                     continue;
                 }
@@ -2326,6 +2733,12 @@ impl GCodeProcessor {
             if target.is_some_and(|t| self.motion_planner.beyond_travel(&t)) {
                 return Err(CodeExecutionFailure::Grbl(rs274::error::TRAVEL_EXCEEDED));
             }
+            if checked.is_some() {
+                if let Some(target) = target {
+                    rs274::state().await.check_moved(&target);
+                }
+                continue;
+            }
             crate::processing::grbl::note(&value);
             let step = GCodeCmd::new(gc.order_num, gc.line_tag, value);
             if let CodeExecutionSuccess::DEFERRED(_) = self.dispatch(STEPS, &step, true).await? {
@@ -2335,8 +2748,20 @@ impl GCodeProcessor {
                 break;
             }
         }
+        // A job stores its parameters at its end: they may change at every line
+        #[cfg(feature = "with-gcode-params")]
+        if channel != CommChannel::Internal {
+            rs274::state().await.parameters_changed();
+        }
         self.store_offsets().await;
         Ok(CodeExecutionSuccess::OK)
+    }
+
+    /// Stores the parameters (`#500`...) when they changed
+    #[cfg(all(feature = "with-gcode-params", feature = "with-print-job"))]
+    pub(crate) async fn store_parameters(&self) {
+        crate::processing::rs274::state().await.parameters_changed();
+        self.store_offsets().await;
     }
 
     /// Stores the offsets, the stored positions and the tools when they changed, as GRBL (without
@@ -2358,7 +2783,7 @@ impl GCodeProcessor {
     }
 
     /// Routes a command to the core that runs it
-    async fn dispatch(&mut self, channel: CommChannel, gc: &GCodeCmd, _blocking: bool) -> CodeExecutionResult {
+    pub(crate) async fn dispatch(&mut self, channel: CommChannel, gc: &GCodeCmd, _blocking: bool) -> CodeExecutionResult {
         // The moves of a host are built here and queued on the motion core, the other motion
         // commands run there, and the rest after the moves handed to it (see
         // `tasks::task_motion_core`)
@@ -2397,7 +2822,7 @@ impl GCodeProcessor {
 
     /// Fails a command that is not allowed in alarm mode (M112, a fault) while in it:
     /// [CodeExecutionFailure::Halted], no failure report after it (see [Self::refuse_halted])
-    async fn refuse_when_halted(&self, channel: CommChannel, value: &GCodeValue) -> Result<(), CodeExecutionFailure> {
+    pub(crate) async fn refuse_when_halted(&self, channel: CommChannel, value: &GCodeValue) -> Result<(), CodeExecutionFailure> {
         if !Self::allowed_while_halted(value) && self.event_bus.has_flags(EventFlags::SYS_ALARM).await {
             return Err(self.refuse_halted(channel).await);
         }
@@ -2759,7 +3184,26 @@ impl GCodeProcessor {
             // a job or another host may be using them
             #[cfg(feature = "dialect-rs274ngc")]
             GCodeValue::M803(s) => {
-                let _ = s;
+                if let (Some(dialect), Some(p)) = (s.s, s.p) {
+                    if p != math::ONE {
+                        return Err(CodeExecutionFailure::Grbl(crate::processing::rs274::error::UNSUPPORTED));
+                    }
+                    // Not under a job, that would go on in the other one
+                    if self.event_bus.get_status().await.intersects(
+                        EventFlags::MOVING | EventFlags::HOMING | EventFlags::JOB_PRINTING | EventFlags::JOB_PAUSED,
+                    ) {
+                        return Err(CodeExecutionFailure::Grbl(crate::processing::grbl::error::NOT_IDLE));
+                    }
+                    let on = !dialect.is_zero();
+                    crate::processing::rs274::state().await.set_dialect(on);
+                    crate::processing::rs274::ask(channel, None);
+                    self.store_offsets().await;
+                    self.write(channel, match on {
+                        true => "echo:Dialect: RS274NGC on the machine, stored (M803 S1 P1)\n",
+                        false => "echo:Dialect: RepRap on the machine, stored (M803 S0 P1)\n",
+                    }).await;
+                    return Ok(CodeExecutionSuccess::OK);
+                }
                 self.write(channel, match crate::processing::rs274::enabled(channel) {
                     true => "echo:Dialect: RS274NGC (M803 S1)\n",
                     false => "echo:Dialect: RepRap on this channel (M803 S0)\n",
@@ -2792,32 +3236,20 @@ impl GCodeProcessor {
             GCodeValue::G94 => Ok(CodeExecutionSuccess::OK),
             // Laser/spindle and coolant: queued with the motion
             GCodeValue::M3(p) => {
-                let power = Self::power_percent(p.s);
-                self.queue_tool_actions(channel, gc.order_num, hwa::controllers::ToolActions {
-                    cutter: Some(hwa::controllers::CutterState::Clockwise(power)),
-                    ..hwa::controllers::ToolActions::NONE
-                })
-                .await
+                let cutter = hwa::controllers::CutterState::Clockwise(Self::power_thousandths(p.s));
+                self.set_cutter(channel, gc.order_num, cutter).await
             }
             GCodeValue::M4(p) => {
-                let power = Self::power_percent(p.s);
-                let cutter = match hwa::controllers::spindle_mode() {
-                    // No dynamic power: it turns at its speed whatever the motion does
-                    true => hwa::controllers::CutterState::Clockwise(power),
-                    false => hwa::controllers::CutterState::CounterClockwise(power),
-                };
-                self.queue_tool_actions(channel, gc.order_num, hwa::controllers::ToolActions {
-                    cutter: Some(cutter),
-                    ..hwa::controllers::ToolActions::NONE
-                })
-                .await
+                // It would turn the wrong way
+                #[cfg(all(feature = "dialect-rs274ngc", feature = "with-laser-or-spindle"))]
+                if self.spindle_only_forward() {
+                    return Err(CodeExecutionFailure::Grbl(crate::processing::grbl::error::UNSUPPORTED_GCODE));
+                }
+                let cutter = hwa::controllers::CutterState::CounterClockwise(Self::power_thousandths(p.s));
+                self.set_cutter(channel, gc.order_num, cutter).await
             }
             GCodeValue::M5 => {
-                self.queue_tool_actions(channel, gc.order_num, hwa::controllers::ToolActions {
-                    cutter: Some(hwa::controllers::CutterState::Off),
-                    ..hwa::controllers::ToolActions::NONE
-                })
-                .await
+                self.set_cutter(channel, gc.order_num, hwa::controllers::CutterState::Off).await
             }
             GCodeValue::M7 => {
                 self.queue_tool_actions(channel, gc.order_num, hwa::controllers::ToolActions {
@@ -3545,6 +3977,11 @@ impl GCodeProcessor {
             GCodeValue::M112 => {
                 self.emergency_stop(crate::processing::HaltReason::EmergencyStop).await;
                 Ok(CodeExecutionSuccess::OK)
+            }
+            // Not while the emergency stop is still pressed
+            #[cfg(feature = "dialect-rs274ngc")]
+            GCodeValue::M999 if crate::tasks::task_inputs::active(crate::tasks::task_inputs::Role::EmergencyStop) => {
+                Err(self.refuse_halted(channel).await)
             }
             GCodeValue::M999 => {
                 #[cfg(feature = "with-hot-end")]

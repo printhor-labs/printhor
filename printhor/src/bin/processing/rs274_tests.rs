@@ -70,7 +70,7 @@ impl Bench {
     fn new() -> Self {
         Self {
             interpreter: Interpreter::new(),
-            machine: Machine { position: Some(xyz(0.0, 0.0, 0.0)), rapid: mm(5000.0) },
+            machine: Machine { position: Some(xyz(0.0, 0.0, 0.0)), rapid: mm(5000.0), travel: Some((Real::from_lit(-1000, 0), Real::from_lit(1000, 0))) },
         }
     }
 
@@ -92,10 +92,13 @@ impl Bench {
     fn try_run(&mut self, line: &str) -> Result<Vec<String>, Refusal> {
         let b = block(line);
         self.interpreter.check(&b)?;
-        let mut run = Execution::new();
+        self.steps(&b, Execution::new())
+    }
+
+    fn steps(&mut self, b: &Block, mut run: Execution) -> Result<Vec<String>, Refusal> {
         let mut out = Vec::new();
-        while let Some(step) = self.interpreter.next(&b, &mut run, &self.machine)? {
-            assert!(out.len() < 200, "{} never ends", line);
+        while let Some(step) = self.interpreter.next(b, &mut run, &self.machine)? {
+            assert!(out.len() < 200, "it never ends");
             let mut text = String::new();
             let _ = match step {
                 Step::Run(GCodeValue::G0(t)) => {
@@ -185,7 +188,7 @@ fn a_refused_block_changes_nothing() {
         ("G91 G53", error::G53_MOTION),
         ("G91 G4", error::MISSING_WORD),
         ("G91 G4 P-1", error::NEGATIVE),
-        ("G91 G10 L2 P12 X0", error::INVALID_WCS),
+        ("G91 G10 L2 P199 X0", error::INVALID_WCS),
         ("G91 G10 L2 P1", error::NO_AXIS_WORDS),
         ("G91 G10 L2 P1.5 X0", error::NOT_INTEGER),
         ("G91 G92", error::NO_AXIS_WORDS),
@@ -273,6 +276,7 @@ fn arcs_are_checked_and_scaled() {
     b.refused("X30 I5", error::INVALID_TARGET);
     b.refused("G3 X100 R5", error::ARC_RADIUS);
     b.refused("G3 X12 I1 K1", error::UNUSED_WORDS);
+    b.run("G2 X10 I5 K0", &["ARC 10 0 0 IJKR 5 - 0 - F100"]);
     b.run("G90.1 G3 X20 I15 J0", &["ARC 20 0 0 IJKR 5 0 - - F100"]);
     b.run("G91.1 G18 G2 X30 R5", &["G18", "ARC 30 0 0 IJKR - - - 5 F100"]);
     // Inverse time: half a circle of radius 5 in half a minute
@@ -292,8 +296,11 @@ fn inverse_time_feeds() {
 fn exact_stop_rests_after_the_cuts() {
     let mut b = Bench::new();
     b.run("G61 G1 X1 F100", &["FEED 1 0 0 F100", "DWELL 0"]);
-    b.run("G0 X2", &["RAPID 2 0 0"]);
-    b.run("G64 G1 X3", &["FEED 3 0 0 F100"]);
+    b.run("G0 X2", &["RAPID 2 0 0", "DWELL 0"]);
+    b.run("G64 P0.01 Q0.01", &[]);
+    b.run("G1 X3", &["FEED 3 0 0 F100"]);
+    b.run("G61.1 X4", &["FEED 4 0 0 F100", "DWELL 0"]);
+    b.refused("G61 P1", error::UNUSED_WORDS);
 }
 
 #[test]
@@ -382,9 +389,12 @@ fn an_unknown_position_needs_a_homing() {
 
 #[test]
 fn codes_of_other_dialects_stand_alone() {
-    for (ch, value) in [('g', (29, 0)), ('m', (104, 0)), ('m', (500, 0)), ('$', (1, 0))] {
+    for (ch, value) in [('g', (29, 0)), ('m', (114, 0)), ('m', (500, 0)), ('$', (1, 0))] {
         assert_eq!(Block::new().push(ch, Some(value)), Push::Foreign, "{}{:?}", ch, value);
     }
+    // One that this machine does not have either is of the user
+    #[cfg(all(feature = "with-gcode-params", not(feature = "with-hot-end")))]
+    assert_eq!(Block::new().push('m', Some((104, 0))), Push::Taken);
     // A G code that does not know the frames is refused, not run in the wrong place
     for line in ["G5 X1 Y1 I1 J1 P1 Q1", "G38.1 X1 F1", "G11"] {
         Bench::new().refused(line, error::UNSUPPORTED);
@@ -432,4 +442,389 @@ fn probing_cycles() {
         assert_eq!((t.z, t.f, m), (Some(mm(target)), Some(mm(100.0)), mode), "{}", line);
     }
     assert!(b.modes().starts_with("G38.5 "));
+}
+
+/// `G10 L2 R`: the program turns around the origin of its system, `G92` within the rotation and the length
+/// of the tool out of it
+#[test]
+fn a_work_offset_turned() {
+    let mut b = Bench::new();
+    b.run("G10 L2 P1 X10 Y20 R90", &[]);
+    b.run("G0 X5 Y0", &["RAPID 10 25 0"]);
+    // The other axis stays where the program has it
+    b.run("Y2", &["RAPID 8 25 0"]);
+    b.run("G91 X1", &["RAPID 8 26 0"]);
+    b.run("G90 G1 X5 Y2 Z-1 F100", &["FEED 8 25 -1 F100"]);
+    // G53 and the stored positions are of the machine
+    b.run("G53 G0 X1", &["RAPID 1 25 -1"]);
+    b.run("G28 X5", &["RAPID 1 25 -1", "RAPID 0 25 -1"]);
+    b.run("G0 X0 Y0 Z0", &["RAPID 10 20 0"]);
+    // R alone, and it is kept by an L20
+    b.run("G10 L2 P1 R180", &[]);
+    b.run("X1 Y1", &["RAPID 9 19 0"]);
+    b.run("G10 L20 P1 X0", &[]);
+    b.run("X1", &["RAPID 8 19 0"]);
+    b.run("X0 Y0", &["RAPID 9 20 0"]);
+    b.run("G92 X10", &[]);
+    b.run("X11 Y1", &["RAPID 8 19 0"]);
+    b.run("G92.1", &[]);
+    // Another system is not turned
+    b.run("G55 X1 Y1", &["RAPID 1 1 0"]);
+    b.run("G54", &[]);
+    #[cfg(feature = "with-arcs")]
+    {
+        b.run("G10 L2 P1 X0 Y0 R90", &[]);
+        b.run("G0 X0 Y0", &["RAPID 0 0 0"]);
+        b.run("G2 X10 I5 F100", &["ARC 0 10 0 IJKR 0 5 - - F100"]);
+        b.run("G90.1 G3 X0 Y0 I5 J0", &["ARC 0 0 0 IJKR 0 -5 - - F100"]);
+        b.run("G91.1 G2 X10 R5", &["ARC 0 10 0 IJKR - - - 5 F100"]);
+        b.refused("G18 G2 X0 Z0 R5", error::UNSUPPORTED);
+    }
+    b.refused("G10 L20 P1 X0 R5", error::UNUSED_WORDS);
+    b.refused("G19 G81 X1 R1 Z1 F100", error::UNSUPPORTED);
+    b.run("G17 G81 X1 Y0 R1 Z-1 F100", &["RAPID 0 10 1", "RAPID 0 1 1", "FEED 0 1 -1 F100", "RAPID 0 1 1"]);
+    // The offset a host subtracts gives the position of the program
+    let position = b.machine.position.unwrap();
+    let work = position - b.interpreter.offset_at(&position);
+    assert_eq!([CoordSel::X, CoordSel::Y, CoordSel::Z].map(|a| number(work.get_coord(a).unwrap())), ["1", "0", "1"]);
+}
+
+/// The jogs go along the axes of the program
+#[test]
+fn a_jog_in_a_turned_system() {
+    use crate::processing::grbl::Jog;
+    let mut b = Bench::new();
+    b.run("G10 L2 P1 X10 Y20 R90", &[]);
+    let jog = |relative, machine, x: Option<f32>, y: Option<f32>| {
+        let mut target = TVector::new();
+        target.set_coord(CoordSel::X, x.map(mm));
+        target.set_coord(CoordSel::Y, y.map(mm));
+        let position = xyz(8.0, 25.0, 0.0);
+        let jog = Jog { coords: efsxyz(&target), relative: Some(relative), inches: None, machine, assigned: true, invalid: false };
+        let v = b.interpreter.resolve_jog(&jog, Some(&position)).ok().unwrap().coords.as_vector();
+        [CoordSel::X, CoordSel::Y].map(|a| v.get_coord(a).map(number))
+    };
+    let some = |x: &str, y: &str| [Some(String::from(x)), Some(String::from(y))];
+    assert_eq!(jog(true, false, Some(3.0), None), some("0", "3"));
+    assert_eq!(jog(false, false, Some(0.0), None), some("8", "20"));
+    assert_eq!(jog(false, true, Some(3.0), None), [Some(String::from("3")), None]);
+}
+
+#[test]
+fn the_sines_are_exact_enough() {
+    for tenths in (-7300i64..7300).step_by(37) {
+        let (sin, cos) = sin_cos(Real::from_lit(tenths, 1));
+        let angle = (tenths as f64 / 10.0).to_radians();
+        assert!((sin.to_f64() - angle.sin()).abs() < 5e-7 && (cos.to_f64() - angle.cos()).abs() < 5e-7, "{}", tenths);
+    }
+    assert_eq!(sin_cos(Real::from_lit(-90, 0)), (-math::ONE, math::ZERO));
+}
+
+#[test]
+fn g52_shifts_the_origin() {
+    let mut b = Bench::new();
+    b.run("G10 L2 P1 X10 Y10", &[]);
+    b.run("G52 X5", &[]);
+    b.run("G0 X0 Y0", &["RAPID 15 10 0"]);
+    // Of every system, and the same thing as G92
+    b.run("G55 X0 Y0", &["RAPID 5 0 0"]);
+    b.run("G92.2 X1", &["RAPID 1 0 0"]);
+    b.run("G92.3 X1", &["RAPID 6 0 0"]);
+    b.run("G52 X0", &[]);
+    b.run("G0 X1", &["RAPID 1 0 0"]);
+    b.refused("G52", error::NO_AXIS_WORDS);
+    b.refused("G52 X1 G1 F100", error::AXIS_CONFLICT);
+}
+
+#[test]
+fn the_additional_work_offsets() {
+    let mut b = Bench::new();
+    b.run("G10 L2 P10 X10 Y10", &[]);
+    b.run("G10 L2 P11 X20 R90", &[]);
+    b.run("G54.1 P1 G0 X1 Y1", &["RAPID 11 11 0"]);
+    assert!(b.modes().contains(" G54.1 P1 "), "{}", b.modes());
+    // In a cycle in effect, the P is the one of the system, not a dwell
+    b.run("G82 X0 Y0 R1 Z-1 P2 F100", &["RAPID 11 11 1", "RAPID 10 10 1", "FEED 10 10 -1 F100", "DWELL 2000", "RAPID 10 10 1"]);
+    b.run("G54.1 P2 X1 Y0", &["RAPID 20 1 1", "FEED 20 1 -1 F100", "DWELL 2000", "RAPID 20 1 1"]);
+    b.run("G10 L2 P0 X5 R0", &[]);
+    b.run("G0 X1 Y0", &["RAPID 6 0 1"]);
+    b.refused("G54.1 X1", error::MISSING_WORD);
+    b.refused("G54.1 P0", error::INVALID_WCS);
+    b.refused(&alloc::format!("G54.1 P{}", CNC_WCS_EXTRA + 1), error::INVALID_WCS);
+    b.refused("G54.1 P1 G4", error::AXIS_CONFLICT);
+    b.refused("G54.1 P1 G84 X1 Z-1 R1 F100", error::AXIS_CONFLICT);
+    b.refused("G54.1 P1 G55", error::MODAL_GROUP);
+    // The end of the program goes back to G54, and keeps them
+    b.run("M2", &["M5 0", "End"]);
+    assert!(b.modes().contains(" G54 "));
+    assert_eq!(number(b.interpreter.offset(10).get_coord(CoordSel::X).unwrap()), "5");
+}
+
+/// The feed rate goes with the spindle, that comes back at the bottom
+#[test]
+fn tapping() {
+    let mut b = Bench::new();
+    b.refused("G84 X1 Y1 Z-3 R1 F100", error::TAP_SPINDLE);
+    b.run("S500 M3", &["M3 127.5"]);
+    b.run("G0 Z5", &["RAPID 0 0 5"]);
+    b.refused("G74 X1 Y1 Z-3 R1 F100", error::TAP_SPINDLE);
+    b.refused("G84 X1 Y1 Z-3 R1 F100 Q1", error::UNSUPPORTED);
+    b.run("G98 G84 X1 Y1 Z-3 R1 P0.5 F100", &[
+        "RAPID 1 1 5", "RAPID 1 1 1", "Tapping(true)", "FEED 1 1 -3 F100", "M5 0", "DWELL 500", "M4 127.5", "FEED 1 1 5 F100",
+        "M3 127.5", "Tapping(false)",
+    ]);
+    b.run("G99 X2 P0", &[
+        "RAPID 2 1 5", "RAPID 2 1 1", "Tapping(true)", "FEED 2 1 -3 F100", "M5 0", "M4 127.5", "FEED 2 1 1 F100", "M3 127.5",
+        "Tapping(false)",
+    ]);
+    assert!(b.modes().contains(" M3 ") && b.modes().starts_with("G84 "), "{}", b.modes());
+    // The next holes need it on too
+    b.run("M5", &["M5 0"]);
+    b.refused("X3", error::TAP_SPINDLE);
+    b.run("M4", &["M4 127.5"]);
+    b.run("G74 X3 Z-3 R1", &[
+        "RAPID 3 1 1", "Tapping(true)", "FEED 3 1 -3 F100", "M5 0", "M3 127.5", "FEED 3 1 1 F100", "M4 127.5", "Tapping(false)",
+    ]);
+}
+
+#[test]
+fn lengths_added_and_from_the_setter() {
+    let mut b = Bench::new();
+    b.run("G10 L1 P1 Z10", &[]);
+    b.run("G43 H1", &[]);
+    b.run("G43.2 Z2", &[]);
+    b.run("G0 Z0", &["RAPID 0 0 12"]);
+    b.run("G43.2 H1", &[]);
+    b.run("G0 Z0", &["RAPID 0 0 22"]);
+    b.run("G0 G43.2 H1", &[]);
+    #[cfg(feature = "with-gcode-params")]
+    {
+        // The one of the tool in the spindle, not the one in effect
+        assert_eq!(b.interpreter.system_parameter(5403), math::ZERO);
+        b.run("M61 Q1", &[]);
+        assert_eq!(b.interpreter.system_parameter(5403), mm(10.0));
+        assert_eq!(b.interpreter.system_parameter(5401), math::ZERO);
+    }
+    b.refused("G43.2", error::MISSING_WORD);
+    b.refused("G43.2 H1 Z1", error::AXIS_CONFLICT);
+    b.refused("G43.2 H99", error::INVALID_TOOL);
+    b.refused("G0 G43.2 Z1", error::AXIS_CONFLICT);
+    // L11: neither G92, nor the system in use, nor the length in effect count
+    b.run("G49 G10 L2 P9 Z-27", &[]);
+    b.run("G10 L2 P1 Z5", &[]);
+    b.run("G92 Z3", &[]);
+    b.run("G53 G0 Z-30", &["RAPID 0 0 -30"]);
+    b.run("G10 L11 P2 Z0", &[]);
+    b.run("G10 L11 P3 Z1", &[]);
+    b.run("G92.1", &[]);
+    b.run("G10 L2 P1 Z0", &[]);
+    b.run("G43 H2 G0 Z0", &["RAPID 0 0 -3"]);
+    b.run("G43 H3 G0 Z0", &["RAPID 0 0 -4"]);
+}
+
+#[cfg(all(feature = "with-homing", feature = "with-z-axis"))]
+#[test]
+fn a_tool_change_with_a_setter() {
+    let mut b = Bench::new();
+    b.interpreter.set_change_setting(341, mm(3.0)).unwrap();
+    assert_eq!(b.interpreter.set_change_setting(341, mm(1.0)), Err(error::UNSUPPORTED));
+    assert_eq!(b.interpreter.set_change_setting(343, mm(0.0)), Err(error::NEGATIVE));
+    // Where is it?
+    b.refused("T1 M6", error::INVALID_WCS);
+    b.run("G10 L2 P9 X50 Y60 Z7", &[]);
+    b.run("G0 X1 Y2 Z3", &["RAPID 1 2 3"]);
+    // The bench does not move for a probing: every contact is where the tool was, the last one at 997
+    b.run(
+        "T1 M6 M3 S500",
+        &["RAPID 1 2 995", "RAPID 50 60 995", "Pause(Tool(1))", "probe", "RAPID 50 60 995", "probe", "RAPID 50 60 995", "RAPID 1 2 995", "M3 127.5"],
+    );
+    b.run("G0 Z0", &["RAPID 1 2 988"]);
+    b.run("G49", &[]);
+    b.run("G43 H1 G0 Z1", &["RAPID 1 2 989"]);
+    // Nothing to measure, or nothing at all to do
+    b.run("M5 T0 M6", &["M5 0", "RAPID 1 2 995", "RAPID 50 60 995", "Pause(Tool(0))", "RAPID 1 2 995", "M5 0"]);
+    b.interpreter.set_change_setting(341, mm(4.0)).unwrap();
+    b.run("T5 M6", &[]);
+    b.interpreter.restore(true, false, false);
+    b.run("T6 M6", &["Pause(Tool(6))"]);
+}
+
+#[test]
+fn what_is_stored_comes_back() {
+    let mut from = Interpreter::new();
+    from.set_change_setting(342, mm(33.0)).unwrap();
+    from.set_change_setting(341, mm(4.0)).unwrap();
+    #[cfg(feature = "with-gcode-params")]
+    {
+        use crate::processing::params::{CNC_PARAMS_STORED, Key};
+        from.params.set(Key::number(500), mm(1.5), 0).unwrap();
+        from.params.set(Key::number(499 + CNC_PARAMS_STORED as u16), mm(2.5), 3).unwrap();
+        assert_eq!(from.params.used(), 0);
+        from.dirty = false;
+        from.parameters_changed();
+        assert!(from.dirty);
+        // The same value again is no change
+        from.dirty = false;
+        from.params.set(Key::number(500), mm(1.5), 0).unwrap();
+        from.parameters_changed();
+        assert!(!from.dirty);
+        // Nor is what a program only checked does
+        from.check_begin(None);
+        from.params.set(Key::number(500), mm(9.0), 0).unwrap();
+        from.parameters_changed();
+        assert!(!from.dirty);
+        from.check_end();
+    }
+    let mut values = Vec::new();
+    from.persistent(|v| values.push(*v));
+    assert_eq!(values.len(), Interpreter::PERSISTENT);
+    let mut to = Interpreter::new();
+    let mut k = 0;
+    to.persistent(|v| {
+        *v = values[k];
+        k += 1;
+    });
+    assert_eq!(to.change_setting(342), Some(mm(33.0)));
+    assert_eq!(to.change_setting(341), Some(mm(4.0)));
+    assert_eq!(to.dialect, None);
+    #[cfg(feature = "with-gcode-params")]
+    {
+        use crate::processing::params::Key;
+        assert_eq!(to.params.get(Key::number(500), 2), Some(mm(1.5)));
+        to.restore(false, false, true);
+        assert_eq!(to.params.get(Key::number(500), 0), Some(math::ZERO));
+    }
+}
+
+#[test]
+fn boring_by_hand() {
+    let mut b = Bench::new();
+    b.run("G0 Z5", &["RAPID 0 0 5"]);
+    b.run("S500 M3", &["M3 127.5"]);
+    b.run("G99 G88 X1 Y1 Z-3 R1 P0.5 F100", &[
+        "RAPID 1 1 5", "RAPID 1 1 1", "FEED 1 1 -3 F100", "DWELL 500", "M5 0", "Pause(Program)", "RAPID 1 1 1", "M3 127.5",
+    ]);
+    b.run("M5", &["M5 0"]);
+    b.run("X2 P0", &["RAPID 2 1 1", "FEED 2 1 -3 F100", "Pause(Program)", "RAPID 2 1 1"]);
+}
+
+#[test]
+fn back_boring() {
+    let mut b = Bench::new();
+    b.run("G0 Z5", &["RAPID 0 0 5"]);
+    let hole = "G98 G87 X10 Y10 Z-20 R1 I-3 K-15 F100";
+    b.refused(hole, error::TAP_SPINDLE);
+    b.run("S500 M3", &["M3 127.5"]);
+    b.run(hole, &[
+        "RAPID 10 10 5", "RAPID 10 10 1", "M5 0", "Pause(Orient)", "Under(true)", "RAPID 7 10 1", "RAPID 7 10 -20",
+        "RAPID 10 10 -20", "M3 127.5", "FEED 10 10 -15 F100", "FEED 10 10 -20 F100", "M5 0", "Pause(Orient)",
+        "RAPID 7 10 -20", "RAPID 7 10 5", "RAPID 10 10 5", "M3 127.5", "Under(false)",
+    ]);
+    // The next holes keep everything
+    let next = b.try_run("G99 X20").unwrap();
+    assert_eq!((next[5].as_str(), next[14].as_str()), ("RAPID 17 10 1", "RAPID 17 10 1"), "{:?}", next);
+    // The top from the bottom, and the shift along the axes of a turned system
+    b.run("G80", &[]);
+    b.run("G10 L2 P1 R90", &[]);
+    let turned = b.try_run("G91 G87 X0 Y0 Z-21 R0 J2 K5").unwrap();
+    assert!(turned.iter().any(|s| s == "RAPID 18 10 -20") && turned.iter().any(|s| s == "FEED 20 10 -15 F100"), "{:?}", turned);
+    b.run("G90 G80 G10 L2 P1 R0", &[]);
+    b.refused("G87 X10 Z-20 R1 K-15", error::MISSING_WORD);
+    b.refused("G87 X10 Z-20 R1 I0 K-15", error::MISSING_WORD);
+    b.refused("G87 X10 Z-20 R1 I3", error::MISSING_WORD);
+    b.refused("G87 X10 Z-20 R1 I3 K-15 P1", error::UNSUPPORTED);
+    b.refused("G87 X10 Z-20 R1 I3 K2", error::INVALID_TARGET);
+    b.refused("G87 X10 Z-20 R1 I3 K-21", error::INVALID_TARGET);
+    b.refused("G18 G87 X10 Y-20 Z1 R1 I3 K-15", error::UNSUPPORTED);
+}
+
+#[test]
+fn inputs_and_outputs() {
+    let mut b = Bench::new();
+    #[cfg(feature = "with-fan-layer")]
+    {
+        let set = |percent: u8, now: bool| alloc::format!("Output {{ output: 0, percent: {}, now: {} }}", percent, now);
+        // Before the move of its line
+        b.run("G1 X5 F100 M62 P0", &[&set(100, false), "FEED 5 0 0 F100"]);
+        b.run("M63 P0", &[&set(0, false)]);
+        b.run("M64 P0", &[&set(100, true)]);
+        b.run("M65 P0", &[&set(0, true)]);
+        b.run("M67 E0 Q40.4", &[&set(40, false)]);
+        b.run("M68 E0 Q100", &[&set(100, true)]);
+        b.refused("M67 E0 Q101", error::OUT_OF_RANGE);
+        b.refused("M67 E0", error::MISSING_WORD);
+        b.refused("M62", error::MISSING_WORD);
+        b.refused("M62 P0 M63 P0", error::REPEATED_WORD);
+        b.refused("M62 M63 P0", error::MODAL_GROUP);
+        b.refused("G4 P0 M62", error::AXIS_CONFLICT);
+        b.refused("M62 P0 Q1", error::UNUSED_WORDS);
+        // With the compensation on they stay between the same moves
+        #[cfg(feature = "with-cutter-comp")]
+        {
+            b.run("G0 X0 Y0", &["RAPID 0 0 0"]);
+            b.run("G41.1 D2 G1 X10 F100", &[]);
+            b.run("X20", &["FEED 10 1 0 F100"]);
+            b.run("M62 P0", &[]);
+            b.run("X30", &["FEED 20 1 0 F100", &set(100, false)]);
+            b.refused("M66 P0", error::COMP_ACTIVE);
+            b.run("G40 G1 X40", &["FEED 30 1 0 F100", "FEED 40 0 0 F100"]);
+        }
+    }
+    b.refused("M62 P7", error::OUT_OF_RANGE);
+    let wait = b.try_run("M66 P5 L3 Q2").unwrap();
+    assert!(wait.len() == 1 && wait[0].starts_with("Wait(Wait { input: 5, until: On, timeout_s: 2"), "{:?}", wait);
+    b.refused("M66 P5 L3", error::MISSING_WORD);
+    b.refused("M66 P5 L5 Q1", error::OUT_OF_RANGE);
+    b.refused("M66 L3 Q1", error::MISSING_WORD);
+    b.refused("M66 E0 L0", error::OUT_OF_RANGE);
+    #[cfg(feature = "with-gcode-params")]
+    for (input, value) in [(Some(true), 1.0), (Some(false), 0.0), (None, -1.0)] {
+        b.interpreter.set_waited(input);
+        assert_eq!(b.interpreter.system_parameter(5399), mm(value));
+    }
+}
+
+/// A program read up to a line, and how it begins there
+#[cfg(feature = "with-print-job")]
+fn read_up_to(b: &mut Bench, lines: &[&str]) -> Result<Vec<String>, Option<u16>> {
+    let real = b.machine.position;
+    b.interpreter.scan_begin(real);
+    for line in lines {
+        b.try_run(line).unwrap();
+        let at = b.machine.position.unwrap();
+        b.interpreter.check_moved(&at);
+    }
+    b.machine.position = real;
+    let approach = b.interpreter.scan_end()?;
+    Ok(b.steps(&Block::new(), Execution::approaching(approach)).unwrap())
+}
+
+#[cfg(feature = "with-print-job")]
+#[test]
+fn a_program_begins_at_a_line() {
+    let mut b = Bench::new();
+    b.interpreter.laser_mode = false;
+    let before = ["G20 G0 X1 Y2 Z1", "S500 M3", "M8", "G21 G10 L2 P2 X10", "G55 G1 X20 Z-3 F150", "G91"];
+    assert_eq!(read_up_to(&mut b, &before).unwrap(), [
+        "RAPID 0 0 1000", "RAPID 30 50.8 1000", "Pause(Approach)", "M3 127.5", "M8", "FEED 30 50.8 -3 F150",
+    ]);
+    // The rest of the program finds its modes and its offsets
+    b.run("X5", &["FEED 35 50.8 -3 F150"]);
+    b.run("G90 X0", &["FEED 10 50.8 -3 F150"]);
+
+    // A laser only burns once it is down
+    let mut b = Bench::new();
+    b.interpreter.laser_mode = true;
+    assert_eq!(read_up_to(&mut b, &["S500 M3", "G1 X10 F200"]).unwrap(), [
+        "RAPID 0 0 1000", "RAPID 10 0 1000", "Pause(Approach)", "FEED 10 0 0 F200", "M3 127.5",
+    ]);
+
+    // Another tool, or in a contour
+    let mut b = Bench::new();
+    b.run("M61 Q1", &[]);
+    assert_eq!(read_up_to(&mut b, &["T2 M6"]), Err(Some(2)));
+    b.interpreter.check_end();
+    assert_eq!(read_up_to(&mut b, &["T2 M6", "G0 X3", "T1 M6"]).unwrap()[1], "RAPID 3 0 1000");
+    #[cfg(feature = "with-cutter-comp")]
+    assert_eq!(read_up_to(&mut b, &["G0 X0 Y0", "G41.1 D2 G1 X10 F100"]), Err(None));
 }

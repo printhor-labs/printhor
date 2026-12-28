@@ -710,7 +710,7 @@ async fn init_controllers_and_spawn_tasks(
         _context.serial_usb_tx,
         #[cfg(feature = "with-serial-port-1")]
         _context.serial_port_1_tx,
-        #[cfg(feature = "with-serial-port-2")]
+        #[cfg(host_port_2)]
         _context.serial_port_2_tx,
         #[cfg(feature = "with-motion")]
         motion_planner,
@@ -901,7 +901,7 @@ async fn init_controllers_and_spawn_tasks(
                 _context.serial_usb_rx_stream,
                 #[cfg(feature = "with-serial-port-1")]
                 _context.serial_port_1_rx_stream,
-                #[cfg(feature = "with-serial-port-2")]
+                #[cfg(host_port_2)]
                 _context.serial_port_2_rx_stream,
             ),
             #[cfg(feature = "with-print-job")]
@@ -911,6 +911,18 @@ async fn init_controllers_and_spawn_tasks(
         ));
 
     //#endregion
+
+    #[cfg(feature = "dialect-rs274ngc")]
+    spawn_task(spawner, "safety door task", tasks::task_door::task_door(processor.clone()));
+    #[cfg(feature = "dialect-rs274ngc")]
+    spawn_task(spawner, "control inputs task", tasks::task_inputs::task_inputs(processor.clone()));
+
+    #[cfg(feature = "with-spindle-vfd")]
+    spawn_task(spawner, "spindle drive task", tasks::task_vfd::task_vfd(
+        processor.clone(),
+        _context.serial_port_2_tx,
+        _context.serial_port_2_rx_stream,
+    ));
 
     #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
     spawn_task(spawner, "hard limits task", tasks::task_limits::task_limits(processor.clone()));

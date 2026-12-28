@@ -97,6 +97,9 @@ jobs:
             --send M115 --send '$H' --send "G1 X50 Y60 Z10 F6000" --send M400 --send M114 --timeout 60 > wasm-run.log
           grep -q 'MACHINE_TYPE: *Browser simulator' wasm-run.log
           grep -q '^X:50.00 Y:60.00 Z:10.00' wasm-run.log || { cat wasm-run.log; exit 1; }
+          # A GRBL host that sends ahead: every line answered once, the tool changes included
+          node hwi-boards/printhor-hwi_wasm/js/host-session.mjs target/wasm32-unknown-unknown/release-opt/printhor.wasm \
+            printhor/assets/cam/freecad.ngc printhor/assets/cam/fusion_grbl.nc
       - name: Generate doc
         env:
           RUSTDOCFLAGS: --html-in-header doc/doc.header.html

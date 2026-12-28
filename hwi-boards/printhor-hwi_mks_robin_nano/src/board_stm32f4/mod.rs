@@ -896,6 +896,8 @@ impl HwiContract for Contract {
             if #[cfg(feature = "with-motion")] {
 
                 let motion_pins = device::StepActuator {
+                    control_1_pin: embassy_stm32::gpio::Input::new(p.PA4, embassy_stm32::gpio::Pull::Up),
+                    control_2_pin: embassy_stm32::gpio::Input::new(p.PE6, embassy_stm32::gpio::Pull::Up),
                     #[cfg(feature = "with-x-axis")]
                     x_enable_pin: embassy_stm32::gpio::Output::new(p.PE4, embassy_stm32::gpio::Level::High, embassy_stm32::gpio::Speed::VeryHigh),
                     #[cfg(feature = "with-y-axis")]

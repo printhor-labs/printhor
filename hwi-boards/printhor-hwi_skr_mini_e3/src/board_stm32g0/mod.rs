@@ -1002,6 +1002,8 @@ impl HwiContract for Contract {
         cfg_if::cfg_if! {
             if #[cfg(feature = "with-motion")] {
                 let motion_pins = device::StepActuator {
+                    #[cfg(not(feature = "with-e-axis"))]
+                    control_pin: embassy_stm32::gpio::Input::new(p.PC15, embassy_stm32::gpio::Pull::Up),
                     #[cfg(feature = "with-x-axis")]
                     x_enable_pin: embassy_stm32::gpio::Output::new(p.PB14, embassy_stm32::gpio::Level::High, embassy_stm32::gpio::Speed::VeryHigh),
                     #[cfg(feature = "with-y-axis")]

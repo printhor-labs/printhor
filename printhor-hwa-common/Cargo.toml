@@ -31,6 +31,8 @@ with-defmt = ["defmt", "printhor-hwa-utils/with-defmt", "embedded-sdmmc/defmt-lo
 with-serial-usb = ["async-gcode", "embedded-io-async"]
 with-serial-port-1 = ["async-gcode", "embedded-io-async"]
 with-serial-port-2 = ["async-gcode", "embedded-io-async"]
+# The second serial port is of the inverter of the spindle: not of a host
+with-spindle-vfd = ["with-serial-port-2"]
 with-spi = ["embedded-hal-0"]
 with-i2c = ["embedded-hal-0"]
 with-ps-on = []
@@ -130,7 +132,7 @@ embedded-hal-0 = { package = "embedded-hal", version = "0.2.7", features = ["unp
 embedded-sdmmc = { version = "0.10.0", default-features = false, features = [], optional = true }
 embedded-io-async = { version = "0.7.0", default-features = false, features = [], optional = true }
 embedded-hal-async = { version = "1.0.0", default-features = false, features = [], optional = true }
-async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../libs/async-gcode", default-features = false, features = [], optional = true}
+async-gcode = { package = "printhor-async-gcode", version = "0.6.1", path = "../libs/async-gcode", default-features = false, features = [], optional = true}
 
 heapless = { version = "0.9.3", default-features = false, features = [], optional = true }
 

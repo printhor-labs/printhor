@@ -390,7 +390,8 @@ impl StepPlanExecutor {
             };
             // Plans without steps (tool actions, the rest of a move stopped by its end-stop) need
             // no actuator
-            let dropped = next.watch.is_some() && self.watch_triggered;
+            // Or a halt drops everything (see `task_stepper::kill_motion`)
+            let dropped = (next.watch.is_some() && self.watch_triggered) || crate::tasks::task_stepper::motion_killed();
             let marker = next.is_marker();
             // Checked before dequeuing: the plan stays queued (and accounted) until the actuator
             // is set up, instead of being dropped while still counted in `num_queued`.
@@ -419,7 +420,7 @@ impl StepPlanExecutor {
 
             // The rest of a homing (or probing) move whose end-stop already triggered
             if dropped {
-                hwa::trace!("u-segment dropped (end-stop triggered)");
+                hwa::trace!("u-segment dropped (end-stop triggered, or halted)");
                 self.advance_head();
                 continue;
             }
@@ -586,10 +587,7 @@ impl StepPlanExecutor {
         self.output(Output::Tools(*actions));
         if let Some(cutter) = actions.cutter {
             // As set by `ToolOutputs::apply`: off in dynamic mode (M4) until a window sets it
-            self.laser_thousandths = match cutter {
-                hwa::controllers::CutterState::Clockwise(power) => u16::from(power) * 10,
-                _ => 0,
-            };
+            self.laser_thousandths = cutter.steady_power();
         }
         // The layer fan in dynamic mode (M106 D1): at its minimum (the M106 power) until a window
         // raises it (`ToolOutputs::apply` has just set its M106 power: written again). Back at its
@@ -625,6 +623,23 @@ impl StepPlanExecutor {
         }
     }
 
+    /// The override of the laser/spindle changed: the power it has now, unless it is off (a laser in a
+    /// rapid) or in dynamic mode (its next window sets it)
+    #[cfg(feature = "grbl-compat")]
+    fn power_override_changed(&mut self) {
+        use hwa::controllers::CutterState;
+        let spindle = hwa::controllers::spindle_mode();
+        let cutter = match self.applied_tools.cutter {
+            Some(cutter @ CutterState::Clockwise(_)) => cutter,
+            Some(cutter @ CutterState::CounterClockwise(_)) if spindle => cutter,
+            _ => return,
+        };
+        if self.laser_thousandths != 0 || spindle {
+            self.laser_thousandths = cutter.steady_power();
+            self.output(Output::Laser(self.laser_thousandths));
+        }
+    }
+
     /// The laser power along the motion (as GRBL laser mode), when a window starts (`stopped`
     /// false, `speed_ratio` of the window) or the motion stops (`stopped`):
     /// * `M3` (constant power): the programmed power over the cutting moves, off over the
@@ -644,10 +659,10 @@ impl StepPlanExecutor {
         let thousandths = match (self.applied_tools.cutter, stopped) {
             (Some(CutterState::CounterClockwise(_)), true) => 0,
             (Some(CutterState::CounterClockwise(power)), false) => {
-                hwa::controllers::dynamic_power_thousandths(power, speed_ratio)
+                hwa::controllers::overridden_power(hwa::controllers::dynamic_power_thousandths(power, speed_ratio))
             }
             (Some(CutterState::Clockwise(power)), false) => match speed_ratio {
-                Some(_) => u16::from(power) * 10,
+                Some(_) => hwa::controllers::overridden_power(power),
                 None => 0,
             },
             _ => return,
@@ -698,6 +713,13 @@ impl StepPlanExecutor {
                 }
             }
             Output::Tools(actions) => {
+                // The direction before the power, and the enable of the spindle with it
+                #[cfg(feature = "with-laser-or-spindle")]
+                if let Some(cutter) = actions.cutter
+                    && let Some(pins) = self.actuator.as_ref()
+                {
+                    pins.set_spindle(cutter.is_on(), cutter.is_reversed());
+                }
                 if let Some(outputs) = self.tool_outputs.as_mut() {
                     outputs.apply(&actions);
                 }
@@ -1323,6 +1345,12 @@ impl SoftTimer {
         self.with(|r| r.tool_outputs = ToolOutputsSlot::Set(outputs))
     }
 
+    /// The override of the laser/spindle changed (see `motion::overrides`)
+    #[cfg(feature = "grbl-compat")]
+    pub fn power_override_changed(&self) {
+        self.with(|r| r.power_override_changed())
+    }
+
     /// Applies tool actions right away, out of the step queue: when nothing is moving (the
     /// ticker is paused), or for the emergency paths
     pub fn apply_tools_now(&self, actions: &hwa::controllers::ToolActions) {
@@ -1372,6 +1400,19 @@ impl SoftTimer {
     #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
     pub fn watch_for_release(&self) {
         self.with(|r| r.watch_release = true)
+    }
+
+    /// Ends the window being executed, without its steps left (see `task_stepper::kill_motion`: those
+    /// queued are dropped as they come). With the step streams it is played already: it ends on its own
+    pub fn cut(&self) {
+        #[cfg(not(step_streams))]
+        self.with(|r| {
+            if r.state == StepPlannerExecutorState::Duty
+                && let Some(plan) = r.queue.get_mut(r.head as usize)
+            {
+                plan.cancel();
+            }
+        })
     }
 
     /// Whether an end-stop of the watched plans triggered

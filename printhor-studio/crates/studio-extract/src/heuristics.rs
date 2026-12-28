@@ -13,12 +13,12 @@ pub fn feature_group(name: &str, board_features: &[String]) -> FeatureGroup {
     ];
     const DIAGNOSTICS: [&str; 2] = ["motion-metrics", "numerical-robusticity-check"];
     const THERMAL: [&str; 5] = ["with-hot-end", "with-hot-bed", "with-chamber", "bypass-hotend", "bypass-hotbed"];
-    const TOOLS: [&str; 4] = ["with-laser-or-spindle", "with-fan-layer", "with-fan-extra-1", "with-coolant"];
+    const TOOLS: [&str; 5] = ["with-laser-or-spindle", "with-spindle-vfd", "with-fan-layer", "with-fan-extra-1", "with-coolant"];
     const STORAGE: [&str; 4] = ["with-sd-card", "sd-card-uses-spi", "with-print-job", "with-eeprom"];
     const COMMUNICATION: [&str; 7] =
         ["with-serial-usb", "with-serial-port-1", "with-serial-port-2", "with-spi", "with-i2c", "with-defmt", "with-log"];
     const PERIPHERALS: [&str; 5] = ["with-trinamic", "with-probe", "with-ps-on", "with-ps-on-default-on", "with-endstops"];
-    const COMPATIBILITY: [&str; 3] = ["marlin-compat", "grbl-compat", "dialect-rs274ngc"];
+    const COMPATIBILITY: [&str; 5] = ["marlin-compat", "grbl-compat", "dialect-rs274ngc", "with-gcode-params", "with-cutter-comp"];
 
     let is_axis = |n: &str| {
         n.strip_prefix("with-")

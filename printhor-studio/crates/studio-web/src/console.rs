@@ -19,6 +19,7 @@ use studio_core::console::{
     parse_report, script_commands, verify,
 };
 use studio_core::catalog::UsbDevice;
+use studio_core::sd_job::SdJob;
 use studio_core::settings::{SettingsScope, gcode_number, settings_gcode};
 use studio_core::verify::{HOMED_REPORT, LevelingLine};
 
@@ -108,6 +109,8 @@ pub struct Console {
     /// also reported by `M114 H` when connecting. Only `M999` leaves it (see [resume]); every page
     /// with a STOP offers it
     pub halted: RwSignal<bool>,
+    /// The job of the SD card, as the lines of the board tell it
+    pub sd_job: RwSignal<SdJob>,
 }
 
 /// A print streamed to the board
@@ -152,6 +155,7 @@ impl Console {
             fade: RwSignal::new(None),
             homed: RwSignal::new(None),
             halted: RwSignal::new(false),
+            sd_job: RwSignal::new(SdJob::default()),
         }
     }
 
@@ -162,6 +166,11 @@ impl Console {
             Some(LevelingLine::Applied(on)) if self.leveling.get_untracked() != Some(on) => self.leveling.set(Some(on)),
             Some(LevelingLine::Fade(mm)) if self.fade.get_untracked() != Some(mm) => self.fade.set(Some(mm)),
             _ => {}
+        }
+        let job = self.sd_job.get_untracked();
+        let now = job.after(line);
+        if now != job {
+            self.sd_job.set(now);
         }
         if let Some(homed) = studio_core::verify::homed_line(line) {
             self.homed.set(Some(homed));
@@ -179,6 +188,7 @@ impl Console {
         self.fade.set(None);
         self.homed.set(None);
         self.halted.set(false);
+        self.sd_job.set(SdJob::default());
     }
 
     pub fn is_open(&self) -> bool {
@@ -192,12 +202,17 @@ impl Console {
     /// Why the board cannot take another command now, if it cannot: what runs (the tooltip of a
     /// control that waits for it)
     pub fn busy_reason(&self) -> Option<String> {
-        self.printing_reason().or_else(|| self.task.get().map(|task| t!("Busy: {task}. Wait until it ends.", task = task)))
+        self.printing_reason().or_else(|| self.sd_job_reason()).or_else(|| self.task.get().map(|task| t!("Busy: {task}. Wait until it ends.", task = task)))
     }
 
     /// Why a print, or another command, cannot start now, if it cannot: a print runs
     pub fn printing_reason(&self) -> Option<String> {
         self.printing.with(|p| p.as_ref().map(|p| t!("Printing {name}: wait until it ends, or cancel it.", name = p.name.clone())))
+    }
+
+    /// Why another command cannot start now, if it cannot: a job of the SD card runs
+    pub fn sd_job_reason(&self) -> Option<String> {
+        self.sd_job.with(|j| j.is_active()).then(|| t!("A job of the SD card runs: wait until it ends, or cancel it (Verify and adjust)."))
     }
 
     /// Why the connection cannot be opened or closed now, if it cannot: it is opening
@@ -270,6 +285,12 @@ pub async fn request(studio: Studio, text: &str, timeout_ms: u32) -> Result<Vec<
         glue::sleep(50).await;
     }
     studio.console.command(text, timeout_ms).await
+}
+
+/// The cycle start (`~`): the machine goes on after a hold. It has no reply
+pub async fn cycle_start(studio: Studio) -> Result<(), String> {
+    studio.console.push(LineKind::Sent, "~");
+    glue::serial_real_time("~").await
 }
 
 /// The settings of the board (`M503`)
@@ -813,7 +834,7 @@ pub fn ConsoleToggle() -> impl IntoView {
             id="console-toggle"
             class:active=move || shown.get()
             aria-pressed=move || shown.get().to_string()
-            aria-controls="console-sidebar"
+            aria-controls=move || shown.get().then_some("console-sidebar")
             title=title
             on:click=move |_| shown.update(|s| *s = !*s)
         >

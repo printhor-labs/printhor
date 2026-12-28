@@ -145,13 +145,13 @@ impl Purpose {
             ],
             Purpose::Cnc => &[
                 "with-motion-chaining", "with-ps-on", "with-probe", "with-mesh-leveling", "with-homing", "with-endstops",
-                "with-coolant", "marlin-compat", "dialect-rs274ngc",
+                "with-coolant", "marlin-compat", "dialect-rs274ngc", "with-gcode-params", "with-cutter-comp",
                 "with-print-job", "with-sd-card",
                 "with-arcs", "with-trinamic", "with-eeprom",
             ],
             Purpose::Laser => &[
                 "with-motion-chaining", "with-ps-on", "with-probe", "with-mesh-leveling", "with-homing", "with-endstops",
-                "dialect-rs274ngc",
+                "dialect-rs274ngc", "with-gcode-params", "with-cutter-comp",
                 "with-print-job", "with-sd-card",
                 "with-arcs", "with-trinamic", "with-eeprom",
             ],
@@ -1561,6 +1561,8 @@ mod visibility_tests {
         assert!(!f410("with-sd-card") && !f410("with-spi") && f410("with-motion-chaining"));
         // Nor the CNC dialect, which does not fit it: the others have it, but on an FDM printer
         assert!(!f410("dialect-rs274ngc") && laser("dialect-rs274ngc") && !skr("dialect-rs274ngc"));
+        assert!(!f410("with-cutter-comp") && laser("with-cutter-comp"));
+        assert!(!f410("with-gcode-params") && laser("with-gcode-params") && !skr("with-gcode-params"));
         assert!(on("nucleo64_l476rg", "nucleo64-l476rg", Purpose::Cnc)("dialect-rs274ngc"));
         // The robot only where its kinematics builds
         for board in ["skr_pico_v1", "mks_robin_nano_v3_1", "nucleo64_f410rb"] {

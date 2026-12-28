@@ -715,11 +715,11 @@ pub async fn store(processor: &processing::GCodeProcessor) -> Result<SettingsInf
 }
 
 /// The image of the work offsets, the stored positions and the tools (`dialect-rs274ngc`): the magic
-/// `PCNC`, its number of values and its CRC (LE), and the values (`f32`, LE). On its own at the end
+/// `PCNC`, its number of values and its CRC (LE), the values (`f32`, LE) and the texts (`$N0`, `$N1`, `$I=`). On its own at the end
 /// of the memory: written when they change (GRBL's `G10`, `G28.1`), and kept by a firmware whose other
 /// settings changed
 #[cfg(feature = "dialect-rs274ngc")]
-const OFFSETS_LEN: usize = 8 + 4 * super::rs274::Interpreter::PERSISTENT;
+const OFFSETS_LEN: usize = 8 + 4 * super::rs274::Interpreter::PERSISTENT + 3 * super::grbl::StartupLine::CAPACITY;
 #[cfg(feature = "dialect-rs274ngc")]
 const OFFSETS_MAGIC: [u8; 4] = *b"PCNC";
 
@@ -734,6 +734,12 @@ pub fn encode_offsets(state: &mut super::rs274::Interpreter) -> [u8; OFFSETS_LEN
         }
         at += 4;
     });
+    for line in state.startup.iter().chain([&state.info]) {
+        if let Some(slot) = image.get_mut(at..at + super::grbl::StartupLine::CAPACITY) {
+            slot.copy_from_slice(line.bytes());
+        }
+        at += super::grbl::StartupLine::CAPACITY;
+    }
     let crc = crc16(&image[8..]);
     image[0..4].copy_from_slice(&OFFSETS_MAGIC);
     image[4..6].copy_from_slice(&(super::rs274::Interpreter::PERSISTENT as u16).to_le_bytes());
@@ -782,6 +788,11 @@ pub async fn retrieve_offsets(processor: &processing::GCodeProcessor) -> Result<
     let mut r = Reader { buf: &image[8..] };
     let mut state = super::rs274::state().await;
     state.persistent(|v| *v = r.real().unwrap_or(*v));
+    let state = &mut *state;
+    let lines = image[8 + 4 * super::rs274::Interpreter::PERSISTENT..].chunks(super::grbl::StartupLine::CAPACITY);
+    for (line, stored) in state.startup.iter_mut().chain([&mut state.info]).zip(lines) {
+        *line = super::grbl::StartupLine::from_bytes(stored);
+    }
     hwa::controllers::set_spindle_mode(!state.laser_mode);
     Ok(())
 }
