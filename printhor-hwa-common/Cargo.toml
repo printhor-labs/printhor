@@ -52,6 +52,9 @@ step-engine-train = ["with-motion"]
 # The step streams (srk_timer_engine_opt.md): a stream of step times per motor, on timers that run
 # free; the boards provide a `HwiContract::StepStreams`
 step-engine-streams = ["with-motion"]
+# Set by a board (never on its own): its `step-engine-train` stands for `step-engine-streams`. For a
+# crate of several boards whose engines differ (the MKS Robin Nano V1.2)
+step-engine-plays-streams = []
 # The motion planning and the stepping run on a dedicated core (RP2040: core 1), with its own
 # executor: the board provides it (HwiContract::launch_motion_core)
 with-motion-core = ["with-motion"]
@@ -80,7 +83,7 @@ sd-card-sdio = []
 # fixed-point-i64-impl, then float-point-f32-qfplib-impl, take precedence over float-point-f32-impl).
 # None selected: f32, as with float-point-f32-impl
 float-point-f32-impl = ["printhor-hwa-common-macros/float-point-f32-impl"]
-# The f32 backend with the float routines of Qfplib-M0 (printhor-qfplib) on a Cortex-M0/M0+ (ARMv6-M)
+# The f32 backend with the float routines of Qfplib-M0 (printhor-qfplib) on a Cortex-M0/M0+ or M3 (ARMv6-M, v7-M)
 # instead of the compiler's: several times faster, more accurate transcendental functions; no NaN
 # (an infinity) and no denormals (zero). The compiler's operations elsewhere (the host). Qfplib is
 # licensed under the GNU GPL v2 only: a firmware built with this backend is GPL v2 as a whole

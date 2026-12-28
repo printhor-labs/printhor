@@ -118,7 +118,7 @@ fn check_features(r: &ResolvedSpec, issues: &mut Vec<Issue>) {
             crate::t!("a numeric precision is required: one of {precisions}", precisions = precisions.join(", ")),
         ));
     }
-    // Qfplib-M0: written for a Cortex-M0/M0+ (the build fails on other cores), under the GPL v2
+    // Qfplib-M0: written for a Cortex-M0/M0+, or M3 (the build fails on other cores), under the GPL v2
     if let Some(precision) = r.precision()
         && precision.gpl()
     {
@@ -128,7 +128,7 @@ fn check_features(r: &ResolvedSpec, issues: &mut Vec<Issue>) {
                     Severity::Error,
                     "precision-core",
                     crate::t!(
-                        "{precision} is written for a Cortex-M0/M0+: it does not build for the {mcu} of this board. \
+                        "{precision} is written for a core without FPU (Cortex-M0/M0+, M3): it does not build for the {mcu} of this board. \
                          Choose 32-bit float.",
                         precision = precision.label(),
                         mcu = r.board.mcu

@@ -50,7 +50,7 @@ fn grbl_replies_cfg() {
 }
 
 /// The step engine of the board (`step-engine-dma`): `cfg(step_streams)`, a stream of step times
-/// per motor on timers that run free (the SKR Mini E3 V3: its DMA can not write the GPIO ports);
+/// per motor on timers that run free (the SKR Mini E3 V3, the MKS Robin Nano V1.2);
 /// `cfg(step_train)`, a ring of periods played by a timer and DMA streams to the ports (the MKS
 /// Robin Nano V3.1)
 fn step_engine_cfg() {
@@ -58,7 +58,7 @@ fn step_engine_cfg() {
     println!("cargo::rustc-check-cfg=cfg(step_train)");
     let has = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
     if has("STEP_ENGINE_DMA") {
-        match has("SKR_MINI_E3") {
+        match has("SKR_MINI_E3") || has("MKS_ROBIN_NANO_V1_2") {
             true => println!("cargo::rustc-cfg=step_streams"),
             false => println!("cargo::rustc-cfg=step_train"),
         }

@@ -14,10 +14,11 @@
 //!
 //! # Targets
 //!
-//! The library runs on the targets of the ARMv6-M (`thumbv6m-none-eabi`: Cortex-M0, M0+) and the
-//! ARMv8-M Baseline (`thumbv8m.base-none-eabi`: Cortex-M23). On the other Arm targets the crate
-//! does not build (with an FPU, or on a Cortex-M3/M4/M7, the compiler's operations are the ones to
-//! use); elsewhere (the host) it is empty.
+//! The library runs on the targets of the ARMv6-M (`thumbv6m-none-eabi`: Cortex-M0, M0+), the
+//! ARMv8-M Baseline (`thumbv8m.base-none-eabi`: Cortex-M23) and the ARMv7-M (`thumbv7m-none-eabi`:
+//! Cortex-M3), which have its instructions. On the other Arm targets the crate does not build (a
+//! Cortex-M4/M7 has an FPU: the compiler's operations are the ones to use); elsewhere (the host) it
+//! is empty.
 //!
 //! # The bindings
 //!
@@ -51,8 +52,8 @@
 
 #[cfg(all(target_arch = "arm", not(qfplib_asm)))]
 compile_error!(
-    "printhor-qfplib: Qfplib-M0 runs on the ARMv6-M (thumbv6m: Cortex-M0, M0+) and the ARMv8-M \
-    Baseline (thumbv8m.base: Cortex-M23). With an FPU, or on a Cortex-M3/M4/M7, use the compiler's \
+    "printhor-qfplib: Qfplib-M0 runs on the ARMv6-M (thumbv6m: Cortex-M0, M0+), the ARMv7-M \
+    (thumbv7m: Cortex-M3) and the ARMv8-M Baseline (thumbv8m.base: Cortex-M23). With an FPU, use the compiler's \
     float operations (printhor: `float-point-f32-impl`)"
 );
 

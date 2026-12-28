@@ -3411,7 +3411,11 @@ gcode:
         assert_eq!(meta("PURPOSE"), "fdm");
         meta("FRAME");
         let env = r.env().unwrap();
-        let env: BTreeMap<&str, &str> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let mut env: BTreeMap<&str, &str> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        // The one difference: the conf has the pull-up of the board (R56, 4.7 kΩ), the printer.cfg says 2 kΩ
+        let pull_up = "HOT_END_THERM_PULL_UP_RESISTANCE";
+        let number = |v: Option<&str>| v.and_then(|v| v.parse::<f32>().ok());
+        assert_eq!((number(conf.remove(pull_up)), number(env.remove(pull_up))), (Some(4700.0), Some(2000.0)));
         let keys: BTreeSet<&str> = conf.keys().chain(env.keys()).copied().collect();
         let differ: Vec<String> = keys
             .into_iter()

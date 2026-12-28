@@ -31,7 +31,23 @@ compile_error!("MKS Robin Nano V1.2: `with-motion-core` needs a dual-core MCU an
 pub(crate) mod types;
 
 #[cfg(feature = "step-engine-dma")]
-compile_error!("MKS Robin Nano V1.2: no step engine yet (`step-engine-dma`): only the V3.1 has one");
+mod step_engine;
+
+/// The interrupt priorities with the step engine (`step-engine-dma`). Without it every interrupt is
+/// at level 0, the reset value
+#[cfg(feature = "step-engine-dma")]
+mod irq_priority {
+    use embassy_stm32::interrupt::Priority;
+    /// The streams of steps (TIM8_CC), level 0 with the step ticker (SysTick), which only runs
+    /// while the engine is stopped
+    pub const STEP_STREAMS: Priority = Priority::P0;
+    /// The step engine (TIM6)
+    pub const STEP_ENGINE: Priority = Priority::P1;
+    /// The time driver of embassy-time (TIM4)
+    pub const TIME_DRIVER: Priority = Priority::P2;
+    /// The UARTs, the I2C and every DMA channel
+    pub const PERIPHERAL: Priority = Priority::P3;
+}
 
 // The USB port of the board is a CH340 on USART3, the serial port 1 too: one port with two names
 #[cfg(all(feature = "with-serial-usb", feature = "with-serial-port-1"))]
@@ -344,11 +360,11 @@ impl HwiContract for Contract {
                         hwa::make_vector!(env = "DEFAULT_MICRO_STEPS_PER_AXIS", x=8, y=8, z=8, e=8)
                     };
 
-                    // The F103 has no FPU: the motion math is soft-float, as on the SKR Mini E3 (Cortex-M0+
-                    // @ 64 MHz). Its step clock and sampling rates are the starting point here: 40 kHz
-                    // and 125 Hz (see the board README)
+                    // The F103 has no FPU: the motion math is soft-float. 250 Hz and 40 kHz are what was
+                    // measured best on the board (2026-12-28, see the board README): half the acceleration
+                    // staircase of 125 Hz, for 7 points of CPU more on long moves; 500 Hz takes 14 more
                     #[const_env::env_item("MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY")]
-                    const MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY: u32 = 125;
+                    const MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY: u32 = 250;
 
                     /// The arcs and Bézier curves within 1 step instead of 0.2, as the SKR Mini E3: its
                     /// soft-float planner cannot keep up with the many short moves of the small radii of
@@ -362,6 +378,11 @@ impl HwiContract for Contract {
 
                     #[const_env::env_item("SEGMENT_QUEUE_SIZE")]
                     const SEGMENT_QUEUE_SIZE: u8 = 10;
+
+                    /// The step windows ahead of the motors: 8 are 32 ms at 250 Hz, over the longest
+                    /// look-ahead chaining measured (~7 ms on arcs of short segments). 112 bytes each
+                    #[const_env::env_item("U_SEGMENT_QUEUE_SIZE")]
+                    const U_SEGMENT_QUEUE_SIZE: u8 = 8;
         }
     }
 
@@ -539,6 +560,15 @@ impl HwiContract for Contract {
         }
     }
 
+    /// TIM8 running free, a stream of step times per motor (see [step_engine])
+    #[cfg(feature = "step-engine-dma")]
+    type StepStreams = step_engine::MksStreams;
+
+    /// What the step engine was measured to keep up with, all the motors together (see
+    /// [step_engine::MAX_STEP_RATE])
+    #[cfg(all(feature = "with-motion", feature = "step-engine-dma"))]
+    const MAX_STEP_RATE: u32 = step_engine::MAX_STEP_RATE;
+
     cfg_if::cfg_if! {
         if #[cfg(feature = "with-ps-on")] {
             type PSOnMutexStrategy = types::PSOnMutexStrategy;
@@ -644,7 +674,11 @@ impl HwiContract for Contract {
 
         // The MKS bootloader leaves the PLL running (72 MHz) and the SysTick on: back to the
         // reset state (HSI, PLL off, SysTick off) before embassy sets the clocks up. VTOR is set by
-        // cortex-m-rt (`set-vtor`) to the vector table as linked (0x08007000)
+        // cortex-m-rt (`set-vtor`) to the vector table as linked (0x08007000). It also leaves the
+        // FSMC of the display clocked, which then drives its NADV: PB7, the SDA of the EEPROM. The
+        // I2C1 never gets the bus, and the start-up waits for the EEPROM until the watchdog resets
+        // And it groups the interrupt priorities by their two high bits (PRIGROUP 5): the levels 0 to
+        // 3 would not preempt each other, and the step engine (`irq_priority`) needs them to
         #[cfg(not(feature = "without-bootloader"))]
         {
             unsafe {
@@ -652,6 +686,8 @@ impl HwiContract for Contract {
                 let mut syst = p.SYST;
                 syst.disable_counter();
                 syst.disable_interrupt();
+                // Every bit of a priority preempts (PRIGROUP 0, the reset value), with the write key
+                p.SCB.aircr.write(0x05FA << 16);
             }
             let rcc = embassy_stm32::pac::RCC;
             rcc.cr().modify(|w| w.set_hsion(true));
@@ -660,6 +696,7 @@ impl HwiContract for Contract {
             while rcc.cfgr().read().sws() != embassy_stm32::pac::rcc::vals::Sw::HSI {}
             rcc.cr().modify(|w| w.set_pllon(false));
             while rcc.cr().read().pllrdy() {}
+            rcc.ahbenr().modify(|w| w.set_fsmcen(false));
         }
 
         //#endregion
@@ -691,7 +728,23 @@ impl HwiContract for Contract {
         // after the reset
         config.swj = embassy_stm32::gpio::SwjCfg::SwdOnly;
 
+        #[cfg(feature = "step-engine-dma")]
+        {
+            config.bdma_interrupt_priority = irq_priority::PERIPHERAL;
+        }
+
         let p = embassy_stm32::init(config);
+
+        // Below the step engine, before anything enables them
+        #[cfg(feature = "step-engine-dma")]
+        {
+            use embassy_stm32::interrupt::{self, InterruptExt};
+            interrupt::TIM4.set_priority(irq_priority::TIME_DRIVER);
+            interrupt::USART1.set_priority(irq_priority::PERIPHERAL);
+            interrupt::USART3.set_priority(irq_priority::PERIPHERAL);
+            interrupt::I2C1_EV.set_priority(irq_priority::PERIPHERAL);
+            interrupt::I2C1_ER.set_priority(irq_priority::PERIPHERAL);
+        }
 
         //#endregion
 
@@ -808,7 +861,8 @@ impl HwiContract for Contract {
         // The AT24C16 of the board (U4, 2 KB) on I2C1: PB6 SCL, PB7 SDA, with the 4.7K pull-ups of
         // the board (R17, R18: the F1 has no internal pull-ups on them). At 100 kHz, what the
         // AT24C16N-xx-2.7 guarantees at 3.3V (as Marlin). PB7 is also the FSMC NADV of the display:
-        // no conflict, the FSMC is never clocked (printhor does not drive the display)
+        // no conflict, the FSMC is not clocked (printhor does not drive the display, and turns off the
+        // clock that the bootloader leaves on: see "Bootloader reset")
         cfg_if::cfg_if! {
             if #[cfg(feature = "with-eeprom")] {
                 embassy_stm32::bind_interrupts!(struct EepromIrqs {
@@ -921,6 +975,8 @@ impl HwiContract for Contract {
                     #[cfg(feature = "with-e-axis")]
                     e_dir_pin: embassy_stm32::gpio::Output::new(p.PD3, embassy_stm32::gpio::Level::Low, embassy_stm32::gpio::Speed::VeryHigh),
                 };
+                #[cfg(feature = "step-engine-dma")]
+                step_engine::init(p.TIM8, p.TIM6, p.DMA2_CH3, p.DMA2_CH5, p.DMA2_CH1, p.DMA2_CH2);
             }
         }
 
@@ -1215,19 +1271,31 @@ impl HwiContract for Contract {
                     syst.disable_counter();
                     syst.disable_interrupt();
                 }
+                // A tick pended meanwhile would still fire once
+                #[cfg(feature = "step-engine-dma")]
+                cortex_m::peripheral::SCB::clear_pendst();
+                #[cfg(not(feature = "step-engine-dma"))]
                 hwa::info!("Ticker Paused");
             }
 
             fn resume_ticker() {
-                hwa::debug!("Ticker Resumed");
                 unsafe {
                     let p = cortex_m::Peripherals::steal();
                     let mut syst = p.SYST;
+                    #[cfg(feature = "step-engine-dma")]
+                    syst.clear_current();
                     syst.enable_counter();
                     syst.enable_interrupt();
                 }
+                #[cfg(not(feature = "step-engine-dma"))]
                 hwa::info!("Ticker Resumed");
             }
+
+            /// With the step engine, the ticker only runs the watched plans (homing, probing) and
+            /// stops when it has nothing to step: also from the step interrupt and from critical
+            /// sections (pause and resume do not log then)
+            #[cfg(feature = "step-engine-dma")]
+            const TICKER_STOPS_WHEN_IDLE: bool = true;
         }
     }
 }

@@ -1,5 +1,5 @@
 //! `cfg(qfplib_asm)`: the target runs the library, written for the ARMv6-M (Thumb-1: Cortex-M0,
-//! M0+; the ARMv8-M Baseline of the Cortex-M23 has the same instructions). Arm targets do not tell
+//! M0+; the ARMv8-M Baseline of the Cortex-M23 and the ARMv7-M of the Cortex-M3 have them all). Arm targets do not tell
 //! their architecture version apart with `cfg(target_feature)` on a stable toolchain: the target's
 //! name does.
 //!
@@ -21,7 +21,7 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed={SOURCE}");
     let target = std::env::var("TARGET").unwrap_or_default();
-    if !(target.starts_with("thumbv6m-") || target.starts_with("thumbv8m.base-")) {
+    if !(["thumbv6m-", "thumbv7m-", "thumbv8m.base-"].iter().any(|arch| target.starts_with(arch))) {
         return;
     }
     println!("cargo::rustc-cfg=qfplib_asm");

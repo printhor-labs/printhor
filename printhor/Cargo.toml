@@ -157,10 +157,10 @@ with-v-axis = ["printhor-hwi_native?/with-v-axis", "printhor-hwi_wasm?/with-v-ax
 with-w-axis = ["printhor-hwi_native?/with-w-axis", "printhor-hwi_wasm?/with-w-axis", "printhor-hwi_skr_mini_e3?/with-w-axis", "printhor-hwi_mks_robin_nano?/with-w-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-w-axis", "printhor-hwi_rp_2040?/with-w-axis"]
 
 float-point-f32-impl = ["printhor-hwa-common/float-point-f32-impl", "printhor-hwi_native?/float-point-f32-impl", "printhor-hwi_wasm?/float-point-f32-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/float-point-f32-impl", "printhor-hwi_skr_mini_e3?/float-point-f32-impl", "printhor-hwi_mks_robin_nano?/float-point-f32-impl", "printhor-hwi_rp_2040?/float-point-f32-impl"]
-# The f32 backend with the float routines of Qfplib-M0 instead of the compiler's: the boards with a
-# Cortex-M0+ (SKR Mini E3 V3, RP2040). Qfplib is licensed under the GNU GPL v2 only, unlike printhor
+# The f32 backend with the float routines of Qfplib-M0 instead of the compiler's: the boards without
+# FPU (SKR Mini E3 V3, RP2040, MKS Robin Nano V1.2). Qfplib is licensed under the GNU GPL v2 only, unlike printhor
 # (MIT): a firmware built with it is GPL v2 as a whole (printhor-hwa-common, printhor-qfplib)
-float-point-f32-qfplib-impl = ["printhor-hwa-common/float-point-f32-qfplib-impl", "printhor-hwi_skr_mini_e3?/float-point-f32-qfplib-impl", "printhor-hwi_rp_2040?/float-point-f32-qfplib-impl"]
+float-point-f32-qfplib-impl = ["printhor-hwa-common/float-point-f32-qfplib-impl", "printhor-hwi_skr_mini_e3?/float-point-f32-qfplib-impl", "printhor-hwi_mks_robin_nano?/float-point-f32-qfplib-impl", "printhor-hwi_rp_2040?/float-point-f32-qfplib-impl"]
 fixed-point-i64-impl = ["printhor-hwa-common/fixed-point-i64-impl", "printhor-hwi_native?/fixed-point-i64-impl", "printhor-hwi_wasm?/fixed-point-i64-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/fixed-point-i64-impl", "printhor-hwi_skr_mini_e3?/fixed-point-i64-impl", "printhor-hwi_mks_robin_nano?/fixed-point-i64-impl", "printhor-hwi_rp_2040?/fixed-point-i64-impl"]
 float-point-f64-impl = ["printhor-hwa-common/float-point-f64-impl", "printhor-hwi_native?/float-point-f64-impl", "printhor-hwi_wasm?/float-point-f64-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/float-point-f64-impl", "printhor-hwi_skr_mini_e3?/float-point-f64-impl", "printhor-hwi_mks_robin_nano?/float-point-f64-impl", "printhor-hwi_rp_2040?/float-point-f64-impl"]
 fixed-point-128-impl = ["printhor-hwa-common/fixed-point-128-impl", "printhor-hwi_native?/fixed-point-128-impl", "printhor-hwi_wasm?/fixed-point-128-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/fixed-point-128-impl", "printhor-hwi_skr_mini_e3?/fixed-point-128-impl", "printhor-hwi_mks_robin_nano?/fixed-point-128-impl", "printhor-hwi_rp_2040?/fixed-point-128-impl", "rust_decimal", "rust_decimal_macros"]
@@ -214,9 +214,9 @@ debug-motion-broadcast = []
 debug-homing-latency = []
 # A specific hack to verify motion distances match the expectations
 assert-motion = []
-# The step engine (isr_plan.md, Phase 3): a timer fed by circular DMA plays the step pulses, rendered
-# ahead of time by the step plan executor (the board provides its `StepEngineHw`: the SKR Mini E3 V3,
-# its STEP pins on timer outputs, and the MKS Robin Nano V3.1, its pins written through BSRR)
+# The step engine (isr_plan.md, Phase 3): timers and DMA play the step pulses, rendered ahead of time
+# by the step plan executor (the board provides its hardware: the SKR Mini E3 V3, its STEP pins on
+# timer outputs, and the MKS Robin Nano V3.1 and V1.2, their pins written through BSRR)
 step-engine-dma = ["printhor-hwi_skr_mini_e3?/step-engine-dma", "printhor-hwi_mks_robin_nano?/step-engine-dma"]
 # Timmins instrumentation
 verbose-timings = ["printhor-hwi_native?/verbose-timings", "printhor-hwi_wasm?/verbose-timings", "printhor-hwi_skr_mini_e3?/verbose-timings", "printhor-hwi_mks_robin_nano?/verbose-timings", "printhor-hwi_nucleo_64_arduino_cnc_hat?/verbose-timings", "printhor-hwi_rp_2040?/verbose-timings"]
@@ -476,8 +476,8 @@ mks_robin_nano_fdm = [
 #### MKS ROBIN NANO V1.2 ###########################################################################
 
 # The board alone: STM32F103VET6 (Cortex-M3 @ 72 MHz, no FPU: target thumbv7m-none-eabi). Behind the
-# MKS bootloader (app at 0x08007000): updatable from the SD card (`Robin_nano35.bin` or `Robin_nano43.bin`
-# by the display, encrypted as Marlin's) and flashable with an ST-Link (add `without-bootloader` to link at 0x08000000). Its USB
+# MKS bootloader (app at 0x08007000): updatable from the SD card (`Robin_nano35.bin`, `Robin_nano43.bin`
+# or, without a display, `Robin_nano.bin`, encrypted as Marlin's) and flashable with an ST-Link (add `without-bootloader` to link at 0x08000000). Its USB
 # port is a CH340 on USART3: serial port 1 (`with-serial-port-1`) or, as the USB port, `with-serial-usb`: one or the
 # other. The settings (`with-eeprom`) in its AT24C16
 mks_robin_nano_v1_2 = ["mks_robin_nano", "printhor-hwi_mks_robin_nano/mks_robin_nano_v1_2"]
