@@ -13,7 +13,7 @@ unit = "Hz"
 group = "motion_timing"
 min = 1000
 max = 500000
-help = "Frequency of the step ticker. Each motor takes one step (pin toggle) per tick at most, so the top speed of a motor is this frequency divided by its steps per mm (SKR Mini E3: 40 kHz / 80 steps/mm = 500 mm/s). Every tick costs CPU time, linearly: ~5.4 µs on the SKR Mini E3 (40 kHz takes 22 % of the CPU), ~2.2 µs on the SKR Pico; the MKS Robin Nano runs 200 kHz. With the hardware step engine (step-engine-dma), its timer clock divided by a whole number of counts: 1 MHz divided by a whole number on the SKR Mini E3 (40000, 50000, 62500, 100000...), 168 MHz divided by a whole number on the MKS Robin Nano V3.1. See the *_perf.md notes of each board."
+help = "Frequency of the step ticker. Each motor takes one step (pin toggle) per tick at most, so the top speed of a motor is this frequency divided by its steps per mm (SKR Mini E3: 40 kHz / 80 steps/mm = 500 mm/s). Every tick costs CPU time, linearly: ~5.4 µs on the SKR Mini E3 (40 kHz takes 22 % of the CPU), ~2.2 µs on the SKR Pico; the MKS Robin Nano V3.1 runs 200 kHz, the V1.2 40 kHz. With the hardware step engine (step-engine-dma), its timer clock divided by a whole number of counts: 1 MHz divided by a whole number on the SKR Mini E3 and the MKS Robin Nano V1.2 (40000, 50000, 62500, 100000...), 168 MHz divided by a whole number on the MKS Robin Nano V3.1. See the *_perf.md notes of each board."
 
 [params.STEP_PULSE_MODE]
 label = "Step pulse mode (step engine)"
@@ -46,7 +46,7 @@ group = "motion_timing"
 advanced = true
 min = 16
 max = 1024
-help = "The entries of the step engine's rings (a power of two). The SKR Mini E3: a ring of step times per motor (2 bytes each for X and Z, 4 for Y and E: 64 take 768 bytes), one per step (two in pulsed mode); they hold the steps of a motor at a step per tick between two interrupts of the engine: 32 at least, 64 pulsed (the default). The MKS Robin Nano V3.1: a single ring of 24-byte entries, one per tick with steps (two in pulsed mode), rendered from the queued moves every few entries; 256 hold 0.64 ms of pulses at 200 kHz (its default)."
+help = "The entries of the step engine's rings (a power of two). The SKR Mini E3: a ring of step times per motor (2 bytes each for X and Z, 4 for Y and E: 64 take 768 bytes), one per step (two in pulsed mode); they hold the steps of a motor at a step per tick between two interrupts of the engine: 32 at least, 64 pulsed (the default). The MKS Robin Nano V3.1: a single ring of 24-byte entries, one per tick with steps (two in pulsed mode), rendered from the queued moves every few entries; 256 hold 0.64 ms of pulses at 200 kHz (its default). The V1.2: a ring per motor as the SKR, 4 bytes each (64: 1 KB)."
 
 [params.MAX_STEP_RATE]
 label = "Max step rate"
@@ -54,7 +54,7 @@ unit = "steps/s"
 group = "motion_timing"
 min = 0
 max = 1000000
-help = "The most steps per second the board's stepping keeps up with, all the motors (and extruders) together: the planner slows down every move whose motors would step faster. A diagonal gets half of it on each axis. Above it the step engine falls behind: the motors stutter and the host goes unanswered until the move ends. 0: no cap, only the max speed per axis (M203), which the step clock bounds (a step per tick). Measured with the step engine: the MKS Robin Nano V3.1, 64000 (X alone at 160 mm/s at 400 steps/mm, 75 % of its CPU at most); the SKR Mini E3 V3, 36000 in edge mode (with-trinamic: X alone at 450 mm/s at 80 steps/mm; its worst ceiling, without margin, about 83 % of its CPU) and 24000 pulsed (about 70 % of its CPU at most), measured before its step streams and kept until they are. The step ticker (no step engine) needs no cap."
+help = "The most steps per second the board's stepping keeps up with, all the motors (and extruders) together: the planner slows down every move whose motors would step faster. A diagonal gets half of it on each axis. Above it the step engine falls behind: the motors stutter and the host goes unanswered until the move ends. 0: no cap, only the max speed per axis (M203), which the step clock bounds (a step per tick). Measured with the step engine: the MKS Robin Nano V3.1, 64000 (X alone at 160 mm/s at 400 steps/mm, 75 % of its CPU at most); the MKS Robin Nano V1.2, 78000 in edge mode (with-trinamic: X and Y at the limit of its 40 kHz step clock) and 64000 pulsed; the SKR Mini E3 V3, 36000 in edge mode (with-trinamic: X alone at 450 mm/s at 80 steps/mm; its worst ceiling, without margin, about 83 % of its CPU) and 24000 pulsed (about 70 % of its CPU at most), measured before its step streams and kept until they are. The step ticker (no step engine) needs no cap."
 
 [params.MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY]
 label = "Sampling frequency (micro-segments)"
@@ -62,7 +62,7 @@ unit = "Hz"
 group = "motion_timing"
 min = 10
 max = 2000
-help = "Rate at which the motion profile is sampled into step windows: the step rate ramps linearly inside each window, so the motor acceleration is a staircase at this rate. Too low and the steps lag the start of the S-curves and the staircase falls in the frame resonances (an Ender-3 resonates at 25-100 Hz); too high and each window (~0.3-0.6 ms of CPU) starves the planner. Measured optimum: 125 Hz on the SKR Mini E3, 200 Hz on the SKR Pico, 500 Hz on the MKS Robin Nano. The minimum (rest) speed is 2 × this frequency / steps per mm."
+help = "Rate at which the motion profile is sampled into step windows: the step rate ramps linearly inside each window, so the motor acceleration is a staircase at this rate. Too low and the steps lag the start of the S-curves and the staircase falls in the frame resonances (an Ender-3 resonates at 25-100 Hz); too high and each window (~0.3-0.6 ms of CPU) starves the planner. Measured optimum: 125 Hz on the SKR Mini E3, 200 Hz on the SKR Pico, 500 Hz on the MKS Robin Nano V3.1, 250 Hz on the V1.2. The minimum (rest) speed is 2 × this frequency / steps per mm."
 
 [params.SEGMENT_QUEUE_SIZE]
 label = "Motion queue size"

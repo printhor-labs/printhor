@@ -22,7 +22,7 @@ or flashes a published one ("Use a prebuilt firmware").
 |---|---|---|---|
 | BTT SKR Mini E3 V3.0 | `skr_mini_e3_v3_base` + `cartessian-fdm` and options (or the published `firmwares/P3Steel-skr_mini_e3_v3.conf`) | `firmware.bin` on the SD card (behind the BTT bootloader), or `probe-rs` | [README](../hwi-boards/printhor-hwi_skr_mini_e3/README.md) |
 | MKS Robin Nano V3.1 | `mks_robin_nano_fdm` | `firmware.bin` on the SD card (behind the MKS bootloader, at `0x0800C000`), or `probe-rs` | [README](../hwi-boards/printhor-hwi_mks_robin_nano/README.md) |
-| MKS Robin Nano V1.2 | `mks_robin_nano_v1_2_fdm` | `Robin_nano35.bin` / `Robin_nano43.bin` on the SD card (behind the MKS bootloader, at `0x08007000`, encrypted as Marlin's), or `probe-rs` | [README](../hwi-boards/printhor-hwi_mks_robin_nano/README.md#mks-robin-nano-v12) |
+| MKS Robin Nano V1.2 | `mks_robin_nano_v1_2_fdm` | `Robin_nano35.bin` / `Robin_nano43.bin` / `Robin_nano.bin` (no display) on the SD card (behind the MKS bootloader, at `0x08007000`, encrypted as Marlin's), or `probe-rs` | [README](../hwi-boards/printhor-hwi_mks_robin_nano/README.md#mks-robin-nano-v12) |
 | BTT SKR Pico V1.0 | `skr_pico_v1_fdm` | USB, no probe: `flash-picotool.sh` (BOOTSEL by hand only the first time) | [README](../hwi-boards/printhor-hwi_rp_2040/README.md#btt-skr-pico-v10) |
 | Nucleo-64 F410RB / L476RG + CNC Shield | `nucleo64-f410rb_base` / `nucleo64-l476rg_base` + a machine profile (e.g. `cartessian-cnc`) | `cargo run` through the on-board ST-LINK (`probe-rs`) | [README](../hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/README.md) |
 | Raspberry Pi Pico | `rp-2040_base` | As the SKR Pico | [README](../hwi-boards/printhor-hwi_rp_2040/README.md) |

@@ -33,7 +33,7 @@ default = [
 # MKS Robin Nano V3.1: STM32F407VET6 (Cortex-M4F @ 168 MHz), target thumbv7em-none-eabihf
 mks_robin_nano_v3_1 = ["embassy-stm32/stm32f407ve"]
 # MKS Robin Nano V1.2: STM32F103VET6 (Cortex-M3 @ 72 MHz, no FPU), target thumbv7m-none-eabi
-mks_robin_nano_v1_2 = ["embassy-stm32/stm32f103ve"]
+mks_robin_nano_v1_2 = ["embassy-stm32/stm32f103ve", "printhor-hwa-common/step-engine-plays-streams"]
 # Hardware device features
 # The V3.1: the native USB (embassy-usb). The V1.2: its USB port, a CH340 on USART3 (embedded-io-async)
 with-serial-usb = ["embassy-usb", "embedded-io-async", "printhor-hwa-common/with-serial-usb"]
@@ -66,9 +66,11 @@ with-coolant = ["printhor-hwa-common/with-coolant"]
 with-laser-or-spindle = ["printhor-hwa-common/with-laser-or-spindle"]
 with-defmt = ["defmt", "printhor-hwa-common/with-defmt", "printhor-hwa-utils/with-defmt", "embassy-stm32?/defmt", "embassy-executor/defmt", "sdio?/defmt"]
 with-trinamic = ["printhor-hwa-common/with-trinamic"]
-# The step engine (isr_plan.md, Phase 3: src/board_stm32f4/step_engine.rs), MKS Robin Nano V3.1
-# only: TIM8 and DMA2 write the STEP and DIR pins (BSRR). SPI1 moves to DMA2 streams 5 and 0;
-# serial port 1 is not available with it
+# The step engine: DMA2 writes the STEP pins (BSRR) on TIM8's compares.
+# V3.1 (isr_plan.md, Phase 3: src/board_stm32f4/step_engine.rs): a train of periods, the DIR pins too.
+# SPI1 moves to DMA2 streams 5 and 0; serial port 1 is not available with it.
+# V1.2 (src/board_stm32f1/step_engine.rs): a stream of step times per motor
+# (`step-engine-plays-streams`, by the board feature), TIM6 and TIM8
 step-engine-dma = ["with-motion", "printhor-hwa-common/step-engine-train"]
 with-ps-on = ["printhor-hwa-common/with-ps-on"]
 with-endstops = ["printhor-hwa-common/with-endstops"]
@@ -103,6 +105,8 @@ with-sdio = []
 without-bootloader = ["embassy-stm32?/memory-x"]
 
 float-point-f32-impl = ["printhor-hwa-common/float-point-f32-impl"]
+# On the V1.2 (Cortex-M3, no FPU); the build stops on the V3.1, whose FPU is faster
+float-point-f32-qfplib-impl = ["printhor-hwa-common/float-point-f32-qfplib-impl"]
 float-point-f64-impl = ["printhor-hwa-common/float-point-f64-impl"]
 fixed-point-i64-impl = ["printhor-hwa-common/fixed-point-i64-impl"]
 fixed-point-128-impl = ["printhor-hwa-common/fixed-point-128-impl", "rust_decimal", "rust_decimal_macros"]

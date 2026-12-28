@@ -615,6 +615,12 @@ pub mod sd_card {
             Ok(())
         }
 
+        /// The native SD protocol: by default the crate takes the bus for an SPI one, whose `CMD0`
+        /// expects a response that a card on SDIO never sends
+        fn supports_mmc(&self) -> bool {
+            true
+        }
+
         fn supports_bus_width(&self) -> BusWidth {
             BusWidth::W4
         }

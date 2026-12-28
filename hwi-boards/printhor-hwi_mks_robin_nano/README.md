@@ -181,7 +181,56 @@ Sizes as of 0.1.0 (`mks_robin_nano_v1_2_fdm`, of the 484 KB of flash behind the 
 190.1 KB with `--release`; 23.1 KB of static RAM, of 64 KB. The Sapphire Pro build below (Core-XY, BLTouch, Trinamic):
 215 KB of flash, 25 KB of RAM.
 
-Status: **Incubation**: it builds for FDM, CNC and laser, untested on a board yet.
+Status: **Incubation**: it builds for FDM, CNC and laser. On a bare board (no motors, heaters nor sensors) the update from
+the SD card, the start-up, the console and the SD card work; the motion, the drivers and the heaters are untested yet.
+
+### Step clock and sampling
+
+| Parameter | Default | Why (measured on a bare board, 2026-12-28) |
+|---|---|---|
+| `STEP_PLANNER_CLOCK_FREQUENCY` | 40 kHz | 500 mm/s per motor at 80 steps/mm. With the step engine the steps are not on its grid (1/64 of a tick), so a faster clock only costs: 100 kHz takes twice the interrupts and runs into underruns |
+| `MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY` | 250 Hz | Half the acceleration staircase of 125 Hz. Computing the windows of long moves takes 14 % of the CPU (7 % at 125 Hz, 28 % at 500 Hz). The rest (minimum) speed is 6.25 mm/s at 80 steps/mm (12.5 at 500 Hz) |
+| `U_SEGMENT_QUEUE_SIZE` | 8 | 32 ms of windows, against ~7 ms of the longest look-ahead chaining |
+
+On arcs of up to ~115 short segments per second (9000 mm/s²) no setting from 125 to 500 Hz starved the
+motion, with the step ticker (125 and 250 Hz) or with the step engine.
+
+### Step engine (`step-engine-dma`)
+
+Off by default. Each motor plays its steps from a ring of absolute times (its *step stream*, as the
+SKR Mini E3) instead of an interrupt per tick. TIM8 runs free with a compare per motor: at a match,
+DMA2 writes the edge into the `BSRR` of the port at its exact time, and a short interrupt loads the
+time of the next one (`src/board_stm32f1/step_engine.rs`). TIM6 is the engine's interrupt.
+
+| Motor | STEP | TIM8 | DMA2 channel |
+|-------|------|------|--------------|
+| E | PD6 | CC1 | 3 |
+| X | PE3 | CC2 | 5 |
+| Y | PE0 | CC3 | 1 |
+| Z | PB5 | CC4 | 2 |
+
+- It takes no function from the board. The homing and the probing still run on the step ticker.
+- Measured on a bare board (2026-12-28, 40 kHz, a logic analyzer on X and Y): every step of the plan
+  there up to 78 K steps/s of both motors (the limit of the step clock) in edge mode, an interval off
+  its neighbours by less than 1 µs in 99 % of the steps, `M114` answered as at rest. Not run yet with
+  drivers and motors.
+- Build parameters: `STEP_PULSE_MODE` (`edge` with `with-trinamic`, else `pulsed`),
+  `STEP_PULSE_WIDTH_NS` (half a tick at least: 12.5 µs at 40 kHz), `STEP_ENGINE_RING_ENTRIES` (64 per
+  motor: 1 KB), `MAX_STEP_RATE` (78000 edge, 64000 pulsed: measured), `STEP_PLANNER_CLOCK_FREQUENCY`
+  (1 MHz divided by a whole number; measured at 40 kHz).
+
+### Float routines (`float-point-f32-qfplib-impl`)
+
+The Cortex-M3 has no FPU, and runs the routines of [Qfplib-M0](../../printhor-qfplib/README.md) (GPL v2:
+so is the firmware built with them). Measured on the board with `M801`, against the compiler's:
+
+| | Compiler | Qfplib-M0 |
+|---|---|---|
+| `Real` add / mul / div | 2.24 / 1.66 / 2.22 µs | 1.65 / 1.14 / 1.60 µs |
+| `Real` square root / sine | 8.4 / 27.1 µs | 1.7 / 12.0 µs |
+| Profile of a 0.55 mm move, from rest to rest | 374 µs | 298 µs |
+| Window (sampled and interpolated) | 362 µs | 255 µs |
+| Chaining, per move | 1026 µs | 729 µs |
 
 ### Defaults: a Two Trees Sapphire Pro
 
@@ -206,17 +255,18 @@ header (below). Every one is a build-time parameter: `firmwares/SapphirePro-mks_
 
 The thermistor pull-ups of the board are 4.7 kΩ to +3V3 (R56 TH1, R55 TB, R57 TH2; then 100 Ω in series to the pin and
 10 µF to ground: schematic and BOM of the V1.2_004), the defaults of `HOT_END_THERM_PULL_UP_RESISTANCE` and
-`HOT_BED_THERM_PULL_UP_RESISTANCE`. The `.conf` of the Sapphire Pro keeps the hot-end at 2 kΩ, Klipper's
-`pullup_resistor` in its printer.cfg: only right if its thermistor is not a 100K 3950. Check it with `M105` at room
-temperature before heating (it must read about the ambient temperature; a 100K 3950 on the board's 4.7 kΩ read with
-2 kΩ shows ~46 °C at 25 °C, and a 200 °C target heats it to ~156 °C: then remove that line of the `.conf`). Klipper's
+`HOT_BED_THERM_PULL_UP_RESISTANCE`. The `.conf` of the Sapphire Pro sets them too, instead of the 2 kΩ
+of the `pullup_resistor` in its printer.cfg (which Printhor Studio imports as it is: with a 100K 3950 it reads ~46 °C at
+25 °C, and a 200 °C target heats to ~156 °C). Check `M105` at room temperature before heating: it must read about the
+ambient temperature. Klipper's
 128 micro-steps (X, Y) are too many for the 40 kHz step clock: at 130 mm/s a Core-XY motor would step at 117 kHz.
 `M500` keeps the changes in the EEPROM of the board (`with-eeprom`).
 
 ### Flash layout (MKS bootloader)
 
 The firmware is linked behind the MKS bootloader, at `0x08007000` (as Marlin's `board_build.offset = 0x7000`). The
-bootloader flashes `Robin_nano35.bin` or `Robin_nano43.bin` (by the display: 3.5" or 4.3") from the SD card, but **encrypted** as Marlin does (`encrypt_mks`: the bytes
+bootloader flashes `Robin_nano35.bin`, `Robin_nano43.bin` or `Robin_nano.bin` (by the display it detects: 3.5", 4.3", or
+none or any other) from the SD card, but **encrypted** as Marlin does (`encrypt_mks`: the bytes
 320..31040 XOR a 32-byte key): Printhor Studio writes the file so. With an ST-Link/SWD probe (the SWD header of the
 board), the plain binary goes to `0x08007000`:
 

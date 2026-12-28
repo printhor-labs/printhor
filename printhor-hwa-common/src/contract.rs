@@ -1139,7 +1139,7 @@ pub trait HwiContract: Sized {
     /// [crate::step_engine::Ccr::Event], at the highest priority) calls the firmware's
     /// `step_engine_irq(event)` (`event`: the compare fired, not a pend). The step ticker ([Self::setup_ticker]) still runs the plans the engine
     /// does not: the watched ones (homing, probing), whose end-stops are read at every tick
-    #[cfg(feature = "step-engine-train")]
+    #[cfg(all(feature = "step-engine-train", not(feature = "step-engine-plays-streams")))]
     type StepEngine: crate::step_engine::StepEngineHw;
 
     /// The step streams of the board (`step-engine-streams`, see [crate::step_streams]): a stream
@@ -1148,7 +1148,7 @@ pub trait HwiContract: Sized {
     /// interrupt ([crate::step_streams::StreamHw::set_event]) calls the firmware's
     /// `step_streams_irq()`. The step ticker ([Self::setup_ticker]) still runs the watched plans
     /// (homing, probing), whose end-stops are read at every tick
-    #[cfg(feature = "step-engine-streams")]
+    #[cfg(any(feature = "step-engine-streams", all(feature = "step-engine-train", feature = "step-engine-plays-streams")))]
     type StepStreams: crate::step_streams::StreamHw;
 
     /// Whether the step executor stops the step ticker when it has nothing to step (its queue ran

@@ -302,7 +302,7 @@ impl Kinematics {
 #[serde(rename_all = "snake_case")]
 pub enum Precision {
     F32,
-    /// f32 with the float routines of Qfplib-M0 (a Cortex-M0/M0+ only)
+    /// f32 with the float routines of Qfplib-M0 (a Cortex-M0/M0+ or M3 only)
     F32Qfplib,
     FixedI64,
     F64,
@@ -337,18 +337,18 @@ impl Precision {
     pub fn description(&self) -> String {
         match self {
             Precision::F32 => crate::t!("Single precision: in hardware on a Cortex-M4F, emulated on a Cortex-M0+. The usual choice."),
-            Precision::F32Qfplib => crate::t!("Single precision on a Cortex-M0/M0+, with the hand-written routines of Qfplib-M0 instead of the compiler's: the same arithmetic results (but no NaN and no denormals), division, square root and functions several times faster by its author's figures. Qfplib is licensed under the GPL v2: so is a firmware built with it."),
+            Precision::F32Qfplib => crate::t!("Single precision on a Cortex-M0/M0+ or M3, with the hand-written routines of Qfplib-M0 instead of the compiler's: the same arithmetic results (but no NaN and no denormals), division, square root and functions several times faster by its author's figures. Qfplib is licensed under the GPL v2: so is a firmware built with it."),
             Precision::FixedI64 => crate::t!("Q31.32 on 64-bit integers, no FPU involved: a resolution of 2.3·10⁻¹⁰ over ±2.1·10⁹, the same results on every board. Its products and quotients take 128-bit intermediates, in software on these MCUs."),
             Precision::F64 => crate::t!("Double precision: more headroom for long moves and small steps. Emulated in software on every board here (the M4F FPU is single precision): bigger and slower."),
             Precision::Fixed128 => crate::t!("Exact decimal arithmetic (rust_decimal), no FPU involved: the most robust numerically, the biggest and the slowest."),
         }
     }
 
-    /// Whether it builds for the board's core: Qfplib-M0 is written for the ARMv6-M (Cortex-M0/M0+)
-    /// and the ARMv8-M Baseline (Cortex-M23)
+    /// Whether it builds for the board's core: Qfplib-M0 is written for the ARMv6-M (Cortex-M0/M0+),
+    /// whose instructions the ARMv7-M (Cortex-M3) and the ARMv8-M Baseline (Cortex-M23) have
     pub fn runs_on(&self, board: &Board) -> bool {
         match self {
-            Precision::F32Qfplib => board.target.starts_with("thumbv6m") || board.target.starts_with("thumbv8m.base"),
+            Precision::F32Qfplib => ["thumbv6m-", "thumbv7m-", "thumbv8m.base-"].iter().any(|arch| board.target.starts_with(arch)),
             _ => true,
         }
     }
@@ -1097,9 +1097,9 @@ mod tests {
         assert!(!crate::validate::has_errors(&crate::validate::validate(&catalog, &spec)));
     }
 
-    /// Qfplib-M0's precision: on a Cortex-M0+ with a licence note, an error on another core
+    /// Qfplib-M0's precision: on a Cortex-M0+ or M3 with a licence note, an error on a core with an FPU
     #[test]
-    fn the_qfplib_precision_only_on_a_cortex_m0() {
+    fn the_qfplib_precision_only_without_fpu() {
         let catalog = real_catalog();
         let issues = |spec: &BuildSpec| crate::validate::validate(&catalog, spec);
         let mut spec = BuildSpec::new("skr_pico_v1", "skr_pico_v1_fdm");
@@ -1109,6 +1109,7 @@ mod tests {
         assert!(issues(&spec).iter().any(|i| i.code == "precision-licence"));
         let board = |id: &str| catalog.board(id).unwrap();
         assert!(Precision::F32Qfplib.runs_on(board("skr_mini_e3_v3")));
+        assert!(Precision::F32Qfplib.runs_on(board("mks_robin_nano_v1_2")));
         assert!(!Precision::F32Qfplib.runs_on(board("mks_robin_nano_v3_1")));
         assert!(Precision::ALL.iter().all(|p| *p == Precision::F32Qfplib || p.runs_on(board("mks_robin_nano_v3_1"))));
         let mut spec = BuildSpec::new("mks_robin_nano_v3_1", "mks_robin_nano_fdm");

@@ -6,3 +6,8 @@ target = "thumbv6m-none-eabi"
 [target.thumbv6m-none-eabi]
 runner = "qemu-system-arm -M microbit -nographic -semihosting-config enable=on,target=native -kernel"
 rustflags = ["-C", "link-arg=-Tlink.x"]
+
+# qemu's LM3S6965 (Cortex-M3), with the memory of the micro:bit: `--target thumbv7m-none-eabi`
+[target.thumbv7m-none-eabi]
+runner = "qemu-system-arm -M lm3s6965evb -nographic -semihosting-config enable=on,target=native -kernel"
+rustflags = ["-C", "link-arg=-Tlink.x"]

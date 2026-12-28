@@ -553,7 +553,7 @@ fn FeatureRow(
 }
 
 /// The numeric precision as a choice of five: printhor compiles the highest one enabled, so the
-/// profile's precision is the floor. Qfplib-M0's only on a Cortex-M0/M0+
+/// profile's precision is the floor. Qfplib-M0's only on a Cortex-M0/M0+ or M3
 #[component]
 fn PrecisionPicker() -> impl IntoView {
     let studio = use_studio();
@@ -580,7 +580,7 @@ fn PrecisionPicker() -> impl IntoView {
                 } else if below {
                     view! { <span class="cost cost-unknown">{t!("below the profile's")}</span> }.into_any()
                 } else if elsewhere {
-                    view! { <span class="cost cost-unknown">{t!("Cortex-M0/M0+ only")}</span> }.into_any()
+                    view! { <span class="cost cost-unknown">{t!("Cortex-M0/M0+/M3 only")}</span> }.into_any()
                 } else {
                     cost_badge(
                         precision.feature(),
@@ -602,7 +602,7 @@ fn PrecisionPicker() -> impl IntoView {
                         title=if below {
                             t!("The profile compiles a higher precision: cargo features only add")
                         } else if elsewhere {
-                            t!("Qfplib-M0 is written for the Cortex-M0/M0+: it does not build for this board")
+                            t!("Qfplib-M0 is written for the cores without FPU (Cortex-M0/M0+, M3): it does not build for this board")
                         } else {
                             String::new()
                         }
