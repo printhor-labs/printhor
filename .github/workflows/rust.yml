@@ -72,6 +72,7 @@ jobs:
       - name: Qfplib-M0 backend (emulated Cortex-M0, SKR Mini E3 V3)
         run: |
           sudo apt-get update && sudo apt-get -y install qemu-system-arm
+          rustup target add thumbv6m-none-eabi thumbv7m-none-eabi
           (cd printhor-qfplib/qemu-check && cargo run --release && cargo run --release --target thumbv7m-none-eabi)
           cargo build --profile release-opt --no-default-features --target thumbv6m-none-eabi --bin printhor --features skr_mini_e3_v3,motion-in-ram,with-serial-usb,with-serial-port-2,float-point-f32-qfplib-impl,with-motion,with-motion-stepper,with-x-axis,with-y-axis,with-z-axis,with-e-axis,with-hot-end,with-motion-chaining,with-ps-on,with-probe,with-homing,with-endstops,with-hot-bed,with-fan-layer,marlin-compat,with-print-job,with-sd-card,with-motion-cartessian-kinematics,with-arcs,with-pressure-advance,with-input-shaping,with-eeprom,with-spi,sd-card-uses-spi
           nm=$(find "$(rustc --print sysroot)/lib/rustlib" -name llvm-nm -type f | head -1)
