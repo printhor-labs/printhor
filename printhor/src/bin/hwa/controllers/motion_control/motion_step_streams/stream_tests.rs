@@ -12,10 +12,7 @@ use super::super::motion_step_engine::engine_tests::{
 };
 use super::*;
 use super::super::motion_step_plan_executor::StepPlannerExecutorState;
-use crate::hwa;
-use crate::hwa::controllers::{MultiTimer, StepPlan};
-use crate::tasks::task_stepper::STEPPER_PLANNER_CLOCK_PERIOD_US;
-use hwa::math::{CoordSel, TVector};
+use crate::hwa::controllers::StepPlan;
 use core::cell::RefCell;
 use std::vec::Vec;
 
@@ -613,9 +610,14 @@ fn a_motor_alone_steps_on_its_time() {
 }
 
 /// The last step of each window due as it ends and short of its crossing by the rounding: as the
-/// ticker, at the end of the window, evenly spaced with those of the next one
+/// ticker, at the end of the window, evenly spaced with those of the next one. Not with the motion
+/// broadcast: its windows step at once, a step per tick (see [StepPlan::step_at_once])
+#[cfg(not(feature = "with-motion-broadcast"))]
 #[test]
 fn a_step_at_the_end_of_its_window_is_not_early() {
+    use crate::hwa::controllers::MultiTimer;
+    use crate::hwa::math::{CoordSel, TVector};
+    use crate::tasks::task_stepper::STEPPER_PLANNER_CLOCK_PERIOD_US;
     fn check<const EDGE: bool>() {
         let plans: Vec<StepPlan> = (0..12u32)
             .map(|k| {
@@ -626,14 +628,7 @@ fn a_step_at_the_end_of_its_window_is_not_early() {
                 let mut count: TVector<u32> = TVector::new();
                 count.set_coord(CoordSel::X, Some(10));
                 timer.set_max_count(&count);
-                StepPlan::from(
-                    k,
-                    #[cfg(feature = "with-motion-broadcast")]
-                    hwa::MotionDelta::new(),
-                    timer,
-                    CoordSel::X,
-                    CoordSel::X,
-                )
+                StepPlan::from(k, timer, CoordSel::X, CoordSel::X)
             })
             .collect();
         let run = same_steps::<EDGE>(plans);
