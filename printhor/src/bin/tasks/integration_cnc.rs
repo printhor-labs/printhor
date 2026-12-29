@@ -226,7 +226,8 @@ async fn scenario(h: &Host<'_>) -> Result<(), String> {
     h.refused("G0 G1 X1", 21).await?;
     h.refused("G84 X1", 20).await?;
     h.refused("G0 X9999", 15).await?;
-    h.refused("G1 X1 M104", 20).await?;
+    // A command of the firmware in every build: `M104` is a code of the user (`error:36`) without a hot-end
+    h.refused("G1 X1 M114", 20).await?;
     h.ok("$G", &[" G90 "]).await?;
     h.at("refused", [32.0, 27.0, 20.0]).await?;
 
