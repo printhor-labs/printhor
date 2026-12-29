@@ -48,6 +48,26 @@ fn skr_mini_e3_v3_fdm_printer_defaults() {
     );
 }
 
+/// The Odyssey: the frame of the SKR Mini E3 (a P3Steel), with the timing measured on the board, on the
+/// step engine (its step ticker makes a step per edge, only for the TMC2209 over UART)
+#[test]
+fn odyssey_fdm_printer_defaults() {
+    use studio_core::validate::{Severity, validate};
+    let Some(catalog) = catalog() else { return };
+    let get = |p: &str| scalar_default(&catalog, "odyssey_stm32mp135d", p);
+    assert_eq!(get("STEP_PLANNER_CLOCK_FREQUENCY"), Some(ParamValue::Scalar("200000".into())));
+    assert_eq!(get("MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY"), Some(ParamValue::Scalar("250".into())));
+    for param in ["DEFAULT_UNITS_PER_WU", "DEFAULT_MICRO_STEPS_PER_AXIS", "DEFAULT_WORLD_SIZE_FU"] {
+        assert_eq!(get(param), scalar_default(&catalog, "skr_mini_e3_v3", param), "{param}");
+    }
+    let spec = fdm(&catalog, "odyssey_stm32mp135d");
+    let r = spec.resolve(&catalog).expect("resolves");
+    assert!(r.has_feature("step-engine-dma") && r.has_feature("sd-card-uses-sdio") && !r.has_feature("with-spi"));
+    assert!(r.has_feature("with-trinamic"));
+    let issues: Vec<_> = validate(&catalog, &spec).into_iter().filter(|i| i.severity != Severity::Info).collect();
+    assert!(issues.is_empty(), "{issues:#?}");
+}
+
 #[test]
 fn every_profile_resolves_with_one_definition_of_the_timing_params() {
     let Some(catalog) = catalog() else { return };

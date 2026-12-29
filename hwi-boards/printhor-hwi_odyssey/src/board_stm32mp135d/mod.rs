@@ -137,51 +137,77 @@ impl HwiContract for Contract {
 
     cfg_if::cfg_if! {
         if #[cfg(feature = "with-motion")] {
+            // The defaults are those of a P3Steel, as `firmwares/P3Steel-skr_mini_e3_v3.conf`
+
             const DEFAULT_WORLD_SIZE_FU: hwa::math::TVector<hwa::math::Real> = const {
-                hwa::make_vector_real!(env = "DEFAULT_WORLD_SIZE_FU", x=220.0, y=220.0, z=220.0, a=220.0, b=220.0, c=220.0)
+                hwa::make_vector_real!(env = "DEFAULT_WORLD_SIZE_FU", x=220.0, y=220.0, z=220.0)
             };
 
             const DEFAULT_WORLD_CENTER_FU: hwa::math::TVector<hwa::math::Real> = const {
-                hwa::make_vector_real!(env = "DEFAULT_WORLD_CENTER_FU", x=110.0, y=110.0, z=110.0, a=110.0, b=110.0, c=110.0)
+                hwa::make_vector_real!(env = "DEFAULT_WORLD_CENTER_FU", x=110.0, y=110.0, z=110.0)
             };
 
-            /// The homing feed rates of the fixed step rates the homing takes without them
-            /// (2000 steps/s on X/Y and 1000 steps/s on Z, the slow approaches a quarter):
-            /// 100 steps/mm on X/Y and 20 steps/mm on Z
+            /// The bed origin is 18.2 mm (X) and 21 mm (Y) from the end-stops
+            const DEFAULT_WORLD_ORIGIN_WU: hwa::math::TVector<hwa::math::Real> = const {
+                hwa::make_vector_real!(env = "DEFAULT_WORLD_ORIGIN_WU", x=-18.2, y=-21.0, z=-20.0)
+            };
+
+            /// The BLTouch relative to the nozzle, as Marlin's `NOZZLE_TO_PROBE_OFFSET`
+            #[cfg(feature = "with-probe")]
+            const DEFAULT_PROBE_OFFSET_FU: hwa::math::TVector<hwa::math::Real> = const {
+                hwa::make_vector_real!(env = "DEFAULT_PROBE_OFFSET_FU", x=33.0, y=-4.0, z=-4.8)
+            };
+
+            #[cfg(feature = "with-probe")]
+            const DEFAULT_Z_PROBE_POINT_FU: hwa::math::TVector<hwa::math::Real> = const {
+                hwa::make_vector_real!(env = "DEFAULT_Z_PROBE_POINT_FU", x=110.0, y=110.0)
+            };
+
+            /// As Marlin's `HOMING_FEEDRATE_MM_M`; the slow approaches a quarter
             const HOMING_FEED_RATE_PS: hwa::math::TVector<hwa::math::Real> = const {
-                hwa::make_vector_real!(env = "HOMING_FEED_RATE_PS", x=20.0, y=20.0, z=50.0)
+                hwa::make_vector_real!(env = "HOMING_FEED_RATE_PS", x=51.0, y=51.0, z=5.0)
             };
 
+            /// Z has two motors on one driver, on leadscrews of 4 mm lead: faster, one of them skips steps
             const DEFAULT_MAX_SPEED_PS: hwa::math::TVector<hwa::math::Real> = const {
-                hwa::make_vector_real!(env = "DEFAULT_MAX_SPEED_PS", x=600.0, y=600.0, z=600.0, e=600.0, a=600.0, b=600.0, c=600.0)
+                hwa::make_vector_real!(env = "DEFAULT_MAX_SPEED_PS", x=500.0, y=500.0, z=12.0, e=300.0)
             };
 
             const DEFAULT_MAX_ACCEL_PS: hwa::math::TVector<hwa::math::Real> = const {
-                hwa::make_vector_real!(env = "DEFAULT_MAX_ACCEL_PS", x=9800.0, y=9800.0, z=9800.0, e=9800.0, a=9800.0, b=9800.0, c=9800.0)
+                hwa::make_vector_real!(env = "DEFAULT_MAX_ACCEL_PS", x=3000.0, y=3000.0, z=200.0, e=3000.0)
             };
 
             const DEFAULT_MAX_JERK_PS: hwa::math::TVector<hwa::math::Real> = const {
-                hwa::make_vector_real!(env = "DEFAULT_MAX_JERK_PS", x=19600.0, y=19600.0, z=9600.0, e=19600.0, a=19600.0, b=19600.0, c=19600.0)
+                hwa::make_vector_real!(env = "DEFAULT_MAX_JERK_PS", x=40000.0, y=40000.0, z=20000.0, e=200000.0)
             };
 
             const DEFAULT_TRAVEL_SPEED_PS: hwa::math::Real = const {
-                hwa::make_real!(env = "DEFAULT_TRAVEL_SPEED_PS", 600.0)
+                hwa::make_real!(env = "DEFAULT_TRAVEL_SPEED_PS", 300.0)
             };
 
+            const DEFAULT_CORNER_SPEED_CHANGE_PS: hwa::math::Real = const {
+                hwa::make_real!(env = "DEFAULT_CORNER_SPEED_CHANGE_PS", 7.0)
+            };
+
+            /// Full steps per mm (independent of the micro-stepping)
             const DEFAULT_UNITS_PER_WU: hwa::math::TVector<hwa::math::Real> = const {
-                hwa::make_vector_real!(env = "DEFAULT_UNITS_PER_WU", x=50.0, y=50.0, z=50.0, e=50.0, a=50.0, b=50.0, c=50.0)
+                hwa::make_vector_real!(env = "DEFAULT_UNITS_PER_WU", x=10.0, y=10.0, z=50.0, e=50.0)
             };
-
 
             const DEFAULT_MICRO_STEPS_PER_AXIS: hwa::math::TVector<u16> = const {
-                hwa::make_vector!(env = "DEFAULT_MICRO_STEPS_PER_AXIS", x=8, y=8, z=8, e=4, a=8, b=8, c=8)
+                hwa::make_vector!(env = "DEFAULT_MICRO_STEPS_PER_AXIS", x=8, y=8, z=8, e=2)
             };
 
+            /// The optimum measured for this frame (Odyssey_perf.md): the moves start and stop at
+            /// `2 × frequency / steps per mm` (6.25 mm/s on X and Y, half of what 500 Hz gives)
+            /// and follow the profile as closely as at 500 Hz
             #[const_env::env_item("MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY")]
-            const MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY: u32 = 100;
+            const MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY: u32 = 250;
 
+            /// The optimum measured (Odyssey_perf.md). A divisor of the 208 MHz of the timers. The
+            /// step engine takes up to 250 kHz with its pulses of 2 µs, without any margin there
             #[const_env::env_item("STEP_PLANNER_CLOCK_FREQUENCY")]
-            const STEP_PLANNER_CLOCK_FREQUENCY: u32 = 100_000;
+            const STEP_PLANNER_CLOCK_FREQUENCY: u32 = 200_000;
 
             #[const_env::env_item("SEGMENT_QUEUE_SIZE")]
             const SEGMENT_QUEUE_SIZE: u8 = 10;
@@ -315,13 +341,13 @@ impl HwiContract for Contract {
             const TRINAMIC_UART_BAUD_RATE: u32 = 115200;
             type TrinamicUartDevice = types::TrinamicUartDevice;
 
-            /// The usual TMC2209 modules (0R11), as Marlin's `X_RSENSE`...
+            /// That of the usual TMC2209 modules (0R11), as Marlin's `X_RSENSE`
             #[const_env::env_item("TRINAMIC_RSENSE_OHMS")]
             const TRINAMIC_RSENSE_OHMS: f32 = 0.11;
 
-            /// As Marlin's defaults (`X_CURRENT`... `E0_CURRENT`, mA RMS): those of the motors
+            /// The currents of the motors of the P3Steel, mA RMS (Marlin's `X_CURRENT` to `E0_CURRENT`)
             const TRINAMIC_RUN_CURRENT_MA: hwa::math::TVector<u16> = const {
-                hwa::make_vector!(env = "TRINAMIC_RUN_CURRENT_MA", x=800, y=800, z=800, e=800)
+                hwa::make_vector!(env = "TRINAMIC_RUN_CURRENT_MA", x=580, y=580, z=580, e=800)
             };
 
             /// As Marlin's `HOLD_MULTIPLIER`

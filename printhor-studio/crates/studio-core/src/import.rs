@@ -334,6 +334,7 @@ const BOARD_NAMES: &[(&str, &[&str])] = &[
     ("mks_robin_nano_v1_2", &["robinnanov12", "robinnano12", "robinnanov1", "robinnano"]),
     ("nucleo64_l476rg", &["l476rg", "nucleol476"]),
     ("nucleo64_f410rb", &["f410rb", "nucleof410"]),
+    ("odyssey_stm32mp135d", &["odysseystm32mp135", "stm32mp135"]),
     ("rpi_pico", &["raspberrypipico", "rpipico", "rp2040"]),
 ];
 

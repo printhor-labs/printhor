@@ -258,8 +258,8 @@ Conventions of the tests:
   `steppers × clock / interval`). Its windows step with the drivers disabled, a whole number of
   electrical cycles per motor. Not on the native simulator nor with `with-motion-core`.
 - **`M100`**: heap and stack usage.
-- The `*_perf.md` files of the boards (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md`) are examples
-  of benchmarks done with these tools.
+- The `*_perf.md` files of the boards (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md`,
+  `Odyssey_perf.md`) are examples of benchmarks done with these tools.
 
 ## Adding a board
 

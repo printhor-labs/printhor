@@ -24,7 +24,7 @@ MP13=../Personal/embassy-stm32mp13
 rustup target add armv7a-none-eabihf thumbv7a-none-eabihf   # the firmware, the boot loader
 (cd $MP13/printhor-labs-stm32mp13-fsbl && cargo build --release)
 
-RUSTFLAGS="-C target-cpu=cortex-a7" cargo build --release --target armv7a-none-eabihf \
+cargo build --release --target armv7a-none-eabihf \
     --bin printhor --no-default-features --features odyssey_stm32mp135d_base,cartessian-cnc
 $MP13/odyssey.py run target/armv7a-none-eabihf/release/printhor
 ```
@@ -128,6 +128,9 @@ One wire, pin 8, to the `PDN_UART` of every driver: the USART2 in single wire mo
 pull-up (add 4.7 kΩ to 3.3 V with long wires). It takes the place of the serial port 2. Addresses by the MS1
 and MS2 straps: X 0, Y 1, Z 2, E 3.
 
+Printhor Studio switches it on by default, `odyssey_stm32mp135d_base` does not. With it, the drivers take a step per edge,
+and no move starts until they answer (`TMC drivers not ready`). For any other driver, switch it off.
+
 ### Thermistors: the ADC measures up to 1.8 V
 
 VDDA is 1.8 V on this board (LDO1 of the PMIC), and the header has no 1.8 V supply. The usual pull-up to
@@ -159,10 +162,12 @@ secure world in which the firmware runs: what it touches is opened to it (ETZPC,
 does not reach the DDR. The HAL has a DMA mode for the SD card too, not used: its driver waits for each
 transfer, and reading through the FIFO is as fast.
 
-* `step-engine-dma` (optional): TIM8 and the DMA play the step pulses, instead of an interrupt per tick.
-  Measured with X and Y at 100000 steps/s each: 19 to 25 % of the CPU, no underrun.
-  Checked with a logic analyzer on X, Y and Z: exact counts, pulses of 2 µs, and every direction change
-  more than 1 ms away from the steps of its axis.
+* `step-engine-dma` (default in `odyssey_stm32mp135d_base`): TIM8 and the DMA play the step pulses, one per step, for
+  every driver. **Without it, the step ticker makes a step per edge**: only for the TMC2209 over UART (`with-trinamic`),
+  any other driver would travel half.
+* The step clock (200 kHz) and the sampling (250 Hz) are the best measured on the board: [Odyssey_perf.md](Odyssey_perf.md),
+  with the CPU they take and the regularity of the steps. The other motion defaults are those of a P3Steel (80 steps/mm on
+  X and Y, 400 on Z), as [the firmware of the SKR Mini E3](../../firmwares/P3Steel-skr_mini_e3_v3.conf).
 * `with-motion-core` (default in `odyssey_stm32mp135d_base`): the MCU has a **single core**, so the motion
   runs in an executor of a higher priority instead of a core of its own. The planning interrupts the I/O, the
   SD card and the G-code parsing. It adds no computing power.

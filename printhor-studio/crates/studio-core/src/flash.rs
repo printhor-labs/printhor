@@ -32,6 +32,7 @@ pub fn method_label(method: &FlashMethod) -> String {
         FlashMethod::SdCard { .. } => crate::t!("SD card (board bootloader)"),
         FlashMethod::MassStorage { volume, .. } => crate::t!("USB drive {volume}", volume = volume),
         FlashMethod::Probe { .. } => crate::t!("Debug probe (probe-rs)"),
+        FlashMethod::HostTool { tool, .. } => crate::t!("SD card, with {tool}", tool = tool),
         FlashMethod::Esptool { .. } => crate::t!("Serial bootloader (esptool)"),
         FlashMethod::Simulator => crate::t!("Browser simulator"),
     }
@@ -124,6 +125,24 @@ pub fn plan(board: &Board, method: &FlashMethod, firmware: &Firmware, sd_image: 
                 crate::t!("Connect the debug probe (ST-Link, CMSIS-DAP...) to the {chip}.", chip = chip),
                 crate::t!("Download the ELF from the build page."),
                 crate::t!("On a computer with probe-rs, run: `{command}`", command = command),
+            ],
+        },
+        FlashMethod::HostTool { tool, url, run_command, package_command, file_name, renamed_to } => FlashPlan {
+            file_name: "printhor.elf".into(),
+            bytes: Vec::new(),
+            action: BrowserAction::None,
+            steps: vec![
+                crate::t!("Get `{tool}` and build the boot loader next to it, once: {url}", tool = tool, url = url),
+                crate::t!("Download the ELF from the build page."),
+                crate::t!("To try it first from the RAM, nothing is installed (no SD card in the board, its USB connected): `{command}`", command = run_command),
+                crate::t!("Make the package, the boot loader and the firmware in one file: `{command}`", command = package_command),
+                crate::t!(
+                    "Copy `{file}` to the SD card of the board: with printhor running it is a USB disk of the computer. Eject \
+                     it: the board restarts, installs it and renames the file to `{done}`.",
+                    file = file_name,
+                    done = renamed_to
+                ),
+                crate::t!("Connect with the board console below: it checks the version (`M115`)."),
             ],
         },
         FlashMethod::Esptool { chip } => FlashPlan {
@@ -227,6 +246,28 @@ mod tests {
         assert_eq!((probe.file_name.as_str(), probe.bytes.as_slice()), ("firmware.bin", bin.as_slice()));
         assert!(probe.steps.iter().any(|s| s.contains("--binary-format bin --base-address 0x08002000 firmware.bin")), "{:?}", probe.steps);
         assert_eq!(method_label(&board.flash[0]), "SD card (board bootloader)");
+    }
+
+    /// The Odyssey: a package made on a computer from the ELF, nothing to write from the browser
+    #[test]
+    fn a_package_made_by_the_tool_of_the_board() {
+        let board = catalog().boards[0].clone();
+        let bytes = crate::image::tests::elf(object::elf::EM_ARM.0, &[(0xC000_0000, 0xC000_0000, &[1, 2, 3, 4], 4)]);
+        let method = FlashMethod::HostTool {
+            tool: "odyssey.py".into(),
+            url: "https://example.org".into(),
+            run_command: "odyssey.py run printhor".into(),
+            package_command: "odyssey.py firmware printhor PRINTHOR.IMG".into(),
+            file_name: "PRINTHOR.IMG".into(),
+            renamed_to: "PRINTHOR.CUR".into(),
+        };
+        let plan = plan(&board, &method, &Firmware::from_elf(&bytes).unwrap(), None).unwrap();
+        assert_eq!(plan.action, BrowserAction::None);
+        assert!(plan.bytes.is_empty());
+        for text in ["odyssey.py run printhor", "odyssey.py firmware printhor PRINTHOR.IMG", "PRINTHOR.CUR"] {
+            assert!(plan.steps.iter().any(|s| s.contains(text)), "{text}: {:?}", plan.steps);
+        }
+        assert_eq!(method_label(&method), "SD card, with odyssey.py");
     }
 
     /// The MKS V1.x image: the vector table and the end are as linked, the rest XOR the key

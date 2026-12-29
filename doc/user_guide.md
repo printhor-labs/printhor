@@ -242,6 +242,7 @@ on dense curves the throughput slowdown lowers the speed so that the motion stay
 measured on each board are in its `*_perf.md` (e.g.
 [SKR_perf.md](../hwi-boards/printhor-hwi_skr_mini_e3/SKR_perf.md),
 [MKS_perf.md](../hwi-boards/printhor-hwi_mks_robin_nano/MKS_perf.md),
+[Odyssey_perf.md](../hwi-boards/printhor-hwi_odyssey/Odyssey_perf.md),
 [SKR_PICO_perf.md](../hwi-boards/printhor-hwi_rp_2040/SKR_PICO_perf.md)).
 
 **A build-time change has no effect**. Cargo does not track the environment variables of

@@ -237,8 +237,8 @@ print job open, printing or paused; a heater on, as while waiting to heat) and n
 a released motor turns freely and, powered again, snaps to a position in phase with its driver, a
 multiple of 4 full steps away if it was turned (a gantry on two Z motors tilts so). `M84`/`M18`
 release every motor and forget the homing. The frequencies are a trade-off between the step timing precision and the CPU load:
-each board documents its measurements (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md` in the board
-directories).
+each board documents its measurements (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md`, `Odyssey_perf.md`
+in the board directories).
 
 ## Dual core (`with-motion-core`)
 

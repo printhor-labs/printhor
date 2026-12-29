@@ -2,7 +2,7 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "f31c42029286da2e50903364b32227620b7c06b1",
+    "git_rev": "5ba5bd51f3316919b4253668aa42d2290cd9c0b2",
     "dirty": true
   },
   "boards": [
@@ -456,6 +456,125 @@
         "TMC2208 / TMC2209 in UART mode (`with-trinamic`): the sockets have no UART line, so the PDN_UART pin of each driver is wired to the WiFi header, as the Two Trees Sapphire Pro: X PA10 (RX), Y PA9 (TX), Z PC7 (WIFI_IO1) and E0 PC13 (WIFI_IO0), each driver at address 0 (MS1 and MS2 low). The serial port 2 is on the same header: one or the other.",
         "The defaults are those of a Two Trees Sapphire Pro (Core-XY, 235 mm, BLTouch homing Z), as its Klipper configuration. Check the end-stops with `M119` before the first homing: X and Y read low when triggered (the inputs pulled up), the BLTouch on Z- high.",
         "The pins are Marlin's (pins_MKS_ROBIN_NANO_common.h, a single hot-end): FAN0 PB1 the layer fan, FAN1 PB0 the hot-end fan (the extra fan, on above 50 °C; or the coolant), MT_DET1 PA4 left to the filament runout sensor. The display is held off (PC6 low, PD13 low)."
+      ]
+    },
+    {
+      "id": "odyssey_stm32mp135d",
+      "label": "Seeed ODYSSEY-STM32MP135D",
+      "vendor": "Seeed Studio",
+      "mcu": "STM32MP135D",
+      "core": "Cortex-A7 @ 1 GHz, FPU and NEON",
+      "target": "armv7a-none-eabihf",
+      "status": "incubation",
+      "crate_name": "printhor-hwi_odyssey",
+      "board_features": [
+        "odyssey_stm32mp135d"
+      ],
+      "board_source": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+      "resource_labels": {
+        "DMA2_CH1": "Step engine: the periods of TIM8",
+        "DMA2_CH2": "Step engine: the STEP and DIR pins of a port",
+        "DMA2_CH3": "Step engine: the STEP and DIR pins of a port",
+        "DMA2_CH4": "Step engine: the STEP and DIR pins of a port",
+        "I2C1": "The EEPROM of the board (AT24C256): the settings (M500)",
+        "IWDG1": "Watchdog",
+        "PA3": "Extra fan, pin 32 (TIM2 CH4)",
+        "PA6": "Hot bed heater, pin 33 (TIM3 CH1)",
+        "PB1": "Hot end heater, pin 7 (TIM3 CH4)",
+        "PB10": "Layer fan, pin 29 (TIM2 CH3)",
+        "PC10": "SD card (SDIO): D2 (data 2)",
+        "PC11": "SD card (SDIO): D3 (data 3)",
+        "PC12": "SD card (SDIO): CK (clock)",
+        "PC8": "SD card (SDIO): D0 (data 0)",
+        "PC9": "SD card (SDIO): D1 (data 1)",
+        "PD2": "SD card (SDIO): CMD (command)",
+        "SDMMC1": "SD card (SDIO, 4-bit bus)",
+        "TIM2": "PWM of the fans (layer CH3, extra CH4)",
+        "TIM3": "PWM of the heaters (hot end CH4, hot bed CH1)",
+        "TIM5": "Step ticker",
+        "TIM8": "Step engine: the times of the steps"
+      },
+      "conflicts": [
+        {
+          "features": [
+            "with-trinamic",
+            "with-serial-port-2"
+          ],
+          "reason": "The UART of the TMC2209 drivers and the serial port 2 are the same one (USART2, pin 8 of the header)"
+        }
+      ],
+      "sd_card_bus": "sdio",
+      "broken_features": {
+        "with-a-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only",
+        "with-b-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only",
+        "with-c-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only",
+        "with-chamber": "The pinout of the Odyssey has no heater output and thermistor for a chamber",
+        "with-defmt": "The defmt logs need a debug probe, and the SWD of the Odyssey is on test pads only",
+        "with-i-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only",
+        "with-i2c": "I2C is only for the motion broadcast, not implemented on the Odyssey (the EEPROM does not need it)",
+        "with-j-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only",
+        "with-k-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only",
+        "with-motion-anthropomorphic-kinematics": "The anthropomorphic kinematics (robot) is not implemented on the Odyssey",
+        "with-motion-broadcast": "The motion broadcast (servos over I2C) is not implemented on the Odyssey",
+        "with-motion-delta-kinematics": "The delta kinematics is not implemented yet",
+        "with-spi": "The SD card of the Odyssey is on SDIO: no SPI",
+        "with-u-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only",
+        "with-v-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only",
+        "with-w-axis": "The pinout of the Odyssey has the X, Y, Z and E motors only"
+      },
+      "profiles": [
+        {
+          "id": "odyssey_stm32mp135d_base",
+          "features": [
+            "odyssey_stm32mp135d_base"
+          ],
+          "label": "Base",
+          "description": "Motion (X, Y) with the step engine, arcs and Bézier curves, USB and serial port 1, SD card (also a USB disk), print jobs and EEPROM settings."
+        },
+        {
+          "id": "odyssey_stm32mp135d_fdm",
+          "features": [
+            "odyssey_stm32mp135d_fdm"
+          ],
+          "label": "FDM printer",
+          "description": "The base profile plus the hot-end, the hot-bed, the layer and extra fans and the Marlin host protocol."
+        }
+      ],
+      "memory": {
+        "flash_base": 3221225472,
+        "flash_size": 1801728,
+        "app_offset": 0,
+        "ram_size": 536870912
+      },
+      "flash": [
+        {
+          "kind": "host_tool",
+          "tool": "odyssey.py",
+          "url": "https://github.com/printhor-labs/embassy-stm32mp13",
+          "run_command": "./odyssey.py run printhor",
+          "package_command": "./odyssey.py firmware printhor PRINTHOR.IMG",
+          "file_name": "PRINTHOR.IMG",
+          "renamed_to": "PRINTHOR.CUR"
+        }
+      ],
+      "cfg_board": "odyssey_stm32mp135d",
+      "usb": {
+        "vendor_id": 49374,
+        "product_id": 51966,
+        "reset_interface": false
+      },
+      "machine_board": "ODYSSEY-STM32MP135D",
+      "step_engine": {
+        "timer_hz": 208000000,
+        "max_clock_hz": 250000
+      },
+      "max_step_clock_hz": 200000,
+      "notes": [
+        "Bare metal, no Linux. The board has no flash: a boot loader of its own loads the firmware from the SD card into the DDR. The package `PRINTHOR.IMG` holds both.",
+        "The board has no motor drivers nor power outputs: they go on its 40-pin header, at 3.3 V (the pinout is in hwi-boards/printhor-hwi_odyssey/README.md).",
+        "The thermistor inputs measure up to 1.8 V: each needs a divider (8.2 kΩ to 3.3 V and 10 kΩ to ground). With the usual pull-up to 3.3 V alone the temperature is wrong.",
+        "The defaults are for TMC2209 drivers with their UART wired to pin 8 of the header (`with-trinamic`: a step per edge). With any other driver switch `with-trinamic` off, or it travels half: the step engine (`step-engine-dma`) then gives a pulse per step.",
+        "The defaults are those of a P3Steel (80 steps/mm on X and Y), with the step clock (200 kHz) and the sampling (250 Hz) measured as the best on the board (hwi-boards/printhor-hwi_odyssey/Odyssey_perf.md)."
       ]
     },
     {
@@ -1670,13 +1789,13 @@
     {
       "name": "odyssey_stm32mp135d_base",
       "description": "The board with its usual options: step/dir drivers on the 40-pin header, the console on its USB-C",
-      "group": "peripherals",
+      "group": "board",
       "conflicts": []
     },
     {
       "name": "odyssey_stm32mp135d_fdm",
       "description": "Odyssey as an FDM printer: hot-end, bed, layer fan and extra fan",
-      "group": "peripherals",
+      "group": "board",
       "conflicts": []
     }
   ],
@@ -2006,6 +2125,7 @@
           "with-motion-stepper",
           "with-motion-chaining",
           "with-motion-core",
+          "step-engine-dma",
           "with-x-axis",
           "with-y-axis",
           "with-arcs",
@@ -2736,6 +2856,7 @@
           "with-motion-stepper",
           "with-motion-chaining",
           "with-motion-core",
+          "step-engine-dma",
           "with-x-axis",
           "with-y-axis",
           "with-arcs",
@@ -3618,6 +3739,189 @@
         "embassy-stm32",
         "embedded-io-async",
         "pwm-pca9685",
+        "rust_decimal",
+        "rust_decimal_macros"
+      ]
+    },
+    "printhor-hwi_odyssey": {
+      "features": {
+        "default": [
+          "odyssey_stm32mp135d",
+          "with-serial-usb",
+          "with-serial-port-1",
+          "with-motion",
+          "with-motion-cartessian-kinematics",
+          "with-x-axis",
+          "float-point-f32-impl"
+        ],
+        "fixed-point-128-impl": [
+          "printhor-hwa-common/fixed-point-128-impl",
+          "rust_decimal",
+          "rust_decimal_macros"
+        ],
+        "fixed-point-i64-impl": [
+          "printhor-hwa-common/fixed-point-i64-impl"
+        ],
+        "float-point-f32-impl": [
+          "printhor-hwa-common/float-point-f32-impl"
+        ],
+        "float-point-f64-impl": [
+          "printhor-hwa-common/float-point-f64-impl"
+        ],
+        "nightly": [
+          "embassy-executor/nightly"
+        ],
+        "odyssey_stm32mp135d": [
+          "embassy-time/tick-hz-1_000_000"
+        ],
+        "sd-card-uses-sdio": [
+          "with-sdio",
+          "printhor-hwa-common/sd-card-sdio"
+        ],
+        "step-engine-dma": [
+          "with-motion",
+          "printhor-hwa-common/step-engine-train"
+        ],
+        "with-a-axis": [
+          "printhor-hwa-common/with-a-axis"
+        ],
+        "with-arcs": [
+          "printhor-hwa-common/with-arcs"
+        ],
+        "with-b-axis": [
+          "printhor-hwa-common/with-b-axis"
+        ],
+        "with-beziers": [
+          "printhor-hwa-common/with-beziers"
+        ],
+        "with-c-axis": [
+          "printhor-hwa-common/with-c-axis"
+        ],
+        "with-coolant": [
+          "printhor-hwa-common/with-coolant"
+        ],
+        "with-defmt": [
+          "printhor-hwa-common/with-defmt",
+          "printhor-hwa-utils/with-defmt"
+        ],
+        "with-e-axis": [
+          "printhor-hwa-common/with-e-axis"
+        ],
+        "with-eeprom": [
+          "printhor-hwa-common/with-eeprom"
+        ],
+        "with-endstops": [
+          "printhor-hwa-common/with-endstops"
+        ],
+        "with-fan-extra-1": [
+          "printhor-hwa-common/with-fan-extra-1"
+        ],
+        "with-fan-layer": [
+          "printhor-hwa-common/with-fan-layer"
+        ],
+        "with-hot-bed": [
+          "printhor-hwa-common/with-hot-bed"
+        ],
+        "with-hot-end": [
+          "printhor-hwa-common/with-hot-end"
+        ],
+        "with-i-axis": [
+          "printhor-hwa-common/with-i-axis"
+        ],
+        "with-i2c": [
+          "printhor-hwa-common/with-i2c"
+        ],
+        "with-j-axis": [
+          "printhor-hwa-common/with-j-axis"
+        ],
+        "with-k-axis": [
+          "printhor-hwa-common/with-k-axis"
+        ],
+        "with-laser-or-spindle": [
+          "printhor-hwa-common/with-laser-or-spindle"
+        ],
+        "with-motion": [
+          "printhor-hwa-common/with-motion"
+        ],
+        "with-motion-anthropomorphic-kinematics": [
+          "printhor-hwa-common/with-motion-anthropomorphic-kinematics"
+        ],
+        "with-motion-broadcast": [
+          "printhor-hwa-common/with-motion-broadcast"
+        ],
+        "with-motion-cartessian-kinematics": [
+          "printhor-hwa-common/with-motion-cartessian-kinematics"
+        ],
+        "with-motion-core": [
+          "with-motion",
+          "printhor-hwa-common/with-motion-core"
+        ],
+        "with-motion-core-xy-kinematics": [
+          "printhor-hwa-common/with-motion-core-xy-kinematics"
+        ],
+        "with-motion-delta-kinematics": [
+          "printhor-hwa-common/with-motion-delta-kinematics"
+        ],
+        "with-motion-stepper": [],
+        "with-print-job": [
+          "printhor-hwa-common/with-print-job"
+        ],
+        "with-probe": [
+          "printhor-hwa-common/with-probe"
+        ],
+        "with-ps-on": [
+          "printhor-hwa-common/with-ps-on"
+        ],
+        "with-sd-card": [
+          "printhor-hwa-common/with-sd-card"
+        ],
+        "with-sd-card-usb": [
+          "with-sd-card",
+          "with-serial-usb",
+          "printhor-hwa-common/with-sd-card-usb"
+        ],
+        "with-sdio": [],
+        "with-serial-port-1": [
+          "embedded-io-async",
+          "printhor-hwa-common/with-serial-port-1"
+        ],
+        "with-serial-port-2": [
+          "embedded-io-async",
+          "printhor-hwa-common/with-serial-port-2"
+        ],
+        "with-serial-usb": [
+          "embassy-stm32mp13/usb-otg",
+          "embassy-usb",
+          "printhor-hwa-common/with-serial-usb"
+        ],
+        "with-spi": [
+          "printhor-hwa-common/with-spi"
+        ],
+        "with-trinamic": [
+          "printhor-hwa-common/with-trinamic"
+        ],
+        "with-u-axis": [
+          "printhor-hwa-common/with-u-axis"
+        ],
+        "with-v-axis": [
+          "printhor-hwa-common/with-v-axis"
+        ],
+        "with-w-axis": [
+          "printhor-hwa-common/with-w-axis"
+        ],
+        "with-x-axis": [
+          "printhor-hwa-common/with-x-axis"
+        ],
+        "with-y-axis": [
+          "printhor-hwa-common/with-y-axis"
+        ],
+        "with-z-axis": [
+          "printhor-hwa-common/with-z-axis"
+        ]
+      },
+      "optional_deps": [
+        "embassy-usb",
+        "embedded-io-async",
         "rust_decimal",
         "rust_decimal_macros"
       ]
@@ -4892,6 +5196,14 @@
           "docs": "Klipper's `square_corner_velocity`"
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 188,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": "7.0",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_skr_mini_e3",
           "file": "hwi-boards/printhor-hwi_skr_mini_e3/src/board_stm32g0/mod.rs",
           "line": 380,
@@ -5223,6 +5535,19 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 176,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "e": "3000.0",
+            "x": "3000.0",
+            "y": "3000.0",
+            "z": "200.0"
+          },
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 121,
@@ -5415,6 +5740,19 @@
             "x": "19600.0",
             "y": "19600.0",
             "z": "9600.0"
+          },
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 180,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "e": "200000.0",
+            "x": "40000.0",
+            "y": "40000.0",
+            "z": "20000.0"
           },
           "docs": ""
         },
@@ -5613,6 +5951,19 @@
             "z": "600.0"
           },
           "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 172,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "e": "300.0",
+            "x": "500.0",
+            "y": "500.0",
+            "z": "12.0"
+          },
+          "docs": "Z has two motors on one driver, on leadscrews of 4 mm lead: faster, one of them skips steps"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -5821,6 +6172,19 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 197,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "e": "2",
+            "x": "8",
+            "y": "8",
+            "z": "8"
+          },
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 138,
@@ -5961,6 +6325,18 @@
             "z": "-1.864"
           },
           "docs": "Tool to probe offset (`M851`): the BLTouch 30 mm left of the nozzle and 10 mm to\nthe front, triggering 1.864 mm below it (Klipper's `x_offset`, `y_offset` and\nthe `z_offset` of its `SAVE_CONFIG`, as Marlin's `NOZZLE_TO_PROBE_OFFSET`).\nAdjust Z with `M851 Z` (a lower value: the nozzle closer to the bed)"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 157,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\", feature = \"with-probe\")",
+          "default": {
+            "x": "33.0",
+            "y": "-4.0",
+            "z": "-4.8"
+          },
+          "docs": "The BLTouch relative to the nozzle, as Marlin's `NOZZLE_TO_PROBE_OFFSET`"
         },
         {
           "crate": "printhor-hwi_skr_mini_e3",
@@ -6193,6 +6569,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 184,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": "300.0",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 129,
@@ -6357,6 +6741,19 @@
             "z": "50.0"
           },
           "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 193,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "e": "50.0",
+            "x": "10.0",
+            "y": "10.0",
+            "z": "50.0"
+          },
+          "docs": "Full steps per mm (independent of the micro-stepping)"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -6596,6 +6993,18 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 146,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "x": "110.0",
+            "y": "110.0",
+            "z": "110.0"
+          },
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 106,
@@ -6713,6 +7122,18 @@
             "all": "0.0"
           },
           "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 151,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "x": "-18.2",
+            "y": "-21.0",
+            "z": "-20.0"
+          },
+          "docs": "The bed origin is 18.2 mm (X) and 21 mm (Y) from the end-stops"
         },
         {
           "crate": "printhor-hwi_skr_mini_e3",
@@ -6861,6 +7282,18 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 142,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "x": "220.0",
+            "y": "220.0",
+            "z": "220.0"
+          },
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 102,
@@ -6967,6 +7400,17 @@
             "y": "112.0"
           },
           "docs": "Where the BLTouch touches the bed to home Z: Klipper's `home_xy_position`\n(112, 122, the nozzle) plus the probe offset"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 162,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\", feature = \"with-probe\")",
+          "default": {
+            "x": "110.0",
+            "y": "110.0"
+          },
+          "docs": ""
         },
         {
           "crate": "printhor-hwi_skr_mini_e3",
@@ -7095,6 +7539,14 @@
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
           "line": 27,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\")",
+          "default": "internal",
+          "docs": "The channel of the M117 messages (the display): `serial-usb`, `serial-port-1`, `serial-port-2` or\n`internal` (no port). Overridable at build time with the `DISPLAY_CHANNEL` environment variable"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 38,
+          "cfg": "feature = \"odyssey_stm32mp135d\"",
           "default": "internal",
           "docs": "The channel of the M117 messages (the display): `serial-usb`, `serial-port-1`, `serial-port-2` or\n`internal` (no port). Overridable at build time with the `DISPLAY_CHANNEL` environment variable"
         },
@@ -7259,6 +7711,31 @@
       ]
     },
     {
+      "name": "HEATER_PWM_FREQUENCY",
+      "kind": {
+        "kind": "scalar",
+        "ty": "u32"
+      },
+      "group": "thermal",
+      "label": "Heater PWM frequency",
+      "unit": "Hz",
+      "advanced": true,
+      "help": "The PWM of the hot-end and the bed on the boards that let it be chosen (the Odyssey, whose heaters are switched by an external MOSFET board: that board sets how fast it can be).",
+      "min": 1.0,
+      "max": 20000.0,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 59,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", any(feature = \"with-hot-end\", feature = \"with-hot-bed\"))",
+          "default": "1000",
+          "docs": "The PWM of the heaters. Their MOSFET board sets how fast it can be"
+        }
+      ]
+    },
+    {
       "name": "HOMING_FEED_RATE_PS",
       "kind": {
         "kind": "vector",
@@ -7340,6 +7817,18 @@
             "z": "50.0"
           },
           "docs": "The homing feed rates of the fixed step rates the homing takes without them\n(2000 steps/s on X/Y and 1000 steps/s on Z, the slow approaches a quarter):\n100 steps/mm on X/Y and 20 steps/mm on Z"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 167,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": {
+            "x": "51.0",
+            "y": "51.0",
+            "z": "5.0"
+          },
+          "docs": "As Marlin's `HOMING_FEEDRATE_MM_M`; the slow approaches a quarter"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -7624,6 +8113,22 @@
           "docs": "The channel of the M118 messages (the host): `serial-usb`, `serial-port-1`, `serial-port-2` or\n`internal` (no port). Overridable at build time with the `HOST_CHANNEL` environment variable"
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 44,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-serial-usb\")",
+          "default": "serial-usb",
+          "docs": "The channel of the M118 messages (the host): `serial-usb`, `serial-port-1`, `serial-port-2` or\n`internal` (no port). Overridable at build time with the `HOST_CHANNEL` environment variable"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 49,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", not(feature = \"with-serial-usb\"))",
+          "default": "internal",
+          "docs": "The channel of the M118 messages (the host): `serial-usb`, `serial-port-1`, `serial-port-2` or\n`internal` (no port). Overridable at build time with the `HOST_CHANNEL` environment variable"
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 40,
@@ -7737,6 +8242,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 246,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-bed\")",
+          "default": "1800",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 182,
@@ -7822,6 +8335,14 @@
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
           "line": 271,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-hot-bed\")",
+          "default": "4095",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 249,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-bed\")",
           "default": "4095",
           "docs": ""
         },
@@ -8071,6 +8592,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 252,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-bed\")",
+          "default": "3950.0",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 188,
@@ -8156,6 +8685,14 @@
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
           "line": 277,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-hot-bed\")",
+          "default": "100000.0",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 255,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-bed\")",
           "default": "100000.0",
           "docs": ""
         },
@@ -8247,6 +8784,14 @@
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-hot-bed\")",
           "default": "4685.0",
           "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 259,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-bed\")",
+          "default": "4505.0",
+          "docs": "As the hot-end"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -8806,6 +9351,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 225,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-end\")",
+          "default": "1800",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 163,
@@ -8891,6 +9444,14 @@
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
           "line": 252,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-hot-end\")",
+          "default": "4095",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 228,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-end\")",
           "default": "4095",
           "docs": ""
         },
@@ -9182,6 +9743,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 231,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-end\")",
+          "default": "3950.0",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 169,
@@ -9267,6 +9836,14 @@
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
           "line": 258,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-hot-end\")",
+          "default": "100000.0",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 234,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-end\")",
           "default": "100000.0",
           "docs": ""
         },
@@ -9358,6 +9935,14 @@
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-hot-end\")",
           "default": "4685.0",
           "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 239,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-hot-end\")",
+          "default": "4505.0",
+          "docs": "The network of README.md, 8.2 kohm to 3.3 V and 10 kohm to ground: what the thermistor\nsees is 4505 ohm to 1.8 V, the full scale of the ADC of this board"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -9703,6 +10288,14 @@
           "docs": "Machine name reported to hosts and displays (M115 `MACHINE_TYPE`). Overridable at build\ntime with the `MACHINE_TYPE` environment variable (see `.cargo/config.toml`)"
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 107,
+          "cfg": "feature = \"odyssey_stm32mp135d\"",
+          "default": "ODYSSEY",
+          "docs": "Machine name reported to hosts and displays (M115 `MACHINE_TYPE`). Overridable at build\ntime with the `MACHINE_TYPE` environment variable (see `.cargo/config.toml`)"
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 54,
@@ -9789,6 +10382,14 @@
           "line": 73,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\")",
           "default": "8192",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 128,
+          "cfg": "feature = \"odyssey_stm32mp135d\"",
+          "default": "65536",
           "docs": ""
         },
         {
@@ -9887,6 +10488,14 @@
           "line": 70,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\")",
           "default": "1024",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 125,
+          "cfg": "feature = \"odyssey_stm32mp135d\"",
+          "default": "65536",
           "docs": ""
         },
         {
@@ -10124,7 +10733,7 @@
       "label": "Sampling frequency (micro-segments)",
       "unit": "Hz",
       "advanced": false,
-      "help": "Rate at which the motion profile is sampled into step windows: the step rate ramps linearly inside each window, so the motor acceleration is a staircase at this rate. Too low and the steps lag the start of the S-curves and the staircase falls in the frame resonances (an Ender-3 resonates at 25-100 Hz); too high and each window (~0.3-0.6 ms of CPU) starves the planner. Measured optimum: 125 Hz on the SKR Mini E3, 200 Hz on the SKR Pico, 500 Hz on the MKS Robin Nano V3.1, 250 Hz on the V1.2. The minimum (rest) speed is 2 × this frequency / steps per mm.",
+      "help": "Rate at which the motion profile is sampled into step windows: the step rate ramps linearly inside each window, so the motor acceleration is a staircase at this rate. Too low and the steps lag the start of the S-curves and the staircase falls in the frame resonances (an Ender-3 resonates at 25-100 Hz); too high and each window (~0.3-0.6 ms of CPU) starves the planner. Measured optimum: 125 Hz on the SKR Mini E3, 200 Hz on the SKR Pico, 500 Hz on the MKS Robin Nano V3.1, 250 Hz on the V1.2 and on the Odyssey. The minimum (rest) speed is 2 × this frequency / steps per mm.",
       "min": 10.0,
       "max": 2000.0,
       "config_default": null,
@@ -10192,6 +10801,14 @@
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-motion\", not(feature = \"with-motion-anthropomorphic-kinematics\"), not(feature = \"with-motion-delta-kinematics\"))",
           "default": "100",
           "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 205,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": "250",
+          "docs": "The optimum measured for this frame (Odyssey_perf.md): the moves start and stop at\n`2 × frequency / steps per mm` (6.25 mm/s on X and Y, half of what 500 Hz gives)\nand follow the profile as closely as at 500 Hz"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -10494,9 +11111,9 @@
       "label": "SD card clock (SDIO)",
       "unit": "Hz",
       "advanced": true,
-      "help": "The SDIO clock of the SD card once initialized (MKS Robin Nano V1.2), on 4 data lines. The FIFO is filled and drained by polling (the F103 SDIO has no working flow control): 2.4 MHz (~1.2 MB/s) leaves the CPU room for the interrupts. Raise it only if the reads hold up the print.",
+      "help": "The SDIO clock of the SD card once initialized, on 4 data lines. The Odyssey runs it at 25 MHz, the MKS Robin Nano V1.2 up to 12 MHz. There the FIFO is filled and drained by polling (the F103 SDIO has no working flow control): 2.4 MHz (~1.2 MB/s) leaves the CPU room for the interrupts. Raise it only if the reads hold up the print.",
       "min": 400000.0,
-      "max": 12000000.0,
+      "max": 25000000.0,
       "config_default": null,
       "definitions": [
         {
@@ -10506,6 +11123,14 @@
           "cfg": "all(feature = \"mks_robin_nano_v1_2\", feature = \"with-sd-card\")",
           "default": "2400000",
           "docs": "The SDIO clock once the card is initialized (the identification runs at 400 kHz): 72 MHz /\n(2 + divider). 2.4 MHz on 4 lines is ~1.2 MB/s, far beyond what a print job reads, and slow\nenough for the polled FIFO (see `io::sd_card`). Overridable at build time with the\n`SDIO_FREQUENCY` environment variable"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 54,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-sd-card\")",
+          "default": "25000000",
+          "docs": "The clock of the SD card once identified. 25 MHz at the most: the default speed of the cards"
         }
       ]
     },
@@ -10562,6 +11187,14 @@
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
           "line": 439,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-sd-card\")",
+          "default": "4",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 429,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-sd-card\")",
           "default": "4",
           "docs": ""
         },
@@ -10636,6 +11269,14 @@
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
           "line": 437,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-sd-card\")",
+          "default": "4",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 427,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-sd-card\")",
           "default": "4",
           "docs": ""
         },
@@ -10738,6 +11379,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 213,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": "10",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 149,
@@ -10835,6 +11484,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 306,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-serial-port-1\")",
+          "default": "115200",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 241,
@@ -10922,6 +11579,14 @@
           "line": 325,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-serial-port-1\")",
           "default": "512",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 308,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-serial-port-1\")",
+          "default": "4096",
           "docs": ""
         },
         {
@@ -11014,6 +11679,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 318,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-serial-port-2\")",
+          "default": "115200",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 253,
@@ -11096,6 +11769,14 @@
           "docs": ""
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 320,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-serial-port-2\")",
+          "default": "4096",
+          "docs": ""
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_rp_2040/mod.rs",
           "line": 255,
@@ -11156,9 +11837,9 @@
       "label": "Serial USB packet size",
       "unit": "bytes",
       "advanced": true,
-      "help": "USB full speed packets carry at most 64 bytes.",
+      "help": "At most 64 bytes on a full speed USB port. The USB of the Odyssey is high speed: 512, no other size.",
       "min": null,
-      "max": 64.0,
+      "max": 512.0,
       "config_default": null,
       "footprint": true,
       "definitions": [
@@ -11538,7 +12219,7 @@
       "label": "DIR setup and hold (step engine)",
       "unit": "ns",
       "advanced": true,
-      "help": "Where the step engine writes the DIR pins with the steps (the MKS Robin Nano V3.1: BSRR), how long a DIR pin holds before and after a step edge. 1 µs covers the common drivers (TMC2209 20 ns, A4988 200 ns, DRV8825 650 ns).",
+      "help": "Where the step engine writes the DIR pins with the steps (the MKS Robin Nano V3.1 and the Odyssey: BSRR), how long a DIR pin holds before and after a step edge. 1 µs covers the common drivers (TMC2209 20 ns, A4988 200 ns, DRV8825 650 ns).",
       "min": 20.0,
       "max": 10000.0,
       "config_default": null,
@@ -11548,6 +12229,14 @@
           "file": "hwi-boards/printhor-hwi_mks_robin_nano/src/board_stm32f4/step_engine.rs",
           "line": 59,
           "cfg": "all(not(feature = \"mks_robin_nano_v1_2\"), feature = \"mks_robin_nano_v3_1\", feature = \"step-engine-dma\")",
+          "default": "1000",
+          "docs": "The setup and hold times of a DIR pin around a step edge (`STEP_DIR_HOLD_NS`, nanoseconds):\n1 µs covers every common driver (TMC2209 20 ns, A4988 200 ns, DRV8825 650 ns)"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/step_engine.rs",
+          "line": 42,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"step-engine-dma\")",
           "default": "1000",
           "docs": "The setup and hold times of a DIR pin around a step edge (`STEP_DIR_HOLD_NS`, nanoseconds):\n1 µs covers every common driver (TMC2209 20 ns, A4988 200 ns, DRV8825 650 ns)"
         }
@@ -11563,7 +12252,7 @@
       "label": "Step engine ring",
       "unit": "entries",
       "advanced": true,
-      "help": "The entries of the step engine's rings (a power of two). The SKR Mini E3: a ring of step times per motor (2 bytes each for X and Z, 4 for Y and E: 64 take 768 bytes), one per step (two in pulsed mode); they hold the steps of a motor at a step per tick between two interrupts of the engine: 32 at least, 64 pulsed (the default). The MKS Robin Nano V3.1: a single ring of 24-byte entries, one per tick with steps (two in pulsed mode), rendered from the queued moves every few entries; 256 hold 0.64 ms of pulses at 200 kHz (its default). The V1.2: a ring per motor as the SKR, 4 bytes each (64: 1 KB).",
+      "help": "The entries of the step engine's rings (a power of two). The SKR Mini E3: a ring of step times per motor (2 bytes each for X and Z, 4 for Y and E: 64 take 768 bytes), one per step (two in pulsed mode); they hold the steps of a motor at a step per tick between two interrupts of the engine: 32 at least, 64 pulsed (the default). The MKS Robin Nano V3.1 and the Odyssey: a single ring of 24-byte entries, one per tick with steps (two in pulsed mode), rendered from the queued moves every few entries; 256 hold 0.64 ms of pulses at 200 kHz (its default). The V1.2: a ring per motor as the SKR, 4 bytes each (64: 1 KB).",
       "min": 16.0,
       "max": 1024.0,
       "config_default": null,
@@ -11585,6 +12274,14 @@
           "docs": "The entries of the ring (`STEP_ENGINE_RING_ENTRIES`, a power of two): 24 bytes each. 256\nentries are 0.64 ms of a pulse on every tick at 200 kHz (two entries per step, pulsed); the\nengine's interrupt renders them (from the queued plans) every few entries"
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/step_engine.rs",
+          "line": 47,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"step-engine-dma\")",
+          "default": "256",
+          "docs": "The entries of the ring (`STEP_ENGINE_RING_ENTRIES`, a power of two): 24 bytes each, of the 32 KB of\nthe SRAM of the DMA"
+        },
+        {
           "crate": "printhor-hwi_skr_mini_e3",
           "file": "hwi-boards/printhor-hwi_skr_mini_e3/src/board_stm32g0/step_engine.rs",
           "line": 85,
@@ -11604,7 +12301,7 @@
       "label": "Step clock",
       "unit": "Hz",
       "advanced": false,
-      "help": "Frequency of the step ticker. Each motor takes one step (pin toggle) per tick at most, so the top speed of a motor is this frequency divided by its steps per mm (SKR Mini E3: 40 kHz / 80 steps/mm = 500 mm/s). Every tick costs CPU time, linearly: ~5.4 µs on the SKR Mini E3 (40 kHz takes 22 % of the CPU), ~2.2 µs on the SKR Pico; the MKS Robin Nano V3.1 runs 200 kHz, the V1.2 40 kHz. With the hardware step engine (step-engine-dma), its timer clock divided by a whole number of counts: 1 MHz divided by a whole number on the SKR Mini E3 and the MKS Robin Nano V1.2 (40000, 50000, 62500, 100000...), 168 MHz divided by a whole number on the MKS Robin Nano V3.1. See the *_perf.md notes of each board.",
+      "help": "Frequency of the step ticker. Each motor takes one step (pin toggle) per tick at most, so the top speed of a motor is this frequency divided by its steps per mm (SKR Mini E3: 40 kHz / 80 steps/mm = 500 mm/s). Every tick costs CPU time, linearly: ~5.4 µs on the SKR Mini E3 (40 kHz takes 22 % of the CPU), ~2.2 µs on the SKR Pico; the MKS Robin Nano V3.1 and the Odyssey run 200 kHz, the V1.2 40 kHz. With the hardware step engine (step-engine-dma), its timer clock divided by a whole number of counts: 1 MHz divided by a whole number on the SKR Mini E3 and the MKS Robin Nano V1.2 (40000, 50000, 62500, 100000...), 168 MHz divided by a whole number on the MKS Robin Nano V3.1, 208 MHz on the Odyssey. See the *_perf.md notes of each board.",
       "min": 1000.0,
       "max": 500000.0,
       "config_default": null,
@@ -11672,6 +12369,14 @@
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-motion\", not(feature = \"with-motion-anthropomorphic-kinematics\"), not(feature = \"with-motion-delta-kinematics\"))",
           "default": "100000",
           "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 210,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-motion\")",
+          "default": "200000",
+          "docs": "The optimum measured (Odyssey_perf.md). A divisor of the 208 MHz of the timers. The\nstep engine takes up to 250 kHz with its pulses of 2 µs, without any margin there"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -11763,6 +12468,22 @@
           "docs": "The step mode (`STEP_PULSE_MODE`): `pulsed` (a pulse per step), or `edge` (one edge per step,\nonly for drivers that step on both edges: `dedge`)"
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/step_engine.rs",
+          "line": 26,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"step-engine-dma\", feature = \"with-trinamic\")",
+          "default": "edge",
+          "docs": "The step mode (`STEP_PULSE_MODE`): `edge` (one edge per step: the TMC2209 with `dedge`, which\n`with-trinamic` sets) or `pulsed` (a pulse per step: every driver)"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/step_engine.rs",
+          "line": 31,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"step-engine-dma\", not(feature = \"with-trinamic\"))",
+          "default": "pulsed",
+          "docs": "The step mode (`STEP_PULSE_MODE`): `pulsed` (a pulse per step), or `edge` (one edge per step,\nonly for drivers that step on both edges: `dedge`)"
+        },
+        {
           "crate": "printhor-hwi_skr_mini_e3",
           "file": "hwi-boards/printhor-hwi_skr_mini_e3/src/board_stm32g0/step_engine.rs",
           "line": 51,
@@ -11808,6 +12529,14 @@
           "file": "hwi-boards/printhor-hwi_mks_robin_nano/src/board_stm32f4/step_engine.rs",
           "line": 54,
           "cfg": "all(not(feature = \"mks_robin_nano_v1_2\"), feature = \"mks_robin_nano_v3_1\", feature = \"step-engine-dma\")",
+          "default": "2000",
+          "docs": "The width of a step pulse, `pulsed` mode (`STEP_PULSE_WIDTH_NS`, nanoseconds): the high time,\nand as much low time after it at least. 2 µs covers every common driver (A4988 1 µs, DRV8825\n1.9 µs, TMC2209 100 ns)"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/step_engine.rs",
+          "line": 37,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"step-engine-dma\")",
           "default": "2000",
           "docs": "The width of a step pulse, `pulsed` mode (`STEP_PULSE_WIDTH_NS`, nanoseconds): the high time,\nand as much low time after it at least. 2 µs covers every common driver (A4988 1 µs, DRV8825\n1.9 µs, TMC2209 100 ns)"
         },
@@ -11995,6 +12724,14 @@
           "docs": "The standstill current, a fraction of the run current: none less, as Klipper without\na `hold_current` (Marlin's `HOLD_MULTIPLIER` is 0.5: cooler motors at rest)"
         },
         {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 355,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-trinamic\")",
+          "default": "0.5",
+          "docs": "As Marlin's `HOLD_MULTIPLIER`"
+        },
+        {
           "crate": "printhor-hwi_rp_2040",
           "file": "hwi-boards/printhor-hwi_rp_2040/src/board_skr_pico/mod.rs",
           "line": 481,
@@ -12034,6 +12771,14 @@
           "cfg": "all(feature = \"mks_robin_nano_v1_2\", feature = \"with-trinamic\")",
           "default": "0.11",
           "docs": "The sense resistor of the TMC2208 / TMC2209 step sticks (0R11), as Klipper's\ndefault `sense_resistor`"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 346,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-trinamic\")",
+          "default": "0.11",
+          "docs": "That of the usual TMC2209 modules (0R11), as Marlin's `X_RSENSE`"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -12080,6 +12825,19 @@
             "z": "700"
           },
           "docs": "mA RMS, as Klipper's `run_current` of the Sapphire Pro: 0.7 A on X, Y and Z, 0.4 A\non the extruder. Without it the drivers keep the current of their VREF pin"
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 349,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-trinamic\")",
+          "default": {
+            "e": "800",
+            "x": "580",
+            "y": "580",
+            "z": "580"
+          },
+          "docs": "The currents of the motors of the P3Steel, mA RMS (Marlin's `X_CURRENT` to `E0_CURRENT`)"
         },
         {
           "crate": "printhor-hwi_rp_2040",
@@ -12162,6 +12920,14 @@
           "line": 453,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\", feature = \"with-trinamic\")",
           "default": "4096",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 341,
+          "cfg": "all(feature = \"odyssey_stm32mp135d\", feature = \"with-trinamic\")",
+          "default": "115200",
           "docs": ""
         },
         {
@@ -12625,6 +13391,14 @@
           "file": "hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/src/board_stm32l4/mod.rs",
           "line": 63,
           "cfg": "all(not(feature = \"nucleo64-f410rb\"), feature = \"nucleo64-l476rg\")",
+          "default": "10000000",
+          "docs": ""
+        },
+        {
+          "crate": "printhor-hwi_odyssey",
+          "file": "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs",
+          "line": 118,
+          "cfg": "feature = \"odyssey_stm32mp135d\"",
           "default": "10000000",
           "docs": ""
         },
@@ -16060,6 +16834,712 @@
       ],
       "roles": [
         "usb_port"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "ADC1",
+      "features": [
+        "with-hot-bed",
+        "with-hot-end"
+      ],
+      "roles": [
+        "hotend_hotbed_adc"
+      ],
+      "signals": [
+        "instance"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA1_CH0",
+      "features": [
+        "with-serial-port-2",
+        "with-trinamic"
+      ],
+      "roles": [
+        "trinamic_uart"
+      ],
+      "signals": [
+        "rx_dma"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA1_CH1",
+      "features": [
+        "with-serial-port-2",
+        "with-trinamic"
+      ],
+      "roles": [
+        "trinamic_uart"
+      ],
+      "signals": [
+        "tx_dma"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA1_CH2",
+      "features": [
+        "with-eeprom"
+      ],
+      "roles": [
+        "i2c"
+      ],
+      "signals": [
+        "rx_dma"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA1_CH3",
+      "features": [
+        "with-eeprom"
+      ],
+      "roles": [
+        "i2c"
+      ],
+      "signals": [
+        "tx_dma"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA1_CH4",
+      "features": [
+        "with-serial-port-1"
+      ],
+      "signals": [
+        "rx_dma"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA1_CH5",
+      "features": [
+        "with-serial-port-1"
+      ],
+      "signals": [
+        "tx_dma"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA2_CH1",
+      "features": [
+        "step-engine-dma",
+        "with-motion"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA2_CH2",
+      "features": [
+        "step-engine-dma",
+        "with-motion"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA2_CH3",
+      "features": [
+        "step-engine-dma",
+        "with-motion"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "DMA2_CH4",
+      "features": [
+        "step-engine-dma",
+        "with-motion"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "I2C1",
+      "features": [
+        "with-eeprom"
+      ],
+      "roles": [
+        "i2c"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "IWDG1",
+      "features": [],
+      "roles": [
+        "sys_watch_dog"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PA0",
+      "features": [
+        "with-endstops",
+        "with-motion",
+        "with-y-axis"
+      ],
+      "roles": [
+        "y_endstop_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "down"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PA13",
+      "features": [
+        "with-serial-port-1"
+      ],
+      "signals": [
+        "rx"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PA3",
+      "features": [
+        "with-fan-extra-1"
+      ],
+      "roles": [
+        "extra"
+      ],
+      "signals": [
+        "pwm_out"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PA5",
+      "features": [
+        "with-hot-bed"
+      ],
+      "roles": [
+        "hot_bed_adc_pin"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PA6",
+      "features": [
+        "with-hot-bed"
+      ],
+      "roles": [
+        "hot_bed"
+      ],
+      "signals": [
+        "pwm_out"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PA7",
+      "features": [
+        "with-coolant"
+      ],
+      "roles": [
+        "coolant_pwm"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PB1",
+      "features": [
+        "with-hot-end"
+      ],
+      "roles": [
+        "hot_end"
+      ],
+      "signals": [
+        "pwm_out"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PB10",
+      "features": [
+        "with-fan-layer"
+      ],
+      "roles": [
+        "layer"
+      ],
+      "signals": [
+        "pwm_out"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PB8",
+      "features": [
+        "with-eeprom"
+      ],
+      "roles": [
+        "i2c"
+      ],
+      "signals": [
+        "scl"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PC0",
+      "features": [
+        "with-hot-end"
+      ],
+      "roles": [
+        "hot_end_adc_pin"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PC10",
+      "features": [
+        "with-sd-card"
+      ],
+      "roles": [
+        "sd_card_state"
+      ],
+      "signals": [
+        "sdmmc"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PC11",
+      "features": [
+        "with-sd-card"
+      ],
+      "roles": [
+        "sd_card_state"
+      ],
+      "signals": [
+        "sdmmc"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PC12",
+      "features": [
+        "with-sd-card"
+      ],
+      "roles": [
+        "sd_card_state"
+      ],
+      "signals": [
+        "sdmmc"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PC8",
+      "features": [
+        "with-sd-card"
+      ],
+      "roles": [
+        "sd_card_state"
+      ],
+      "signals": [
+        "sdmmc"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PC9",
+      "features": [
+        "with-sd-card"
+      ],
+      "roles": [
+        "sd_card_state"
+      ],
+      "signals": [
+        "sdmmc"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PD11",
+      "features": [
+        "with-e-axis",
+        "with-motion"
+      ],
+      "roles": [
+        "e_dir_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PD13",
+      "features": [
+        "with-probe"
+      ],
+      "roles": [
+        "probe_pwm"
+      ],
+      "signals": [
+        "ch2/pwm_out"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PD15",
+      "features": [
+        "with-serial-port-2"
+      ],
+      "signals": [
+        "tx"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PD2",
+      "features": [
+        "with-sd-card"
+      ],
+      "roles": [
+        "sd_card_state"
+      ],
+      "signals": [
+        "sdmmc"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PD3",
+      "features": [
+        "with-e-axis",
+        "with-motion"
+      ],
+      "roles": [
+        "e_step_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PD4",
+      "features": [
+        "with-motion",
+        "with-x-axis"
+      ],
+      "roles": [
+        "x_step_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PD5",
+      "features": [
+        "with-motion",
+        "with-z-axis"
+      ],
+      "roles": [
+        "z_step_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PE10",
+      "features": [
+        "with-motion",
+        "with-x-axis"
+      ],
+      "roles": [
+        "x_dir_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PE11",
+      "features": [
+        "with-laser-or-spindle"
+      ],
+      "roles": [
+        "laser_pwm"
+      ],
+      "signals": [
+        "ch2/pwm_out"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PE14",
+      "features": [
+        "with-motion",
+        "with-y-axis"
+      ],
+      "roles": [
+        "y_dir_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PE4",
+      "features": [
+        "with-endstops",
+        "with-motion",
+        "with-z-axis"
+      ],
+      "roles": [
+        "z_endstop_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "down"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PE5",
+      "features": [
+        "with-serial-port-1"
+      ],
+      "signals": [
+        "tx"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PE8",
+      "features": [
+        "with-eeprom"
+      ],
+      "roles": [
+        "i2c"
+      ],
+      "signals": [
+        "sda"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PF10",
+      "features": [
+        "with-motion",
+        "with-y-axis"
+      ],
+      "roles": [
+        "y_step_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PF12",
+      "features": [
+        "with-eeprom"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PF13",
+      "features": [
+        "with-serial-port-2",
+        "with-trinamic"
+      ],
+      "roles": [
+        "trinamic_uart"
+      ],
+      "signals": [
+        "rx"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PF9",
+      "features": [
+        "with-motion",
+        "with-z-axis"
+      ],
+      "roles": [
+        "z_dir_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PG10",
+      "features": [
+        "with-endstops",
+        "with-motion",
+        "with-x-axis"
+      ],
+      "roles": [
+        "x_endstop_pin"
+      ],
+      "signals": [
+        "input"
+      ],
+      "pull": "down"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PH11",
+      "features": [
+        "with-motion"
+      ],
+      "roles": [
+        "all_enable_pin"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "high"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "PH12",
+      "features": [
+        "with-ps-on"
+      ],
+      "roles": [
+        "ps_on"
+      ],
+      "signals": [
+        "output"
+      ],
+      "level": "low"
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "SDMMC1",
+      "features": [
+        "with-sd-card"
+      ],
+      "roles": [
+        "sd_card_state"
+      ],
+      "signals": [
+        "sdmmc"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "TIM1",
+      "features": [
+        "with-laser-or-spindle"
+      ],
+      "roles": [
+        "laser_pwm"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "TIM2",
+      "features": [
+        "with-fan-extra-1",
+        "with-fan-layer"
+      ],
+      "roles": [
+        "fans_pwm"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "TIM3",
+      "features": [
+        "with-hot-bed",
+        "with-hot-end"
+      ],
+      "roles": [
+        "hotend_hotbed_pwm"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "TIM4",
+      "features": [
+        "with-probe"
+      ],
+      "roles": [
+        "probe_pwm"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "TIM5",
+      "features": [
+        "with-motion"
+      ],
+      "roles": [
+        "ticker"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "TIM8",
+      "features": [
+        "step-engine-dma",
+        "with-motion"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "UART4",
+      "features": [
+        "with-serial-port-1"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "USART2",
+      "features": [
+        "with-serial-port-2",
+        "with-trinamic"
+      ],
+      "roles": [
+        "trinamic_uart"
+      ]
+    },
+    {
+      "board": "odyssey_stm32mp135d",
+      "resource": "USB_OTG_HS",
+      "features": [
+        "with-serial-usb"
+      ],
+      "roles": [
+        "driver"
       ]
     },
     {

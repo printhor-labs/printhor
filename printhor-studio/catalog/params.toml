@@ -13,7 +13,7 @@ unit = "Hz"
 group = "motion_timing"
 min = 1000
 max = 500000
-help = "Frequency of the step ticker. Each motor takes one step (pin toggle) per tick at most, so the top speed of a motor is this frequency divided by its steps per mm (SKR Mini E3: 40 kHz / 80 steps/mm = 500 mm/s). Every tick costs CPU time, linearly: ~5.4 µs on the SKR Mini E3 (40 kHz takes 22 % of the CPU), ~2.2 µs on the SKR Pico; the MKS Robin Nano V3.1 runs 200 kHz, the V1.2 40 kHz. With the hardware step engine (step-engine-dma), its timer clock divided by a whole number of counts: 1 MHz divided by a whole number on the SKR Mini E3 and the MKS Robin Nano V1.2 (40000, 50000, 62500, 100000...), 168 MHz divided by a whole number on the MKS Robin Nano V3.1. See the *_perf.md notes of each board."
+help = "Frequency of the step ticker. Each motor takes one step (pin toggle) per tick at most, so the top speed of a motor is this frequency divided by its steps per mm (SKR Mini E3: 40 kHz / 80 steps/mm = 500 mm/s). Every tick costs CPU time, linearly: ~5.4 µs on the SKR Mini E3 (40 kHz takes 22 % of the CPU), ~2.2 µs on the SKR Pico; the MKS Robin Nano V3.1 and the Odyssey run 200 kHz, the V1.2 40 kHz. With the hardware step engine (step-engine-dma), its timer clock divided by a whole number of counts: 1 MHz divided by a whole number on the SKR Mini E3 and the MKS Robin Nano V1.2 (40000, 50000, 62500, 100000...), 168 MHz divided by a whole number on the MKS Robin Nano V3.1, 208 MHz on the Odyssey. See the *_perf.md notes of each board."
 
 [params.STEP_PULSE_MODE]
 label = "Step pulse mode (step engine)"
@@ -37,7 +37,7 @@ group = "motion_timing"
 advanced = true
 min = 20
 max = 10000
-help = "Where the step engine writes the DIR pins with the steps (the MKS Robin Nano V3.1: BSRR), how long a DIR pin holds before and after a step edge. 1 µs covers the common drivers (TMC2209 20 ns, A4988 200 ns, DRV8825 650 ns)."
+help = "Where the step engine writes the DIR pins with the steps (the MKS Robin Nano V3.1 and the Odyssey: BSRR), how long a DIR pin holds before and after a step edge. 1 µs covers the common drivers (TMC2209 20 ns, A4988 200 ns, DRV8825 650 ns)."
 
 [params.STEP_ENGINE_RING_ENTRIES]
 label = "Step engine ring"
@@ -46,7 +46,7 @@ group = "motion_timing"
 advanced = true
 min = 16
 max = 1024
-help = "The entries of the step engine's rings (a power of two). The SKR Mini E3: a ring of step times per motor (2 bytes each for X and Z, 4 for Y and E: 64 take 768 bytes), one per step (two in pulsed mode); they hold the steps of a motor at a step per tick between two interrupts of the engine: 32 at least, 64 pulsed (the default). The MKS Robin Nano V3.1: a single ring of 24-byte entries, one per tick with steps (two in pulsed mode), rendered from the queued moves every few entries; 256 hold 0.64 ms of pulses at 200 kHz (its default). The V1.2: a ring per motor as the SKR, 4 bytes each (64: 1 KB)."
+help = "The entries of the step engine's rings (a power of two). The SKR Mini E3: a ring of step times per motor (2 bytes each for X and Z, 4 for Y and E: 64 take 768 bytes), one per step (two in pulsed mode); they hold the steps of a motor at a step per tick between two interrupts of the engine: 32 at least, 64 pulsed (the default). The MKS Robin Nano V3.1 and the Odyssey: a single ring of 24-byte entries, one per tick with steps (two in pulsed mode), rendered from the queued moves every few entries; 256 hold 0.64 ms of pulses at 200 kHz (its default). The V1.2: a ring per motor as the SKR, 4 bytes each (64: 1 KB)."
 
 [params.MAX_STEP_RATE]
 label = "Max step rate"
@@ -62,7 +62,7 @@ unit = "Hz"
 group = "motion_timing"
 min = 10
 max = 2000
-help = "Rate at which the motion profile is sampled into step windows: the step rate ramps linearly inside each window, so the motor acceleration is a staircase at this rate. Too low and the steps lag the start of the S-curves and the staircase falls in the frame resonances (an Ender-3 resonates at 25-100 Hz); too high and each window (~0.3-0.6 ms of CPU) starves the planner. Measured optimum: 125 Hz on the SKR Mini E3, 200 Hz on the SKR Pico, 500 Hz on the MKS Robin Nano V3.1, 250 Hz on the V1.2. The minimum (rest) speed is 2 × this frequency / steps per mm."
+help = "Rate at which the motion profile is sampled into step windows: the step rate ramps linearly inside each window, so the motor acceleration is a staircase at this rate. Too low and the steps lag the start of the S-curves and the staircase falls in the frame resonances (an Ender-3 resonates at 25-100 Hz); too high and each window (~0.3-0.6 ms of CPU) starves the planner. Measured optimum: 125 Hz on the SKR Mini E3, 200 Hz on the SKR Pico, 500 Hz on the MKS Robin Nano V3.1, 250 Hz on the V1.2 and on the Odyssey. The minimum (rest) speed is 2 × this frequency / steps per mm."
 
 [params.SEGMENT_QUEUE_SIZE]
 label = "Motion queue size"
@@ -301,6 +301,15 @@ help = "The resistor of the board between 3.3 V and the thermistor input: the to
 
 [params.CHAMBER_THERM_PULL_UP_RESISTANCE]
 help = "The resistor of the board between 3.3 V and the thermistor input of the chamber: the top of the voltage divider, from the board schematic (4.7 kΩ on most boards, as Klipper's and Marlin's default). Not the internal pull-up of the MCU (an analog input has none) nor a correction of the reading: the temperature comes from the resistance that this value gives and the thermistor model (nominal resistance and beta)."
+
+[params.HEATER_PWM_FREQUENCY]
+label = "Heater PWM frequency"
+unit = "Hz"
+group = "thermal"
+advanced = true
+min = 1
+max = 20000
+help = "The PWM of the hot-end and the bed on the boards that let it be chosen (the Odyssey, whose heaters are switched by an external MOSFET board: that board sets how fast it can be)."
 
 [params.HOT_END_PID_KP]
 label = "Hot-end PID Kp"
@@ -593,8 +602,8 @@ unit = "Hz"
 group = "communication"
 advanced = true
 min = 400000
-max = 12000000
-help = "The SDIO clock of the SD card once initialized (MKS Robin Nano V1.2), on 4 data lines. The FIFO is filled and drained by polling (the F103 SDIO has no working flow control): 2.4 MHz (~1.2 MB/s) leaves the CPU room for the interrupts. Raise it only if the reads hold up the print."
+max = 25000000
+help = "The SDIO clock of the SD card once initialized, on 4 data lines. The Odyssey runs it at 25 MHz, the MKS Robin Nano V1.2 up to 12 MHz. There the FIFO is filled and drained by polling (the F103 SDIO has no working flow control): 2.4 MHz (~1.2 MB/s) leaves the CPU room for the interrupts. Raise it only if the reads hold up the print."
 
 [params.SERIAL_USB_BAUD_RATE]
 label = "Serial USB baud rate"
@@ -613,8 +622,8 @@ help = "The receive buffer of the USB port on the boards whose USB port is a USB
 [params.SERIAL_USB_PACKET_SIZE]
 advanced = true
 footprint = true
-max = 64
-help = "USB full speed packets carry at most 64 bytes."
+max = 512
+help = "At most 64 bytes on a full speed USB port. The USB of the Odyssey is high speed: 512, no other size."
 
 [params.PROCESSOR_SYS_CK_MHZ]
 label = "System clock"

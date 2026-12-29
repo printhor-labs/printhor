@@ -654,6 +654,7 @@ odyssey_stm32mp135d_base = [
     "with-motion-stepper", # default
     "with-motion-chaining", # default
     "with-motion-core", # default: the motion over the rest (an executor of a higher priority)
+    "step-engine-dma", # default: a pulse per step, for every driver (the step ticker needs with-trinamic)
     "with-x-axis", # default
     "with-y-axis", # default
     "with-arcs", # default

@@ -20,7 +20,8 @@
 # - `memory`: `flash_base` + `app_offset` is where the image is linked (behind a bootloader, if
 #   any); `flash_size - app_offset` is the room for it
 # - `flash`: the flashing methods, the preferred one first: the debug probe (`probe`, probe-rs through
-#   the helper, with its progress), then `sd_card`, `mass_storage`, `esptool`; `simulator` for the
+#   the helper, with its progress), then `sd_card`, `mass_storage`, `esptool`; `host_tool` for a board that
+#   installs a package its own tool makes (the Odyssey); `simulator` for the
 #   browser simulator (a WebAssembly module the studio runs itself)
 # - `cfg_board`: the `--cfg board="..."` that selects the runner of `.cargo/config.toml`
 # - `usb`: the USB device of the running printhor (VID/PID of `embassy_usb::Config::new` in the
@@ -187,6 +188,47 @@ notes = [
     "TMC2208 / TMC2209 in UART mode (`with-trinamic`): the sockets have no UART line, so the PDN_UART pin of each driver is wired to the WiFi header, as the Two Trees Sapphire Pro: X PA10 (RX), Y PA9 (TX), Z PC7 (WIFI_IO1) and E0 PC13 (WIFI_IO0), each driver at address 0 (MS1 and MS2 low). The serial port 2 is on the same header: one or the other.",
     "The defaults are those of a Two Trees Sapphire Pro (Core-XY, 235 mm, BLTouch homing Z), as its Klipper configuration. Check the end-stops with `M119` before the first homing: X and Y read low when triggered (the inputs pulled up), the BLTouch on Z- high.",
     "The pins are Marlin's (pins_MKS_ROBIN_NANO_common.h, a single hot-end): FAN0 PB1 the layer fan, FAN1 PB0 the hot-end fan (the extra fan, on above 50 °C; or the coolant), MT_DET1 PA4 left to the filament runout sensor. The display is held off (PC6 low, PD13 low).",
+]
+
+[[board]]
+id = "odyssey_stm32mp135d"
+label = "Seeed ODYSSEY-STM32MP135D"
+vendor = "Seeed Studio"
+mcu = "STM32MP135D"
+core = "Cortex-A7 @ 1 GHz, FPU and NEON"
+target = "armv7a-none-eabihf"
+status = "incubation"
+crate_name = "printhor-hwi_odyssey"
+board_features = ["odyssey_stm32mp135d"]
+sd_card_bus = "sdio"
+board_source = "hwi-boards/printhor-hwi_odyssey/src/board_stm32mp135d/mod.rs"
+resource_labels = { PC8 = "SD card (SDIO): D0 (data 0)", PC9 = "SD card (SDIO): D1 (data 1)", PC10 = "SD card (SDIO): D2 (data 2)", PC11 = "SD card (SDIO): D3 (data 3)", PC12 = "SD card (SDIO): CK (clock)", PD2 = "SD card (SDIO): CMD (command)", SDMMC1 = "SD card (SDIO, 4-bit bus)", TIM5 = "Step ticker", TIM8 = "Step engine: the times of the steps", DMA2_CH1 = "Step engine: the periods of TIM8", DMA2_CH2 = "Step engine: the STEP and DIR pins of a port", DMA2_CH3 = "Step engine: the STEP and DIR pins of a port", DMA2_CH4 = "Step engine: the STEP and DIR pins of a port", I2C1 = "The EEPROM of the board (AT24C256): the settings (M500)", IWDG1 = "Watchdog", PB1 = "Hot end heater, pin 7 (TIM3 CH4)", PA6 = "Hot bed heater, pin 33 (TIM3 CH1)", TIM3 = "PWM of the heaters (hot end CH4, hot bed CH1)", PB10 = "Layer fan, pin 29 (TIM2 CH3)", PA3 = "Extra fan, pin 32 (TIM2 CH4)", TIM2 = "PWM of the fans (layer CH3, extra CH4)" }
+broken_features = { "with-spi" = "The SD card of the Odyssey is on SDIO: no SPI", "with-i2c" = "I2C is only for the motion broadcast, not implemented on the Odyssey (the EEPROM does not need it)", "with-motion-broadcast" = "The motion broadcast (servos over I2C) is not implemented on the Odyssey", "with-motion-delta-kinematics" = "The delta kinematics is not implemented yet", "with-motion-anthropomorphic-kinematics" = "The anthropomorphic kinematics (robot) is not implemented on the Odyssey", "with-chamber" = "The pinout of the Odyssey has no heater output and thermistor for a chamber", "with-defmt" = "The defmt logs need a debug probe, and the SWD of the Odyssey is on test pads only", "with-a-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only", "with-b-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only", "with-c-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only", "with-i-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only", "with-j-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only", "with-k-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only", "with-u-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only", "with-v-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only", "with-w-axis" = "The pinout of the Odyssey has the X, Y, Z and E motors only" }
+conflicts = [{ features = ["with-trinamic", "with-serial-port-2"], reason = "The UART of the TMC2209 drivers and the serial port 2 are the same one (USART2, pin 8 of the header)" }]
+cfg_board = "odyssey_stm32mp135d"
+usb = { vendor_id = 0xc0de, product_id = 0xcafe }
+machine_board = "ODYSSEY-STM32MP135D"
+# TIM8 at 208 MHz, a whole number of its clocks per tick. Its 2 us pulses need a tick of 4 us (250 kHz),
+# measured there too, without any margin (Odyssey_perf.md)
+step_engine = { timer_hz = 208000000, max_clock_hz = 250000 }
+# The step ticker measured at 200 kHz (Odyssey_perf.md)
+max_step_clock_hz = 200000
+profiles = [
+    { id = "odyssey_stm32mp135d_base", features = ["odyssey_stm32mp135d_base"], label = "Base", description = "Motion (X, Y) with the step engine, arcs and Bézier curves, USB and serial port 1, SD card (also a USB disk), print jobs and EEPROM settings." },
+    { id = "odyssey_stm32mp135d_fdm", features = ["odyssey_stm32mp135d_fdm"], label = "FDM printer", description = "The base profile plus the hot-end, the hot-bed, the layer and extra fans and the Marlin host protocol." },
+]
+# No flash: the boot loader copies the firmware from its slot of the SD card (3520 sectors, one of them its
+# header) to the start of the DDR, where it runs
+memory = { flash_base = 0xC0000000, flash_size = 0x1B7E00, app_offset = 0, ram_size = 0x20000000 }
+flash = [
+    { kind = "host_tool", tool = "odyssey.py", url = "https://github.com/printhor-labs/embassy-stm32mp13", run_command = "./odyssey.py run printhor", package_command = "./odyssey.py firmware printhor PRINTHOR.IMG", file_name = "PRINTHOR.IMG", renamed_to = "PRINTHOR.CUR" },
+]
+notes = [
+    "Bare metal, no Linux. The board has no flash: a boot loader of its own loads the firmware from the SD card into the DDR. The package `PRINTHOR.IMG` holds both.",
+    "The board has no motor drivers nor power outputs: they go on its 40-pin header, at 3.3 V (the pinout is in hwi-boards/printhor-hwi_odyssey/README.md).",
+    "The thermistor inputs measure up to 1.8 V: each needs a divider (8.2 kΩ to 3.3 V and 10 kΩ to ground). With the usual pull-up to 3.3 V alone the temperature is wrong.",
+    "The defaults are for TMC2209 drivers with their UART wired to pin 8 of the header (`with-trinamic`: a step per edge). With any other driver switch `with-trinamic` off, or it travels half: the step engine (`step-engine-dma`) then gives a pulse per step.",
+    "The defaults are those of a P3Steel (80 steps/mm on X and Y), with the step clock (200 kHz) and the sampling (250 Hz) measured as the best on the board (hwi-boards/printhor-hwi_odyssey/Odyssey_perf.md).",
 ]
 
 [[board]]
