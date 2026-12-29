@@ -73,6 +73,8 @@ with-hot-bed = ["embedded-hal-0"]
 # A heated chamber: its heater and thermistor (Testing)
 with-chamber = ["embedded-hal-0"]
 with-sd-card = ["async-gcode", "embedded-sdmmc", "heapless"]
+# The SD card is a USB disk of the host too (`sd_card_usb`): on the boards that implement it
+with-sd-card-usb = ["with-sd-card", "dep:embassy-usb", "dep:embassy-futures", "dep:printhor-labs-usb-msc"]
 with-print-job = []
 with-trinamic = []
 with-eeprom = ["dep:embedded-hal-async"]
@@ -127,6 +129,9 @@ fixed = { version = "1.31", optional = true, default-features = false }
 embassy-sync = { version = "0.8.0", features = [] }
 embassy-executor = { version = "0.10.0", default-features = false, features = [] }
 embassy-time = { version = "0.5.1", features = [] }
+embassy-usb = { version = "0.6.0", default-features = false, optional = true }
+printhor-labs-usb-msc = { version = "0.0.1", optional = true }
+embassy-futures = { version = "0.1.2", optional = true }
 
 embedded-hal-0 = { package = "embedded-hal", version = "0.2.7", features = ["unproven"], optional = true }
 embedded-sdmmc = { version = "0.10.0", default-features = false, features = [], optional = true }

@@ -60,6 +60,9 @@ pub enum SDCardError {
 
     /// The resource is in use (an open file, or entries still open on the volume)
     Busy,
+
+    /// The host has the card as a USB disk and has written to it: to be ejected there first
+    UsedByTheUsbHost,
 }
 
 /// Size of the text kept with the reason why the volume could not be opened
@@ -142,6 +145,36 @@ impl RefCounts {
     }
 }
 
+/// The firmware files to look for in the card (see [request_update])
+static UPDATE: embassy_sync::signal::Signal<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    &'static [&'static str],
+> = embassy_sync::signal::Signal::new();
+
+/// The host has finished with the card, which it uses as a USB disk (`with-sd-card-usb`): if it left
+/// one of `firmware_files` there, the machine is restarted once idle, and the boot loader installs it
+pub fn request_update(firmware_files: &'static [&'static str]) {
+    UPDATE.signal(firmware_files);
+}
+/// The files of the last [request_update], once
+pub fn take_update_request() -> Option<&'static [&'static str]> {
+    UPDATE.try_take()
+}
+
+/// The card is not shared with a host
+#[cfg(not(feature = "with-sd-card-usb"))]
+mod share {
+    pub const fn host_writes() -> bool {
+        false
+    }
+    pub const fn take_stale() -> bool {
+        false
+    }
+    pub const fn set_own_writes(_: bool) {}
+}
+#[cfg(feature = "with-sd-card-usb")]
+use hwa::sd_card_usb::share;
+
 /// Helper adaption for embedded_sdmmc::VolumeManager to manage open counts and resolve paths
 pub struct SDStateManager<
     D,
@@ -213,6 +246,7 @@ where
                 self.vol = Some(vol);
                 self.stale = false;
                 let _ = self.mgr.device(|d| d.take_fault());
+                let _ = share::take_stale();
                 Ok(())
             }
             Err(_e) => {
@@ -229,12 +263,12 @@ where
     /// card and opens it again. While entries are open (e.g. the file of a print job, which then
     /// fails), the volume is kept stale until they are closed. Returns whether it was closed.
     pub fn recover(&mut self) -> bool {
-        if self.mgr.device(|d| d.take_fault()) {
+        if self.mgr.device(|d| d.take_fault()) | share::take_stale() {
             self.stale = true;
         }
         match self.vol {
             Some(vol) if self.stale && self.opened_entries_count() == 0 => {
-                hwa::warn!("[sd_card] Card access failed: the volume is opened again");
+                hwa::warn!("[sd_card] The card failed or changed: the volume is opened again");
                 // Only the state kept in memory: the card is not accessed
                 let _ = self.close_volume(vol);
                 self.vol = None;
@@ -427,6 +461,9 @@ where
                     );
                 }
             }
+        }
+        if self.opened_entries_count() == 0 {
+            share::set_own_writes(false);
         }
     }
 
@@ -731,6 +768,23 @@ where
         if name.is_empty() || name == "." || name == ".." {
             return Err(SDCardError::InvalidName);
         }
+        if share::host_writes() {
+            return Err(SDCardError::UsedByTheUsbHost);
+        }
+        // Until nothing is open: see [Self::close_entry]
+        share::set_own_writes(true);
+        let created = self.create_file_in(dir, name);
+        if self.opened_entries_count() == 0 {
+            share::set_own_writes(false);
+        }
+        created
+    }
+
+    fn create_file_in(
+        &mut self,
+        dir: &str,
+        name: &str,
+    ) -> Result<heapless::Vec<EntryRef, MAX_OPENED_ENTRIES>, SDCardError> {
         let mut path_stack = match self.open_path(dir) {
             Err(SDCardError::NotFound) => {
                 self.create_dir(dir)?;

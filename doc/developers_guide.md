@@ -28,10 +28,14 @@ hwi-boards/                  one crate per board family (excluded from the works
   printhor-hwi_mks_robin_nano/ MKS Robin Nano V3.1 (STM32F407)
   printhor-hwi_nucleo_64_arduino_cnc_hat/  Nucleo-64 F410RB / L476RG + Arduino CNC Shield
   printhor-hwi_rp_2040/        Raspberry Pi Pico and BTT SKR Pico V1.0 (RP2040)
+  printhor-hwi_odyssey/        Seeed ODYSSEY-STM32MP135D (bare metal, on embassy-stm32mp13)
   printhor-hwi_esp32/          ESP32-S3 (skeleton)
   printhor-hwi_boilerplate/    template for a new board
 libs/                        submodules: async-gcode (fork), embassy
 ```
+
+The Embassy HAL of the STM32MP13, its boot loader and examples, and the USB mass storage class are in
+[a repository of their own](https://github.com/printhor-labs/embassy-stm32mp13), and on crates.io (`printhor-labs-*`).
 
 The board crates are path dependencies (`[patch.crates-io]` of the root `Cargo.toml`) and each one
 is its own workspace, so they are built through `printhor` with a board feature.
@@ -42,13 +46,14 @@ Everything is selected with cargo features of `printhor/Cargo.toml`; most of the
 the board crate (`printhor-hwi_xxx?/with-...`).
 
 - **Board** (exactly one): `native` (default), `skr_mini_e3_v3`, `mks_robin_nano_v3_1`,
-  `mks_robin_nano_v1_2`, `nucleo64-f410rb`, `nucleo64-l476rg`, `rp-2040`, `skr_pico_v1`: the board
-  alone, its hardware and nothing else.
+  `mks_robin_nano_v1_2`, `nucleo64-f410rb`, `nucleo64-l476rg`, `rp-2040`, `skr_pico_v1`,
+  `odyssey_stm32mp135d`: the board alone, its hardware and nothing else.
 - **Board profiles**: `<board>_base`, the board with the options it usually runs
   (`skr_mini_e3_v3_base`, `mks_robin_nano_base`, `mks_robin_nano_v1_2_base`,
-  `nucleo64-l476rg_base`, `nucleo64-f410rb_base`, `rp-2040_base`, `skr_pico_v1_base`), and
+  `nucleo64-l476rg_base`, `nucleo64-f410rb_base`, `rp-2040_base`, `skr_pico_v1_base`,
+  `odyssey_stm32mp135d_base`), and
   `<board>_fdm`, the board as an FDM printer (`mks_robin_nano_fdm`, `mks_robin_nano_v1_2_fdm`,
-  `skr_pico_v1_fdm`). The SKR Mini E3 V3 has no `_fdm` profile: its base plus `cartessian-fdm` and
+  `skr_pico_v1_fdm`, `odyssey_stm32mp135d_fdm`). The SKR Mini E3 V3 has no `_fdm` profile: its base plus `cartessian-fdm` and
   the options (see its README), or the published build `firmwares/P3Steel-skr_mini_e3_v3.conf`.
   An entry marked `# default` in a profile is on by default in Printhor Studio, which builds with
   the board and explicit features, never with a profile.
@@ -60,7 +65,7 @@ the board crate (`printhor-hwi_xxx?/with-...`).
   `with-motion-core-xy-kinematics`, `with-motion-anthropomorphic-kinematics`;
   `with-motion-delta-kinematics` is a stub (TODO).
 - **Motion**: `with-motion`, `with-motion-chaining` (look-ahead), `with-arcs`, `with-beziers`,
-  `with-pressure-advance`, `with-input-shaping`, `with-motion-core` (SKR Pico dual core, in its
+  `with-pressure-advance`, `with-input-shaping`, `with-motion-core` (Odyssey, and SKR Pico dual core, in its
   profiles), `with-mesh-leveling` (bilinear mesh, `G29`/`M420`: see
   [MESH_LEVELING.md](MESH_LEVELING.md)), `with-firmware-retraction` (`G10`/`G11`, `M207`/`M208`; on
   in the FDM profiles).

@@ -149,6 +149,10 @@ jobs:
           for precision in float-point-f32-impl:f32 float-point-f64-impl:f64 fixed-point-i64-impl:i64 fixed-point-128-impl:fp128; do
             cargo llvm-cov --profile release -p printhor-hwa-common --features ${precision%%:*},with-motion,with-all-axis --ignore-filename-regex libs --lcov --output-path lcov.hwa-${precision##*:}.info $TEST_ARGS
           done
+      - name: Coverage of the SD card of hwa-common (on SPI and as a USB disk, and on SDIO)
+        run: |
+          cargo llvm-cov --profile release -p printhor-hwa-common --features float-point-f32-impl,with-sd-card,with-sd-card-usb,sd-card-spi,with-spi --ignore-filename-regex libs --lcov --output-path lcov.hwa-sd-spi.info $TEST_ARGS
+          cargo llvm-cov --profile release -p printhor-hwa-common --features float-point-f32-impl,with-sd-card,sd-card-sdio --ignore-filename-regex libs --lcov --output-path lcov.hwa-sd-sdio.info $TEST_ARGS
       - name: Coverage of the native simulator backend (cartesian, core-xy, anthropomorphic)
         working-directory: hwi-boards/printhor-hwi_native
         run: |
@@ -237,7 +241,7 @@ jobs:
       # Quiet merge (no per-file chatter), which also drops its summary: printed explicitly
       - name: Merge the coverage reports
         run: |
-          lcov --quiet --add-tracefile lcov.hwa-f32.info -t hwa-f32 -a lcov.hwa-f64.info -t hwa-f64 -a lcov.hwa-i64.info -t hwa-i64 -a lcov.hwa-fp128.info -t hwa-fp128 -a lcov.hwi-anthropomorphic.info -t t4 -a lcov.hwi-base.info -t t5 -a lcov.hwi-core-xy.info -t t6 -a lcov.fw-anthropomorphic-quad-robot.info -t t7 -a lcov.fw-cartessian-cnc.info -t t8 -a lcov.fw-cartessian-fdm.info -t t9 -a lcov.fw-core-xy-fdm.info -t t10 -a lcov.fw-core-xy-fdm-home-max.info -t t14 -a lcov.s-plot.info -t t11 -a lcov.laser-plot.info -t t12 -a lcov.milling-plot.info -t t13 -o lcov.info
+          lcov --quiet --add-tracefile lcov.hwa-f32.info -t hwa-f32 -a lcov.hwa-f64.info -t hwa-f64 -a lcov.hwa-i64.info -t hwa-i64 -a lcov.hwa-fp128.info -t hwa-fp128 -a lcov.hwa-sd-spi.info -t hwa-sd-spi -a lcov.hwa-sd-sdio.info -t hwa-sd-sdio -a lcov.hwi-anthropomorphic.info -t t4 -a lcov.hwi-base.info -t t5 -a lcov.hwi-core-xy.info -t t6 -a lcov.fw-anthropomorphic-quad-robot.info -t t7 -a lcov.fw-cartessian-cnc.info -t t8 -a lcov.fw-cartessian-fdm.info -t t9 -a lcov.fw-core-xy-fdm.info -t t10 -a lcov.fw-core-xy-fdm-home-max.info -t t14 -a lcov.s-plot.info -t t11 -a lcov.laser-plot.info -t t12 -a lcov.milling-plot.info -t t13 -o lcov.info
           lcov --summary lcov.info
       - name: Upload coverage to Coveralls
         uses: coverallsapp/github-action@v2

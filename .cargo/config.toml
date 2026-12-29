@@ -168,3 +168,7 @@ opt-level = "z"
 debug = 0
 debug-assertions = false
 overflow-checks = false
+
+# Seeed ODYSSEY-STM32MP135D: into the DDR through its USB port (the boot ROM and its boot loader)
+[target.'cfg(all(any(board="odyssey_stm32mp135d"), target_arch="arm", target_os="none"))']
+runner = "../Personal/embassy-stm32mp13/odyssey.py run"

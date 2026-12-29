@@ -86,6 +86,8 @@ pub use contract::{HwiContext, HwiContract};
 cfg_if::cfg_if! {
     if #[cfg(feature = "with-sd-card")] {
         pub mod sd_card;
+        #[cfg(feature = "with-sd-card-usb")]
+        pub mod sd_card_usb;
     }
 }
 

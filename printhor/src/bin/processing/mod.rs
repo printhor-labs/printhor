@@ -503,6 +503,7 @@ impl From<&EXYZ> for TVector<Real> {
 }
 
 impl From<EXYZ> for TVector<Real> {
+    #[allow(unused_variables)] // Unused when no axis is enabled
     fn from(val: EXYZ) -> Self {
         TVector::from_coords(
             #[cfg(feature = "with-e-axis")]
@@ -664,6 +665,7 @@ impl From<&FXYZ> for TVector<Real> {
 }
 
 impl From<FXYZ> for TVector<Real> {
+    #[allow(unused_variables)] // Unused when no axis is enabled
     fn from(val: FXYZ) -> Self {
         TVector::from_coords(
             #[cfg(feature = "with-e-axis")]

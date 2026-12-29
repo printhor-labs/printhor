@@ -148,6 +148,19 @@ With the `with-eeprom` feature (not in the profiles: add it to the features), th
 
 SPI3 (SD card) RX uses DMA1 stream 2, so that stream 0 is free for I2C1.
 
+### The SD card as a USB disk
+
+Testing pending on a real board. With `with-sd-card-usb` (not a default) the card is a disk of the computer (V3.1 only: the USB of the V1.2 is a serial port), next to
+the serial port, to copy the G-code files. Ejected with a new `Robin_nano35.bin` or `Robin_nano43.bin` in it, the board restarts once
+idle for 3 s and its boot loader installs it.
+
+- Once the computer writes to the card, printhor only reads it, until the disk is ejected or the USB connected
+  again: `M28` fails with `UsedByTheUsbHost` meanwhile.
+- With a job or in motion the disk goes at a fifth of its speed: the CPU is for the motion.
+- The update waits for the end of a job. A file selected (`M23`) and not started, or a job paused, counts as
+  one: `M524` aborts it.
+- Do not change nor delete the file of a job while it runs.
+
 `M500` stores the steps per unit (`M92`), max feed rates (`M203`), max accelerations (`M201`), the
 starting accelerations (`M204`), the corner speed change (`M205`), the S-curve jerk (`M800`), home
 offsets (`M206`), firmware retraction (`M207`/`M208`), the PID constants (`M301`/`M304`), the cold

@@ -65,6 +65,8 @@ with-motion-stepper = []
 step-engine-dma = ["with-motion", "printhor-hwa-common/step-engine-streams"]
 with-probe = ["printhor-hwa-common/with-probe"]
 with-sd-card = ["printhor-hwa-common/with-sd-card"]
+# The SD card as a USB disk of the host, next to the serial port
+with-sd-card-usb = ["with-sd-card", "with-serial-usb", "printhor-hwa-common/with-sd-card-usb"]
 with-print-job = ["printhor-hwa-common/with-print-job"]
 with-fan-layer = ["printhor-hwa-common/with-fan-layer"]
 with-fan-extra-1 = ["printhor-hwa-common/with-fan-extra-1"]

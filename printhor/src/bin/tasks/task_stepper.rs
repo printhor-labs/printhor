@@ -283,6 +283,8 @@ pub async fn task_stepper(
                     if !release.is_empty() {
                         // Not through the motion driver (as M84)
                         motion_planner.step_actuator().disable_steppers(release);
+                        // The next move must enable its drivers again
+                        STEP_DRIVER.reset();
                     }
                 }
                 #[cfg(test)]

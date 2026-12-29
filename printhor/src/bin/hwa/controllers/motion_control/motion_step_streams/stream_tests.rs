@@ -12,7 +12,10 @@ use super::super::motion_step_engine::engine_tests::{
 };
 use super::*;
 use super::super::motion_step_plan_executor::StepPlannerExecutorState;
-use crate::hwa::controllers::StepPlan;
+use crate::hwa;
+use crate::hwa::controllers::{MultiTimer, StepPlan};
+use crate::tasks::task_stepper::STEPPER_PLANNER_CLOCK_PERIOD_US;
+use hwa::math::{CoordSel, TVector};
 use core::cell::RefCell;
 use std::vec::Vec;
 
@@ -604,6 +607,41 @@ fn a_motor_alone_steps_on_its_time() {
         let run = same_steps::<EDGE>(alone());
         assert_eq!((run.stats.nudged, run.stats.stretched), (0, 0));
         assert!(run.played.steps.iter().any(|(t, _, _)| t % TICK != 0), "steps within the ticks");
+    }
+    check::<true>();
+    check::<false>();
+}
+
+/// The last step of each window due as it ends and short of its crossing by the rounding: as the
+/// ticker, at the end of the window, evenly spaced with those of the next one
+#[test]
+fn a_step_at_the_end_of_its_window_is_not_early() {
+    fn check<const EDGE: bool>() {
+        let plans: Vec<StepPlan> = (0..12u32)
+            .map(|k| {
+                let mut timer = MultiTimer::new();
+                timer.set_displace_width(100 * STEPPER_PLANNER_CLOCK_PERIOD_US);
+                // A step every 10 ticks, at 10, 20... 100: a hair slower by the rounding
+                timer.set_channel_dda(CoordSel::X, Some((0, u32::MAX / 10, 0)));
+                let mut count: TVector<u32> = TVector::new();
+                count.set_coord(CoordSel::X, Some(10));
+                timer.set_max_count(&count);
+                StepPlan::from(
+                    k,
+                    #[cfg(feature = "with-motion-broadcast")]
+                    hwa::MotionDelta::new(),
+                    timer,
+                    CoordSel::X,
+                    CoordSel::X,
+                )
+            })
+            .collect();
+        let run = same_steps::<EDGE>(plans);
+        let times: Vec<u64> = run.played.steps.iter().map(|(t, _, _)| *t).collect();
+        assert_eq!(times.len(), 120);
+        for pair in times.windows(2) {
+            assert!((pair[1] - pair[0]).abs_diff(10 * TICK) <= 1, "{} counts apart", pair[1] - pair[0]);
+        }
     }
     check::<true>();
     check::<false>();

@@ -584,6 +584,31 @@ fn the_bsrr_encoder_writes_the_tools_before_the_steps() {
     same_tools::<Mks<true>>(true);
 }
 
+/// The axes of an arc change from a chord to the next (at its extremes, one of them alone): the
+/// drivers already enabled are not enabled again, whose event would hold the steps back
+#[test]
+fn the_drivers_already_enabled_hold_no_step_back() {
+    fn check<E: TrainEncoder>() {
+        let (x, y) = (CoordSel::X, CoordSel::Y);
+        let mut plans = Vec::new();
+        for k in 0..30u32 {
+            let mut plan = window(k, 20, &[(x, 10 * (k % 3)), (y, 19)], x | y);
+            plan.stepper_enable_flags = if k % 3 == 0 { y } else { x | y };
+            plans.push(plan);
+        }
+        let run = engine::<E>(&[plans], u32::MAX, 0);
+        let enabled: Vec<Output> = outputs::<E>(&run.played)
+            .into_iter()
+            .filter(|output| matches!(output, Output::Enable(_)))
+            .collect();
+        assert_eq!(enabled, vec![Output::Enable(y), Output::Enable(x)]);
+        // Once at most: X, enabled while Y already steps
+        assert!(run.stats.stretched <= 1, "{} periods stretched", run.stats.stretched);
+    }
+    check::<Mks<false>>();
+    check::<Mks<true>>();
+}
+
 /// The plans run dry and come back: the train stops at its STOP and starts again
 #[test]
 fn a_train_stops_and_starts_again() {

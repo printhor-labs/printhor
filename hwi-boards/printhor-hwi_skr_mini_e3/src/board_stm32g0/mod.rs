@@ -906,6 +906,10 @@ impl HwiContract for Contract {
                     embassy_stm32::usb::Driver::new(p.USB, UsbIrqs, p.PA12, p.PA11)
                 );
                 hwa::info!("Spawning USB Driver Task");
+                // With the SD card as a disk, once the card is set up
+                #[cfg(feature = "with-sd-card-usb")]
+                let usb_builder = usb_serial_device.builder.take();
+                #[cfg(not(feature = "with-sd-card-usb"))]
                 usb_serial_device.spawn(_spawner);
 
                 let (usb_serial_rx_device, sender) = usb_serial_device.split();
@@ -1087,6 +1091,14 @@ impl HwiContract for Contract {
                     },
                     Self::SPI_FREQUENCY,
                 );
+                #[cfg(feature = "with-sd-card-usb")]
+                let sd_card_block_device = {
+                    type SdCardAdapterType = io::usb_disk::Adapter;
+                    let adapter: &'static SdCardAdapterType =
+                        hwa::make_static_ref!("SdCardAdapter", SdCardAdapterType, sd_card_block_device);
+                    io::serial_usb::SerialUsbDevice::spawn_with_disk(usb_builder, _spawner, io::usb_disk::card(adapter));
+                    hwa::sd_card_spi::SharedAdapter(adapter)
+                };
             }
         }
 

@@ -88,8 +88,8 @@ This means that the main short-term goal is not to develop a production firmware
 | Instrumentation | Functional | Motion execution metrics (`M800`, `motion-metrics`), MCU operation benchmark (`M801`, `mcu-bench`) |
 | Bed leveling | Functional | Bilinear mesh (`with-mesh-leveling`): `G29` probes a grid, `M420` applies it (fade height, report, `M500`); the moves are split only where the bed is not a plane. See [MESH_LEVELING.md](doc/MESH_LEVELING.md) |
 | Multiple extruders and tool change | Testing | `NUM_EXTRUDERS` (a build-time parameter, 1 by default; more than one sets `cfg(multi_extruder)`, so that with one nothing of it is compiled): an E motor and a hot-end each, `T<n>` selects the one that extrudes (after the queued moves). The step pin of the selected motor is swapped in, so the step pulses cost the same as with one. `M104`/`M109` `T`, `M301` `E`, `M303 E<n>`, `M105` `T0:`/`T1:`... The position, the flow (`M221`), the volumetric extrusion (`M200`), the pressure advance and the firmware retraction are shared by every extruder (their `T` takes any of them); the nozzle offsets are the slicer's. On the MKS Robin Nano V3.1 (2: E1, HE1 + TH2, instead of the chamber or the coolant) and the native simulator (4) |
-| Hardware step engine | Functional | `step-engine-dma` (off by default): the step pulses are rendered ahead of time and played by timers fed by DMA, instead of a step interrupt per tick. SKR Mini E3 V3: a stream per motor on free-running timers (Z by interrupt; serial port 1 is not available with it, nor the probe together with the coolant: its servo takes their timer); MKS Robin Nano V3.1: a train of entries written through BSRR; V1.2: a stream per motor, its edges written through BSRR (Testing: measured with a logic analyzer on a bare board). The homing still runs on the step interrupt |
-| Motion on a core of its own | Functional | `with-motion-core` (default on the SKR Pico V1): the motion planning and the stepping run on the RP2040's second core, the rest of the firmware on the first one. Also on the native simulator (a thread), where the integration scenarios cover it |
+| Hardware step engine | Functional | `step-engine-dma` (off by default): the step pulses are rendered ahead of time and played by timers fed by DMA, instead of a step interrupt per tick. SKR Mini E3 V3: a stream per motor on free-running timers (Z by interrupt; serial port 1 is not available with it, nor the probe together with the coolant: its servo takes their timer); MKS Robin Nano V3.1: a train of entries written through BSRR; V1.2: a stream per motor, its edges written through BSRR (Testing: measured with a logic analyzer on a bare board); Odyssey: as the V3.1 (Incubation: the step pulses measured with a logic analyzer on a bare board). The homing still runs on the step interrupt |
+| Motion on a core of its own | Functional | `with-motion-core` (default on the SKR Pico V1, and on the Odyssey as an executor of a higher priority of its single core): the motion planning and the stepping run on the RP2040's second core, the rest of the firmware on the first one. Also on the native simulator (a thread), where the integration scenarios cover it |
 | Heated chamber | Testing | `with-chamber`: a heater and a thermistor for the air of the enclosure, with the same PID, protections and autotune as the bed. `M141`/`M191` (set, wait), `M105` reports `C:`, `M303 E-2`, `M309` (PID, stored by `M500`). On the native simulator and the MKS Robin Nano V3.1 (HE1 + TH2) |
 
 Assuming the following maturity convention:
@@ -147,6 +147,7 @@ For microcontrollers (STM32 and RP2040), the target toolchains and cargo-binutil
 rustup target add thumbv7em-none-eabihf  # STM32F4/L4 (MKS Robin Nano V3.1, Nucleo-64)
 rustup target add thumbv7m-none-eabi     # STM32F103 (MKS Robin Nano V1.2)
 rustup target add thumbv6m-none-eabi     # STM32G0 (SKR Mini E3 V3) and RP2040
+rustup target add armv7a-none-eabihf thumbv7a-none-eabihf # STM32MP13 (ODYSSEY-STM32MP135D)
 rustup component add llvm-tools
 cargo install cargo-binutils
 ```
@@ -221,9 +222,14 @@ socat pty,link=printhor,rawer EXEC:target/debug/printhor,pty,rawer
 | [Nucleo-l476rg + Arduino CNC Hat v3](hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/README.md) | Functional        |
 | [Raspberry Pi Pico (RP2040)](hwi-boards/printhor-hwi_rp_2040/README.md)                           | Draft             |
 | [BTT SKR Pico V1.0 (RP2040)](hwi-boards/printhor-hwi_rp_2040/README.md#btt-skr-pico-v10)          | Incubation        |
+| [Seeed ODYSSEY-STM32MP135D, bare metal](hwi-boards/printhor-hwi_odyssey/README.md)                | Incubation        |
 | [ESP32-S3-WROOM](hwi-boards/printhor-hwi_esp32/README.md)                                         | Naïve Skeleton    |
 | [Browser simulator (WebAssembly)](hwi-boards/printhor-hwi_wasm/README.md)                         | Functional        |
 
+
+The parts that are of use without Printhor are in [their own repository](https://github.com/printhor-labs/embassy-stm32mp13): the
+bare-metal Embassy HAL of the STM32MP13, its boot loader and examples, and the USB mass storage class. They are
+on crates.io.
 
 ## Extra utilities
 
