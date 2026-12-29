@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "4da52af12ca3077a6cb9343717fc885e7a41a176",
-    "dirty": true
+    "git_rev": "439f0ac528e5b7f893ac58615e5e783b21b8baf9",
+    "dirty": false
   },
   "boards": [
     {
