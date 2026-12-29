@@ -200,7 +200,9 @@ jobs:
           touch printhor-hwa-common/src/contract.rs
           NUM_EXTRUDERS=2 X_HOME_TO_MAX=true Y_HOME_TO_MAX=true fw_coverage lcov.fw-core-xy-fdm-home-max.info --profile dev --bin printhor --features core-xy-fdm,perf-bench,with-motion-core
           touch printhor-hwa-common/src/contract.rs
-          fw_coverage lcov.fw-anthropomorphic-quad-robot.info --profile dev --workspace --features anthropomorphic-quad-robot,perf-bench
+          # Without the default machine (cartessian-cnc): its cutter compensation brings the arcs, which
+          # exclude the I/J axes of the robot
+          fw_coverage lcov.fw-anthropomorphic-quad-robot.info --profile dev --workspace --no-default-features --features native,anthropomorphic-quad-robot,perf-bench
       # The plotting tools: their unit tests and their whole job, as they are used (a measured run of
       # the binary: no libtest arguments, they would reach it). A first short run with settings out
       # of their defaults, then the default one, so the plots left are those of the default run

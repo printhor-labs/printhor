@@ -2001,9 +2001,11 @@ pub async fn task_integration(
         // Right after the alert a refusal is only answered: a BTT TFT printing from its media
         // sends the lines it had queued, each would pop up over the alert. Not reported as an
         // error (a BTT TFT pops each one up with a beep), nor the alert again (once per halt)
+        // With the GRBL replies, the answer is GRBL's `error:9` (locked by the alarm)
+        let refused = if cfg!(grbl_replies) { "error:9" } else { "ok" };
         let out = serial_exchange("G1 X10\n").await;
         check!(
-            out.contains("ok") && !out.contains("halted") && !out.contains("(Halted)") && !out.contains("kill() called"),
+            out.contains(refused) && !out.contains("halted") && !out.contains("(Halted)") && !out.contains("kill() called"),
             "a refusal right after the alert is only answered"
         );
         embassy_time::Timer::after(embassy_time::Duration::from_millis(2_100)).await;
@@ -2013,7 +2015,7 @@ pub async fn task_integration(
             "Moves are rejected while halted, with the reason"
         );
         let out = serial_exchange("G1 X10\n").await;
-        check!(out.contains("ok") && !out.contains("halted"), "one refusal message in a while per channel");
+        check!(out.contains(refused) && !out.contains("halted"), "one refusal message in a while per channel");
         // The reports a BTT TFT polls are answered (refused, each poll would pop up)
         let out = serial_exchange("M220\n").await;
         check!(out.contains("FR:") && !out.contains("halted"), "M220 reports while halted");
