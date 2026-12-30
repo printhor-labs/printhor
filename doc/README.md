@@ -29,6 +29,7 @@ and the status of each feature are in the [root README](../README.md).
   | BTT SKR Mini E3 V3.0 | [README](../hwi-boards/printhor-hwi_skr_mini_e3/README.md) | [SKR_perf.md](../hwi-boards/printhor-hwi_skr_mini_e3/SKR_perf.md) |
   | MKS Robin Nano V3.1 | [README](../hwi-boards/printhor-hwi_mks_robin_nano/README.md) | [MKS_perf.md](../hwi-boards/printhor-hwi_mks_robin_nano/MKS_perf.md) |
   | BTT SKR Pico V1.0 and Raspberry Pi Pico (RP2040) | [README](../hwi-boards/printhor-hwi_rp_2040/README.md) | [SKR_PICO_perf.md](../hwi-boards/printhor-hwi_rp_2040/SKR_PICO_perf.md) |
+  | Seeed ODYSSEY-STM32MP135D | [README](../hwi-boards/printhor-hwi_odyssey/README.md) | [Odyssey_perf.md](../hwi-boards/printhor-hwi_odyssey/Odyssey_perf.md) |
   | Nucleo-64 F410RB / L476RG + Arduino CNC Shield | [README](../hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/README.md) | |
   | ESP32-S3 (skeleton) | [README](../hwi-boards/printhor-hwi_esp32/README.md) | |
   | Native simulator | [README](../hwi-boards/printhor-hwi_native/README.md) | |

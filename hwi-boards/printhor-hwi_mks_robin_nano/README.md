@@ -126,14 +126,14 @@ Other functions:
 | Hot-bed heater (H-BED)        | PA0 (TIM5_CH1)               | `with-hot-bed`                  |
 | FAN2 / FAN1                   | PB1 (TIM3_CH4) / PC14        | `with-fan-layer` / `with-fan-extra-1` |
 | BLTouch / servo header signal | PA8 (TIM1_CH1, 5 kHz)        | laser TTL input (`with-laser-or-spindle`): `M3`/`M4`/`M5`. 3.3 V logic (a 5 V-only module needs a level shifter). `with-probe` is not supported |
-| Filament runout (MT_DET 1/2)  | PA4 / PE6                    | *reserved*                      |
+| Filament runout (MT_DET 1/2)  | PA4 / PE6                    | V3.1: the control inputs 1 and 2 of the CNC dialect, switches to GND ([roles](../../doc/GCODE_DIALECTS.md#control-inputs)) |
 | Power loss (PW_DET)           | PA13                         | *reserved*: it is SWDIO         |
 | Power off (PW_OFF)            | PB2                          | `with-ps-on`                    |
 | On-board SD card (SPI3)       | SCK PC10, MISO PC11, MOSI PC12, CS PC9 | `with-sd-card`        |
 | EXP2 header (SPI1)            | SCK PA5, MISO PA6, MOSI PA7  | `with-spi`                      |
 | I2C EEPROM (I2C1)             | SCL PB6, SDA PB7             | `with-eeprom`                   |
 | Serial port 1 (USART1)        | TX PA9, RX PA10              | `with-serial-port-1`            |
-| Serial port 2 (USART3)        | TX PB10, RX PB11             | `with-serial-port-2`            |
+| Serial port 2 (USART3)        | TX PB10, RX PB11             | `with-serial-port-2`: a host, or the RS-485 transceiver of the inverter of a spindle, `with-spindle-vfd` ([how](../../doc/GCODE_DIALECTS.md#spindle-with-an-inverter-vfd)) |
 | USB (OTG FS)                  | PA11, PA12                   | `with-serial-usb`               |
 
 ### Settings persistence (EEPROM)
@@ -147,6 +147,19 @@ With the `with-eeprom` feature (not in the profiles: add it to the features), th
 | EEPROM SDA | PB7 | I2C1                                       |
 
 SPI3 (SD card) RX uses DMA1 stream 2, so that stream 0 is free for I2C1.
+
+### The SD card as a USB disk
+
+Testing pending on a real board. With `with-sd-card-usb` (not a default) the card is a disk of the computer (V3.1 only: the USB of the V1.2 is a serial port), next to
+the serial port, to copy the G-code files. Ejected with a new `Robin_nano35.bin` or `Robin_nano43.bin` in it, the board restarts once
+idle for 3 s and its boot loader installs it.
+
+- Once the computer writes to the card, printhor only reads it, until the disk is ejected or the USB connected
+  again: `M28` fails with `UsedByTheUsbHost` meanwhile.
+- With a job or in motion the disk goes at a fifth of its speed: the CPU is for the motion.
+- The update waits for the end of a job. A file selected (`M23`) and not started, or a job paused, counts as
+  one: `M524` aborts it.
+- Do not change nor delete the file of a job while it runs.
 
 `M500` stores the steps per unit (`M92`), max feed rates (`M203`), max accelerations (`M201`), the
 starting accelerations (`M204`), the corner speed change (`M205`), the S-curve jerk (`M800`), home
@@ -294,7 +307,7 @@ The `without-bootloader` feature of printhor links it at `0x08000000` instead (i
 | PS-ON (MKS PWC, PW_OFF)     | PB2                                  |
 | USB port (CH340): serial port 1 or serial USB | USART3: PB10 TX, PB11 RX: `with-serial-port-1` or `with-serial-usb` |
 | EEPROM (AT24C16, U4, 2 KB)  | I2C1: PB6 SCL, PB7 SDA (4.7K pull-ups R17, R18), 100 kHz, DMA1 CH6 TX / CH7 RX: `with-eeprom` |
-| Serial port 2 (WiFi header) | USART1: PA9 TX, PA10 RX              |
+| Serial port 2 (WiFi header) | USART1: PA9 TX, PA10 RX: a host, or the RS-485 transceiver of the inverter of a spindle, `with-spindle-vfd` ([how](../../doc/GCODE_DIALECTS.md#spindle-with-an-inverter-vfd)) |
 | SD card (micro SD slot)     | SDIO: CK PC12, CMD PD2, D0-D3 PC8-PC11 |
 | Display reset / backlight   | PC6 / PD13: held low (the display off) |
 

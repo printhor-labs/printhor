@@ -375,7 +375,7 @@ pub const PANELS: &[Panel] = &[
                 notes: &[],
             },
         ],
-        scalars: &["HOT_END_FAN_TEMP", "HOT_END_FAN_POWER", "FAN_LAYER_FULL_POWER_SPEED_PS"],
+        scalars: &["HEATER_PWM_FREQUENCY", "HOT_END_FAN_TEMP", "HOT_END_FAN_POWER", "FAN_LAYER_FULL_POWER_SPEED_PS"],
     },
     Panel {
         id: "extrusion",
@@ -417,6 +417,14 @@ pub const PANELS: &[Panel] = &[
             },
         ],
         scalars: &["DEFAULT_INPUT_SHAPING_TYPE"],
+    },
+    Panel {
+        id: "cnc",
+        title: crate::n!("CNC"),
+        intro: crate::n!("The G-code of the CNC machines (doc/GCODE_DIALECTS.md): the dialect the machine starts in, its spindle or laser and its tool table. The maximum speed and the laser mode are also GRBL's $30 and $32, stored on the board when they change."),
+        columns: Columns::Axes,
+        rows: &[],
+        scalars: &["DIALECT_RS274NGC", "SPINDLE_MAX_RPM", "LASER_MODE", "SPINDLE_RAMP_MS", "SPINDLE_SPEED_AT_25_PERCENT", "SPINDLE_SPEED_AT_50_PERCENT", "SPINDLE_SPEED_AT_75_PERCENT", "VFD_PROTOCOL", "VFD_ADDRESS", "VFD_MAX_HZ", "VFD_UNITS_PER_HZ", "VFD_COMMAND_REGISTER", "VFD_FREQUENCY_REGISTER", "VFD_OUTPUT_REGISTER", "VFD_RUN_FORWARD", "VFD_RUN_REVERSE", "VFD_STOP", "VFD_SPEED_TIMEOUT_MS", "CNC_TOOLS", "CNC_WCS_EXTRA", "CNC_PARAMS", "CNC_PARAMS_STORED", "CNC_FLOW_DEPTH", "HARD_LIMITS", "HARD_LIMIT_Z", "HARD_LIMIT_MARGIN_MM", "CONTROL_INPUT_1_ROLE", "CONTROL_INPUT_1_INVERTED", "CONTROL_INPUT_2_ROLE", "CONTROL_INPUT_2_INVERTED", "CONTROL_INPUT_3_ROLE", "CONTROL_INPUT_3_INVERTED", "PARKING_LIFT_MM", "SAFETY_DOOR_SPINDLE_DELAY_MS", "SAFETY_DOOR_COOLANT_DELAY_MS"],
     },
     Panel {
         id: "communication",

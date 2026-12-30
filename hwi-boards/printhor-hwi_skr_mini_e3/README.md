@@ -21,6 +21,19 @@ them used) and four TMC2209 drivers on a shared UART. Status: **Functional**.
 The firmware is linked behind the BTT bootloader (at `0x08002000`): `firmware.bin` is copied to the
 SD card, and the bootloader flashes it at the next power on.
 
+### The SD card as a USB disk
+
+Testing pending on a real board. With `with-sd-card-usb` (not a default) the card is a disk of the computer, next to
+the serial port, to copy the G-code files. Ejected with a new `firmware.bin` in it, the board restarts once
+idle for 3 s and its boot loader installs it.
+
+- Once the computer writes to the card, printhor only reads it, until the disk is ejected or the USB connected
+  again: `M28` fails with `UsedByTheUsbHost` meanwhile.
+- With a job or in motion the disk goes at a fifth of its speed: the CPU is for the motion.
+- The update waits for the end of a job. A file selected (`M23`) and not started, or a job paused, counts as
+  one: `M524` aborts it.
+- Do not change nor delete the file of a job while it runs.
+
 ### Binary image production
 
 The `skr_mini_e3_v3_base` profile is the board alone with its serial ports (the USB port, the
@@ -140,6 +153,12 @@ compare, and that match loads the next time of its ring:
   24000 pulsed, the cap measured then; both kept until the streams are measured).
 - `M800` prints its counters (windows stretched, underruns, parks, motor-ticks and the busy time of
   its interrupt).
+
+### Spindle with an inverter (`with-spindle-vfd`)
+
+The RS-485 transceiver goes to the TFT header (USART2: TX PA2, RX PA3), instead of the display, with
+`SERIAL_PORT2_BAUD_RATE` as set in the inverter. See
+[Spindle with an inverter](../../doc/GCODE_DIALECTS.md#spindle-with-an-inverter-vfd).
 
 ### Settings persistence (EEPROM)
 

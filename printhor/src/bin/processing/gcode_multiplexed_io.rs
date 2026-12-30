@@ -24,7 +24,7 @@ pub enum InputEvent {
 #[cfg(any(
     feature = "with-serial-usb",
     feature = "with-serial-port-1",
-    feature = "with-serial-port-2"
+    host_port_2
 ))]
 async fn next_of<S>(
     parser: &mut processing::GCodeLineParser<S>,
@@ -41,16 +41,191 @@ where
     InputEvent::GCode(parser.next_gcode(channel).await)
 }
 
+/// The next command of a host channel, or, while a line of it waits for its turn (`held`), only the real-time
+/// commands of its host (see [ReadAhead::real_time])
+#[cfg(any(
+    feature = "with-serial-usb",
+    feature = "with-serial-port-1",
+    host_port_2
+))]
+async fn next_or_real_time(
+    held: bool,
+    busy: bool,
+    parser: &mut processing::GCodeLineParser<GCodeInputStream>,
+    channel: hwa::CommChannel,
+    #[cfg(feature = "with-sd-card")] raw: Option<&mut [u8]>,
+) -> InputEvent {
+    #[cfg(feature = "dialect-rs274ngc")]
+    {
+        #[cfg(feature = "with-sd-card")]
+        let storing = raw.is_some();
+        #[cfg(not(feature = "with-sd-card"))]
+        let storing = false;
+        // A line whose values depend on what runs (`#1=#5063` after a `G38.2`) is not read before it ends
+        let waits = cfg!(feature = "with-gcode-params") && busy && !held;
+        if (held || waits) && !storing && processing::rs274::enabled(channel) {
+            use embassy_futures::select::{Either, select};
+            let turn = async {
+                match waits {
+                    true => TURN.wait().await,
+                    false => core::future::pending().await,
+                }
+            };
+            if let Either::First(Some(byte)) = select(parser.stream_mut().real_time(waits), turn).await {
+                let value = match byte {
+                    b'?' => processing::GCodeValue::Status,
+                    byte => processing::GCodeValue::RealTime(byte),
+                };
+                return InputEvent::GCode(Ok(processing::GCodeCmd::new(parser.get_line(), None, value)));
+            }
+        }
+        let _ = busy;
+    }
+    #[cfg(not(feature = "dialect-rs274ngc"))]
+    let _ = busy;
+    let next = next_of(parser, channel,
+        #[cfg(feature = "with-sd-card")]
+        raw,
+    );
+    unless_held(held, next).await
+}
+
+/// The command that ran ended: the lines that waited for it to be read are read
+#[cfg(feature = "dialect-rs274ngc")]
+pub static TURN: embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
 /// `future`, or never when `held`
 #[cfg(any(
     feature = "with-serial-usb",
     feature = "with-serial-port-1",
-    feature = "with-serial-port-2"
+    host_port_2
 ))]
 async fn unless_held<F: core::future::Future>(held: bool, future: F) -> F::Output {
     match held {
         true => core::future::pending().await,
         false => future.await,
+    }
+}
+
+/// The bytes read ahead of a host channel (see [ReadAhead]): the buffer `$I` reports
+#[cfg(all(
+    feature = "dialect-rs274ngc",
+    any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2)
+))]
+const READ_AHEAD: usize = 128;
+
+/// The input of a host channel, that can be read ahead of its parser. The hosts of GRBL send as many lines
+/// as its buffer takes ([READ_AHEAD], what `$I` reports), without waiting for the `ok` of each one: a
+/// real-time command comes behind them, and it can not wait for them (a `~` may be what the command
+/// that runs waits for)
+#[cfg(any(
+    feature = "with-serial-usb",
+    feature = "with-serial-port-1",
+    host_port_2
+))]
+pub struct ReadAhead<S> {
+    stream: S,
+    #[cfg(feature = "dialect-rs274ngc")]
+    ahead: [u8; READ_AHEAD],
+    /// The first byte read ahead, and how many
+    #[cfg(feature = "dialect-rs274ngc")]
+    first: u8,
+    #[cfg(feature = "dialect-rs274ngc")]
+    len: u8,
+    /// The comment the last byte read ahead is in, by the byte that opened it (`(` or `;`), or 0
+    #[cfg(feature = "dialect-rs274ngc")]
+    comment: u8,
+}
+
+#[cfg(any(
+    feature = "with-serial-usb",
+    feature = "with-serial-port-1",
+    host_port_2
+))]
+impl<S> ReadAhead<S>
+where
+    S: async_gcode::ByteStream<Item = Result<u8, async_gcode::Error>>,
+{
+    pub const fn new(stream: S) -> Self {
+        Self {
+            stream,
+            #[cfg(feature = "dialect-rs274ngc")]
+            ahead: [0; READ_AHEAD],
+            #[cfg(feature = "dialect-rs274ngc")]
+            first: 0,
+            #[cfg(feature = "dialect-rs274ngc")]
+            len: 0,
+            #[cfg(feature = "dialect-rs274ngc")]
+            comment: 0,
+        }
+    }
+
+    async fn next(&mut self) -> Option<Result<u8, async_gcode::Error>> {
+        #[cfg(feature = "dialect-rs274ngc")]
+        if self.len > 0 {
+            let byte = self.ahead.get(usize::from(self.first)).copied().unwrap_or(b'\n');
+            self.first = (self.first + 1) % READ_AHEAD as u8;
+            self.len -= 1;
+            return Some(Ok(byte));
+        }
+        self.stream.next().await
+    }
+
+    /// Whether the first line read ahead is whole and does not depend on any parameter
+    #[cfg(feature = "dialect-rs274ngc")]
+    fn has_plain_line(&self) -> bool {
+        for k in 0..usize::from(self.len) {
+            match self.ahead.get((usize::from(self.first) + k) % READ_AHEAD) {
+                // Also a message with their values
+                Some(b'#' | b'[' | b'(') => return false,
+                // The end of the line before it, `\r\n`
+                Some(b'\n') if k == 0 => {}
+                Some(b'\r' | b'\n') => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The next real-time command (or `?`): what comes before it waits for the parser. Only between
+    /// two lines of the parser. With the buffer full it reads no further, never ends. A soft reset
+    /// drops the lines waiting, as GRBL. It can be dropped at any time: nothing read is lost. With `plain`
+    /// it also ends, without any, when there is a line to read that does not depend on what runs
+    #[cfg(feature = "dialect-rs274ngc")]
+    async fn real_time(&mut self, plain: bool) -> Option<u8> {
+        if self.len == 0 {
+            self.comment = 0;
+        }
+        if plain && self.has_plain_line() {
+            return None;
+        }
+        while usize::from(self.len) < READ_AHEAD {
+            let Some(Ok(byte)) = self.stream.next().await else {
+                // Disconnected: whoever reads the next line finds it out
+                break;
+            };
+            match (self.comment, byte) {
+                (_, 0x18) => {
+                    self.len = 0;
+                    return Some(byte);
+                }
+                // Not those of a comment, neither the text in UTF-8
+                (0, b'?' | b'!' | b'~' | 0x80..) => return Some(byte),
+                (0, b'(' | b';') => self.comment = byte,
+                (_, b'\r' | b'\n') | (b'(', b')') => self.comment = 0,
+                _ => {}
+            }
+            let last = (usize::from(self.first) + usize::from(self.len)) % READ_AHEAD;
+            if let Some(slot) = self.ahead.get_mut(last) {
+                *slot = byte;
+                self.len += 1;
+            }
+            if plain && matches!(byte, b'\r' | b'\n') && self.has_plain_line() {
+                return None;
+            }
+        }
+        core::future::pending().await
     }
 }
 
@@ -63,16 +238,16 @@ async fn unless_held<F: core::future::Future>(held: bool, future: F) -> F::Outpu
 #[cfg(any(
     feature = "with-serial-usb",
     feature = "with-serial-port-1",
-    feature = "with-serial-port-2",
+    host_port_2,
     feature = "with-print-job"
 ))]
 pub enum GCodeInputStream {
     #[cfg(feature = "with-serial-usb")]
-    SerialUsb(hwa::types::SerialUsbInputStream),
+    SerialUsb(ReadAhead<hwa::types::SerialUsbInputStream>),
     #[cfg(feature = "with-serial-port-1")]
-    SerialPort1(hwa::types::SerialPort1InputStream),
-    #[cfg(feature = "with-serial-port-2")]
-    SerialPort2(hwa::types::SerialPort2InputStream),
+    SerialPort1(ReadAhead<hwa::types::SerialPort1InputStream>),
+    #[cfg(host_port_2)]
+    SerialPort2(ReadAhead<hwa::types::SerialPort2InputStream>),
     /// The file of the print job
     #[cfg(feature = "with-print-job")]
     PrintJob(hwa::types::PrintJobStream),
@@ -81,7 +256,7 @@ pub enum GCodeInputStream {
 #[cfg(any(
     feature = "with-serial-usb",
     feature = "with-serial-port-1",
-    feature = "with-serial-port-2",
+    host_port_2,
     feature = "with-print-job"
 ))]
 impl async_gcode::ByteStream for GCodeInputStream {
@@ -93,7 +268,7 @@ impl async_gcode::ByteStream for GCodeInputStream {
             Self::SerialUsb(s) => s.next().await,
             #[cfg(feature = "with-serial-port-1")]
             Self::SerialPort1(s) => s.next().await,
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             Self::SerialPort2(s) => s.next().await,
             #[cfg(feature = "with-print-job")]
             Self::PrintJob(s) => s.next().await,
@@ -103,14 +278,67 @@ impl async_gcode::ByteStream for GCodeInputStream {
     async fn recovery_check(&mut self) {
         match self {
             #[cfg(feature = "with-serial-usb")]
-            Self::SerialUsb(s) => s.recovery_check().await,
+            Self::SerialUsb(s) => s.stream.recovery_check().await,
             #[cfg(feature = "with-serial-port-1")]
-            Self::SerialPort1(s) => s.recovery_check().await,
-            #[cfg(feature = "with-serial-port-2")]
-            Self::SerialPort2(s) => s.recovery_check().await,
+            Self::SerialPort1(s) => s.stream.recovery_check().await,
+            #[cfg(host_port_2)]
+            Self::SerialPort2(s) => s.stream.recovery_check().await,
             #[cfg(feature = "with-print-job")]
             Self::PrintJob(s) => s.recovery_check().await,
         }
+    }
+}
+
+#[cfg(all(
+    feature = "dialect-rs274ngc",
+    any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2)
+))]
+impl GCodeInputStream {
+    /// The next real-time command of a host (see [ReadAhead::real_time])
+    async fn real_time(&mut self, plain: bool) -> Option<u8> {
+        match self {
+            #[cfg(feature = "with-serial-usb")]
+            Self::SerialUsb(s) => s.real_time(plain).await,
+            #[cfg(feature = "with-serial-port-1")]
+            Self::SerialPort1(s) => s.real_time(plain).await,
+            #[cfg(host_port_2)]
+            Self::SerialPort2(s) => s.real_time(plain).await,
+            #[cfg(feature = "with-print-job")]
+            Self::PrintJob(_) => core::future::pending().await,
+        }
+    }
+}
+
+/// Only the program of the SD card can be gone back in
+#[cfg(all(feature = "with-gcode-params", feature = "with-print-job"))]
+impl processing::flow::Rewind for GCodeInputStream {
+    fn position(&self) -> u32 {
+        #[allow(irrefutable_let_patterns)]
+        if let Self::PrintJob(s) = self { s.position() } else { 0 }
+    }
+
+    fn rewind(&mut self, position: u32) {
+        #[allow(irrefutable_let_patterns)]
+        if let Self::PrintJob(s) = self {
+            s.rewind(position);
+        }
+    }
+
+    async fn select(&mut self, file: Option<&str>) -> bool {
+        #[allow(irrefutable_let_patterns)]
+        let Self::PrintJob(s) = self else {
+            return false;
+        };
+        let Some(name) = file else {
+            return s.select(None).await;
+        };
+        let path = processing::LineBuf::<48>::from_fmt(format_args!("{}{}", processing::flow::MACROS, name));
+        s.select(Some(path.as_str())).await
+    }
+
+    fn is_whole(&self) -> bool {
+        #[allow(irrefutable_let_patterns)]
+        if let Self::PrintJob(s) = self { s.is_whole() } else { true }
     }
 }
 
@@ -126,7 +354,7 @@ pub struct GCodeMultiplexedInputStream {
     serial_usb_line_parser: processing::GCodeLineParser<GCodeInputStream>,
     #[cfg(feature = "with-serial-port-1")]
     serial_port1_line_parser: processing::GCodeLineParser<GCodeInputStream>,
-    #[cfg(feature = "with-serial-port-2")]
+    #[cfg(host_port_2)]
     serial_port2_line_parser: processing::GCodeLineParser<GCodeInputStream>,
 }
 
@@ -135,7 +363,7 @@ impl GCodeMultiplexedInputStream {
         #[cfg(feature = "with-serial-usb")] serial_usb_rx_stream: hwa::types::SerialUsbInputStream,
         #[cfg(feature = "with-serial-port-1")]
         serial_port1_rx_stream: hwa::types::SerialPort1InputStream,
-        #[cfg(feature = "with-serial-port-2")]
+        #[cfg(host_port_2)]
         serial_port2_rx_stream: hwa::types::SerialPort2InputStream,
     ) -> Self {
         Self {
@@ -144,13 +372,13 @@ impl GCodeMultiplexedInputStream {
             #[cfg(feature = "with-sd-card")]
             raw: [0; RAW_LINE_SIZE],
             #[cfg(feature = "with-serial-usb")]
-            serial_usb_line_parser: processing::GCodeLineParser::new(GCodeInputStream::SerialUsb(serial_usb_rx_stream))
+            serial_usb_line_parser: processing::GCodeLineParser::new(GCodeInputStream::SerialUsb(ReadAhead::new(serial_usb_rx_stream)))
                 .with_line_number_check(),
             #[cfg(feature = "with-serial-port-1")]
-            serial_port1_line_parser: processing::GCodeLineParser::new(GCodeInputStream::SerialPort1(serial_port1_rx_stream))
+            serial_port1_line_parser: processing::GCodeLineParser::new(GCodeInputStream::SerialPort1(ReadAhead::new(serial_port1_rx_stream)))
                 .with_line_number_check(),
-            #[cfg(feature = "with-serial-port-2")]
-            serial_port2_line_parser: processing::GCodeLineParser::new(GCodeInputStream::SerialPort2(serial_port2_rx_stream))
+            #[cfg(host_port_2)]
+            serial_port2_line_parser: processing::GCodeLineParser::new(GCodeInputStream::SerialPort2(ReadAhead::new(serial_port2_rx_stream)))
                 .with_line_number_check(),
         }
     }
@@ -173,7 +401,7 @@ impl GCodeMultiplexedInputStream {
     }
 
     pub async fn next_gcode(&mut self) -> (InputEvent, hwa::CommChannel) {
-        self.next_gcode_except(0).await
+        self.next_gcode_except(0, 0).await
     }
 
     /// The bit of a host channel in the mask of [Self::next_gcode_except] (other channels: none)
@@ -183,16 +411,31 @@ impl GCodeMultiplexedInputStream {
             hwa::CommChannel::SerialUsb => 1,
             #[cfg(feature = "with-serial-port-1")]
             hwa::CommChannel::SerialPort1 => 2,
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             hwa::CommChannel::SerialPort2 => 4,
             _ => 0,
         }
     }
 
-    /// The next G-code of the channels not `held` (their bits, see [Self::channel_bit]): those
-    /// are not read
-    pub async fn next_gcode_except(&mut self, held: u8) -> (InputEvent, hwa::CommChannel) {
-        let _ = held;
+    /// The message of the last line of a channel (see [processing::GCodeLineParser::take_message])
+    #[cfg(feature = "with-gcode-params")]
+    pub async fn take_message(&mut self, channel: hwa::CommChannel) -> Option<processing::LineBuf<128>> {
+        match channel {
+            #[cfg(feature = "with-serial-usb")]
+            hwa::CommChannel::SerialUsb => self.serial_usb_line_parser.take_message().await,
+            #[cfg(feature = "with-serial-port-1")]
+            hwa::CommChannel::SerialPort1 => self.serial_port1_line_parser.take_message().await,
+            #[cfg(host_port_2)]
+            hwa::CommChannel::SerialPort2 => self.serial_port2_line_parser.take_message().await,
+            _ => None,
+        }
+    }
+
+    /// The next G-code of the channels not `held` (their bits, see [Self::channel_bit]): of those, only
+    /// the real-time commands, with the CNC dialect. While a command of a channel runs (`busy`, its bit), its
+    /// lines that depend on it are not read yet, until [TURN]
+    pub async fn next_gcode_except(&mut self, held: u8, busy: u8) -> (InputEvent, hwa::CommChannel) {
+        let _ = (held, busy);
         // The raw buffer goes to the capturing channel only
         #[cfg(feature = "with-sd-card")]
         let (capture, mut raw) = (self.capture, Some(&mut self.raw[..]));
@@ -204,8 +447,8 @@ impl GCodeMultiplexedInputStream {
         cfg_if::cfg_if! {
             if #[cfg(feature="with-serial-usb")] {
                 let held_f1 = held & Self::channel_bit(hwa::CommChannel::SerialUsb) != 0;
-                let f1 = unless_held(held_f1, next_of(&mut self.serial_usb_line_parser, hwa::CommChannel::SerialUsb,
-                    #[cfg(feature = "with-sd-card")] raw_for(hwa::CommChannel::SerialUsb)));
+                let f1 = next_or_real_time(held_f1, busy & Self::channel_bit(hwa::CommChannel::SerialUsb) != 0, &mut self.serial_usb_line_parser, hwa::CommChannel::SerialUsb,
+                    #[cfg(feature = "with-sd-card")] raw_for(hwa::CommChannel::SerialUsb));
             }
             else {
                 let f1 = core::future::pending::<InputEvent>();
@@ -214,18 +457,18 @@ impl GCodeMultiplexedInputStream {
         cfg_if::cfg_if! {
             if #[cfg(feature="with-serial-port-1")] {
                 let held_f2 = held & Self::channel_bit(hwa::CommChannel::SerialPort1) != 0;
-                let f2 = unless_held(held_f2, next_of(&mut self.serial_port1_line_parser, hwa::CommChannel::SerialPort1,
-                    #[cfg(feature = "with-sd-card")] raw_for(hwa::CommChannel::SerialPort1)));
+                let f2 = next_or_real_time(held_f2, busy & Self::channel_bit(hwa::CommChannel::SerialPort1) != 0, &mut self.serial_port1_line_parser, hwa::CommChannel::SerialPort1,
+                    #[cfg(feature = "with-sd-card")] raw_for(hwa::CommChannel::SerialPort1));
             }
             else {
                 let f2 = core::future::pending::<InputEvent>();
             }
         }
         cfg_if::cfg_if! {
-            if #[cfg(feature="with-serial-port-2")] {
+            if #[cfg(host_port_2)] {
                 let held_f3 = held & Self::channel_bit(hwa::CommChannel::SerialPort2) != 0;
-                let f3 = unless_held(held_f3, next_of(&mut self.serial_port2_line_parser, hwa::CommChannel::SerialPort2,
-                    #[cfg(feature = "with-sd-card")] raw_for(hwa::CommChannel::SerialPort2)));
+                let f3 = next_or_real_time(held_f3, busy & Self::channel_bit(hwa::CommChannel::SerialPort2) != 0, &mut self.serial_port2_line_parser, hwa::CommChannel::SerialPort2,
+                    #[cfg(feature = "with-sd-card")] raw_for(hwa::CommChannel::SerialPort2));
             }
             else {
                 let f3 = core::future::pending::<InputEvent>();
@@ -257,7 +500,7 @@ impl GCodeMultiplexedInputStream {
             }
             Either3::Third(_result) => {
                 cfg_if::cfg_if! {
-                    if #[cfg(feature="with-serial-port-2")] {
+                    if #[cfg(host_port_2)] {
                         (_result, hwa::CommChannel::SerialPort2)
                     }
                     else {
@@ -275,7 +518,7 @@ impl GCodeMultiplexedInputStream {
             hwa::CommChannel::SerialUsb => self.serial_usb_line_parser.get_state(),
             #[cfg(feature = "with-serial-port-1")]
             hwa::CommChannel::SerialPort1 => self.serial_port1_line_parser.get_state(),
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             hwa::CommChannel::SerialPort2 => self.serial_port2_line_parser.get_state(),
             _ => async_gcode::AsyncParserState::ErrorRecovery,
         }
@@ -288,7 +531,7 @@ impl GCodeMultiplexedInputStream {
             hwa::CommChannel::SerialUsb => self.serial_usb_line_parser.get_line(),
             #[cfg(feature = "with-serial-port-1")]
             hwa::CommChannel::SerialPort1 => self.serial_port1_line_parser.get_line(),
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             hwa::CommChannel::SerialPort2 => self.serial_port2_line_parser.get_line(),
             _ => 0,
         }
@@ -300,7 +543,7 @@ impl GCodeMultiplexedInputStream {
             hwa::CommChannel::SerialUsb => self.serial_usb_line_parser.gcode_line(),
             #[cfg(feature = "with-serial-port-1")]
             hwa::CommChannel::SerialPort1 => self.serial_port1_line_parser.gcode_line(),
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             hwa::CommChannel::SerialPort2 => self.serial_port2_line_parser.gcode_line(),
             _ => None,
         }
@@ -312,7 +555,7 @@ impl GCodeMultiplexedInputStream {
             hwa::CommChannel::SerialUsb => self.serial_usb_line_parser.reset().await,
             #[cfg(feature = "with-serial-port-1")]
             hwa::CommChannel::SerialPort1 => self.serial_port1_line_parser.reset().await,
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             hwa::CommChannel::SerialPort2 => self.serial_port2_line_parser.reset().await,
             _ => {}
         }

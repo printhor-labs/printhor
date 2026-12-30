@@ -33,7 +33,18 @@ cfg_if::cfg_if! {
 cfg_if::cfg_if! {
     if #[cfg(feature = "with-motion")] {
         pub struct StepActuator {
+            /// The control inputs of the CNC shield, switches to GND: 1 `Hold` (A1: PA1), 2 `Abort` (A0: PA0)
+            /// and 3 `Resume` (A2: PA4, the power supply control with `with-ps-on`)
+            pub hold_pin: embassy_stm32::gpio::Input<'static>,
+            pub abort_pin: embassy_stm32::gpio::Input<'static>,
+            #[cfg(not(feature = "with-ps-on"))]
+            pub resume_pin: embassy_stm32::gpio::Input<'static>,
             pub all_enable_pin: embassy_stm32::gpio::Output<'static>, // D8
+            /// The spindle outputs of the CNC shield, high when on and when counter-clockwise
+            #[cfg(feature = "with-laser-or-spindle")]
+            pub spindle_enable_pin: embassy_stm32::gpio::Output<'static>, // D12, SpnEn
+            #[cfg(feature = "with-laser-or-spindle")]
+            pub spindle_dir_pin: embassy_stm32::gpio::Output<'static>, // D13, SpnDir
 
             #[cfg(feature = "with-endstops")]
             pub x_endstop_pin: embassy_stm32::gpio::Input<'static>, // D9
@@ -146,6 +157,30 @@ cfg_if::cfg_if! {
                 if _channels.contains(hwa::CoordSel::E) {
                     // The CNC Hat has no E driver: nothing to do (never panics)
                 }
+            }
+            #[cfg(feature = "with-laser-or-spindle")]
+            fn set_spindle(&mut self, on: bool, reversed: bool) {
+                if on {
+                    self.spindle_dir_pin.set_level(reversed.into());
+                }
+                self.spindle_enable_pin.set_level(on.into());
+            }
+            #[cfg(feature = "with-laser-or-spindle")]
+            fn spindle_reversible(&self) -> bool {
+                true
+            }
+            fn control_inputs(&mut self) -> hwa::traits::ControlInputs {
+                #[allow(unused_mut)]
+                let mut inputs = hwa::traits::ControlInputs {
+                    wired: 0b011,
+                    active: self.hold_pin.is_low() as u8 | (self.abort_pin.is_low() as u8) << 1,
+                };
+                #[cfg(not(feature = "with-ps-on"))]
+                {
+                    inputs.wired |= 0b100;
+                    inputs.active |= (self.resume_pin.is_low() as u8) << 2;
+                }
+                inputs
             }
             #[cfg(feature = "with-endstops")]
             fn endstop_triggered(&mut self, _channels: hwa::CoordSel) -> bool {

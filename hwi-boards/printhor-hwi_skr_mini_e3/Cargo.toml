@@ -65,6 +65,8 @@ with-motion-stepper = []
 step-engine-dma = ["with-motion", "printhor-hwa-common/step-engine-streams"]
 with-probe = ["printhor-hwa-common/with-probe"]
 with-sd-card = ["printhor-hwa-common/with-sd-card"]
+# The SD card as a USB disk of the host, next to the serial port
+with-sd-card-usb = ["with-sd-card", "with-serial-usb", "printhor-hwa-common/with-sd-card-usb"]
 with-print-job = ["printhor-hwa-common/with-print-job"]
 with-fan-layer = ["printhor-hwa-common/with-fan-layer"]
 with-fan-extra-1 = ["printhor-hwa-common/with-fan-extra-1"]
@@ -124,7 +126,7 @@ embedded-alloc = { version = "0.7.0", default-features = false, features = ["llf
 
 embedded-io-async = { version = "0.7.0", default-features = false, optional = true, features = [] }
 
-async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../../libs/async-gcode", default-features = false, features = ["parse-trailing-comment", "parse-checksum", "optional-value", "string-value"] }
+async-gcode = { package = "printhor-async-gcode", version = "0.6.1", path = "../../libs/async-gcode", default-features = false, features = ["parse-trailing-comment", "parse-checksum", "optional-value", "string-value"] }
 
 cfg-if = { version = "1.0.0" }
 const_env = { version = "0.1.5" }

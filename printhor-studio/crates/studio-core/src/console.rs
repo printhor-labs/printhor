@@ -73,6 +73,11 @@ pub fn failure<S: AsRef<str>>(lines: &[S]) -> Option<String> {
     (!found.is_empty()).then(|| found.join("; "))
 }
 
+/// Asks printhor to read what comes from this port in the RepRap dialect, the one the studio writes: in
+/// the CNC one `G28` does not home, `G4 P` are seconds and the `S` of `M3` rpm. The jobs and the other
+/// ports of the board keep theirs
+pub const REPRAP_DIALECT: &str = "M803 S0";
+
 /// The firmware on the other end, from its `M115` line
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FirmwareInfo {
@@ -90,6 +95,12 @@ pub struct FirmwareInfo {
 impl FirmwareInfo {
     pub fn is_printhor(&self) -> bool {
         self.name.eq_ignore_ascii_case("printhor")
+    }
+
+    /// Whether the board reads the G-code of the CNC machines (`dialect-rs274ngc`) unless asked for the
+    /// other dialect ([REPRAP_DIALECT])
+    pub fn has_cnc_dialect(&self) -> bool {
+        self.is_printhor() && self.fields.get("DIALECT_RS274NGC").is_some_and(|v| v == "1")
     }
 }
 
@@ -408,6 +419,9 @@ ok";
         assert_eq!(info.processor.as_deref(), Some("aarch64"));
         assert_eq!(info.fields["FIRMWARE_URL"], "https://github.com/printhor-labs/printhor");
         assert_eq!(info.fields["EXTRUDER_COUNT"], "1");
+        assert!(!info.has_cnc_dialect());
+        let cnc = M115.replace("MACHINE_TYPE:", "DIALECT_RS274NGC:1 MACHINE_TYPE:");
+        assert!(parse_m115(&[cnc]).unwrap().has_cnc_dialect());
 
         let marlin = parse_m115(&["FIRMWARE_NAME:Marlin 2.1.2.1 (Feb 1 2024) SOURCE_CODE_URL:github.com/MarlinFirmware/Marlin PROTOCOL_VERSION:1.0 MACHINE_TYPE:Ender-3 V2 EXTRUDER_COUNT:1 UUID:cede2a2f"]).unwrap();
         assert!(!marlin.is_printhor());

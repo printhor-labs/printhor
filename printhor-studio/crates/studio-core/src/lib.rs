@@ -49,6 +49,7 @@ pub mod prebuilt;
 pub mod print_cut;
 pub mod print_tests;
 pub mod run_current;
+pub mod sd_job;
 pub mod settings;
 pub mod sim;
 pub mod spec;

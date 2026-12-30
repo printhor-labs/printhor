@@ -35,8 +35,39 @@ pub enum HaltReason {
     /// A heater fault: its description and the heater (Marlin's `Heater_ID`: `0` the first hot-end,
     /// `-1` the bed, `-2` the chamber)
     Heater { fault: &'static str, id: &'static str },
-    /// A hard limit passed (the simulator): the axis and whether at its maximum
+    /// The emergency stop input (`tasks::task_inputs`)
+    #[cfg(feature = "dialect-rs274ngc")]
+    EmergencyInput,
+    /// The inverter of the spindle (`tasks::task_vfd`) does not answer
+    #[cfg(feature = "with-spindle-vfd")]
+    SpindleDrive,
+    /// The spindle does not reach its speed, or lost it
+    #[cfg(feature = "with-spindle-vfd")]
+    SpindleSpeed,
+    /// The safety door opened where a hold is not possible (a homing, a probing)
+    SafetyDoor,
+    /// A hard limit (`tasks::task_limits`, or the frame of the simulator): the axis and whether at its maximum
     HardLimit { axis: &'static str, at_max: bool },
+}
+
+#[cfg(grbl_replies)]
+impl HaltReason {
+    /// The alarm of GRBL (grblHAL's for the emergency stop input) the halt is told with. `None`: GRBL has none
+    /// for it, or who halted told it already (the probing)
+    pub fn alarm(self) -> Option<&'static str> {
+        match self {
+            // The position is lost, as in a reset in motion
+            HaltReason::EmergencyStop => Some("ALARM:3\n"),
+            HaltReason::HardLimit { .. } => Some("ALARM:1\n"),
+            HaltReason::SafetyDoor => Some("ALARM:7\n"),
+            HaltReason::HomingFailed => Some("ALARM:9\n"),
+            #[cfg(feature = "dialect-rs274ngc")]
+            HaltReason::EmergencyInput => Some("ALARM:10\n"),
+            #[cfg(feature = "with-spindle-vfd")]
+            HaltReason::SpindleDrive | HaltReason::SpindleSpeed => Some("ALARM:14\n"),
+            _ => None,
+        }
+    }
 }
 
 impl core::fmt::Display for HaltReason {
@@ -46,11 +77,18 @@ impl core::fmt::Display for HaltReason {
             HaltReason::ProbingFailed => f.write_str("Probing failed"),
             HaltReason::HomingFailed => f.write_str("Homing failed"),
             HaltReason::MotionNotReady => f.write_str("Motion not ready (power / TMC drivers)"),
+            #[cfg(feature = "dialect-rs274ngc")]
+            HaltReason::EmergencyInput => f.write_str("Emergency stop pressed"),
+            #[cfg(feature = "with-spindle-vfd")]
+            HaltReason::SpindleDrive => f.write_str("The spindle drive does not answer: cut its power"),
+            #[cfg(feature = "with-spindle-vfd")]
+            HaltReason::SpindleSpeed => f.write_str("The spindle is not at its speed"),
+            HaltReason::SafetyDoor => f.write_str("Safety door opened"),
             HaltReason::TmcDriverFault => f.write_str("TMC driver fault"),
             // Marlin's words: hosts and displays know them
             HaltReason::Heater { fault, id } => write!(f, "{}, system stopped! Heater_ID: {}", fault, id),
             HaltReason::HardLimit { axis, at_max } => {
-                write!(f, "Hard limit: {} beyond its {} (simulator)", axis, if *at_max { "maximum" } else { "minimum" })
+                write!(f, "Hard limit: {} at its {}", axis, if *at_max { "maximum" } else { "minimum" })
             }
         }
     }

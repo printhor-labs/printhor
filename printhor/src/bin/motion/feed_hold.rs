@@ -35,6 +35,9 @@ pub const SETTLE_US: u32 = 100_000;
 /// The steepest slope of the smootherstep `u³·(10 - 15·u + 6·u²)` (at `u = 1/2`)
 const RAMP_SLOPE: f32 = 1.875;
 
+/// The largest second derivative of the smootherstep
+const RAMP_CURVATURE: f32 = 5.7735;
+
 /// Margin of speed (space units/s) and acceleration (space units/s²) of a profile at rest
 const AT_REST: f32 = 1.0e-3;
 
@@ -125,33 +128,30 @@ impl FeedHoldRamp {
     }
 
     /// The scale at the start and at the end of the next window of `period_us` (real time),
-    /// towards the hold (`hold`) or the full speed, along the segment of `constraints`.
+    /// towards `target` (0: the hold, 1: the full speed, others: see [super::overrides]), along the
+    /// segment of `constraints`.
     /// `at_rest` tells whether its profile is at rest at the start of the window (see [at_rest]):
     /// only called while the scale changes
     pub fn advance(
         &mut self,
-        hold: bool,
+        target: Real,
         period_us: u32,
         constraints: &Constraints,
         at_rest: impl FnOnce() -> bool,
     ) -> (Real, Real) {
-        let target = match hold {
-            true => math::ZERO,
-            false => math::ONE,
-        };
         let start = self.scale;
         if start == target {
             self.to = target;
             self.progress = math::ONE;
-            self.still_us = match hold {
+            self.still_us = match target.is_zero() {
                 true => self.still_us.saturating_add(period_us),
                 false => 0,
             };
             return (start, start);
         }
         self.still_us = 0;
-        // At rest along the profile: at once
-        if at_rest() {
+        // At rest along the profile: at once (above 1 it would start faster than the planner does)
+        if target <= math::ONE && at_rest() {
             self.scale = target;
             self.to = target;
             self.progress = math::ONE;
@@ -162,13 +162,8 @@ impl FeedHoldRamp {
             self.from = start;
             self.to = target;
             self.progress = math::ZERO;
-            let span = (target - start).abs();
-            let ramp_s = match constraints.a_max.is_defined_positive() {
-                true => Real::from_f32(RAMP_SLOPE) * constraints.v_max.abs() / constraints.a_max * span,
-                false => math::ZERO,
-            };
-            let ramp_us = (ramp_s * math::ONE_MILLION).max(Real::from_lit(MIN_RAMP_US as i64, 0));
-            self.step = Real::from_lit(period_us as i64, 0) / ramp_us;
+            let ramp = ramp_us((target - start).abs(), start.max(target) > math::ONE, constraints);
+            self.step = Real::from_lit(period_us as i64, 0) / ramp;
         }
         self.progress = (self.progress + self.step).min(math::ONE);
         self.scale = match self.progress >= math::ONE {
@@ -181,6 +176,20 @@ impl FeedHoldRamp {
         };
         (start, self.scale)
     }
+}
+
+/// How long the time scale takes to change by `span` (µs), within the acceleration limit at the full
+/// speed. `boosted` (the scale is above 1 at an end of it): within the jerk limit too
+pub fn ramp_us(span: Real, boosted: bool, constraints: &Constraints) -> Real {
+    let dv = constraints.v_max.abs() * span;
+    let mut ramp_s = match constraints.a_max.is_defined_positive() {
+        true => Real::from_f32(RAMP_SLOPE) * dv / constraints.a_max,
+        false => math::ZERO,
+    };
+    if boosted && constraints.j_max.is_defined_positive() {
+        ramp_s = ramp_s.max((Real::from_f32(RAMP_CURVATURE) * dv / constraints.j_max).sqrt().unwrap_or(math::ZERO));
+    }
+    (ramp_s * math::ONE_MILLION).max(Real::from_lit(MIN_RAMP_US as i64, 0))
 }
 
 #[cfg(test)]
@@ -222,7 +231,10 @@ mod tests {
         let mut t_us = 0;
         let mut out = Vec::new();
         loop {
-            let hold = t_us >= hold_at && t_us < hold_at + held_us;
+            let hold = match t_us >= hold_at && t_us < hold_at + held_us {
+                true => math::ZERO,
+                false => math::ONE,
+            };
             let (s0, s1) = ramp.advance(hold, PERIOD_US, &constraints(), || {
                 at_rest(sampler.profile_speed(), sampler.profile_acceleration(), rest_speed)
             });
@@ -314,7 +326,7 @@ mod tests {
         let v = Real::from_f32(10.0);
         let mut scales = vec![1.0];
         while scales.len() < 1000 && *scales.last().unwrap_or(&0.0) > 0.0 {
-            let (s0, s1) = ramp.advance(true, PERIOD_US, &c, || at_rest(v, math::ZERO, math::ZERO));
+            let (s0, s1) = ramp.advance(math::ZERO, PERIOD_US, &c, || at_rest(v, math::ZERO, math::ZERO));
             assert_eq!(s0.to_f64(), *scales.last().unwrap_or(&0.0));
             scales.push(s1.to_f64());
         }
@@ -328,7 +340,7 @@ mod tests {
         assert!(!ramp.settled());
         for _ in 0..(SETTLE_US / PERIOD_US) {
             assert_eq!(
-                ramp.advance(true, PERIOD_US, &c, || at_rest(v, math::ZERO, math::ZERO)),
+                ramp.advance(math::ZERO, PERIOD_US, &c, || at_rest(v, math::ZERO, math::ZERO)),
                 (math::ZERO, math::ZERO)
             );
         }

@@ -95,9 +95,12 @@ jobs:
             if grep -q '^warning' wasm-build.log; then echo "::error::warnings in the $profile build"; exit 1; fi
           done
           node hwi-boards/printhor-hwi_wasm/js/run-node.mjs target/wasm32-unknown-unknown/release-opt/printhor.wasm \
-            --send M115 --send G28 --send "G1 X50 Y60 Z10 F6000" --send M400 --send M114 --timeout 60 > wasm-run.log
+            --send M115 --send '$H' --send "G1 X50 Y60 Z10 F6000" --send M400 --send M114 --timeout 60 > wasm-run.log
           grep -q 'MACHINE_TYPE: *Browser simulator' wasm-run.log
           grep -q '^X:50.00 Y:60.00 Z:10.00' wasm-run.log || { cat wasm-run.log; exit 1; }
+          # A GRBL host that sends ahead: every line answered once, the tool changes included
+          node hwi-boards/printhor-hwi_wasm/js/host-session.mjs target/wasm32-unknown-unknown/release-opt/printhor.wasm \
+            printhor/assets/cam/freecad.ngc printhor/assets/cam/fusion_grbl.nc
       - name: Generate doc
         env:
           RUSTDOCFLAGS: --html-in-header doc/doc.header.html
@@ -133,7 +136,7 @@ jobs:
           {
             echo "RUSTFLAGS=$flags"
             echo "TEST_ARGS=--quiet --no-cfg-coverage --no-cfg-coverage-nightly -- --format pretty"
-            echo 'FW_COV_IGNORE=/rustc/[0-9a-f]+/|/\.cargo/(registry|git)/|/\.rustup/toolchains/|/target/|/libs/|/(tests|examples|benches)/|[/_-]tests\.rs$|/task_integration\.rs$'
+            echo 'FW_COV_IGNORE=/rustc/[0-9a-f]+/|/\.cargo/(registry|git)/|/\.rustup/toolchains/|/target/|/libs/|/(tests|examples|benches)/|[/_-]tests\.rs$|/task_integration\.rs$|/integration_cnc\.rs$'
             # Input of the G-code parser benchmark (perf-bench feature): a slicer output tracked in libs/async-gcode
             echo "PRINTHOR_BENCH_GCODE=$PWD/libs/async-gcode/assets/random_3d_print.gcode"
             # Only the files are written (no gnuplot window)
@@ -146,6 +149,10 @@ jobs:
           for precision in float-point-f32-impl:f32 float-point-f64-impl:f64 fixed-point-i64-impl:i64 fixed-point-128-impl:fp128; do
             cargo llvm-cov --profile release -p printhor-hwa-common --features ${precision%%:*},with-motion,with-all-axis --ignore-filename-regex libs --lcov --output-path lcov.hwa-${precision##*:}.info $TEST_ARGS
           done
+      - name: Coverage of the SD card of hwa-common (on SPI and as a USB disk, and on SDIO)
+        run: |
+          cargo llvm-cov --profile release -p printhor-hwa-common --features float-point-f32-impl,with-sd-card,with-sd-card-usb,sd-card-spi,with-spi --ignore-filename-regex libs --lcov --output-path lcov.hwa-sd-spi.info $TEST_ARGS
+          cargo llvm-cov --profile release -p printhor-hwa-common --features float-point-f32-impl,with-sd-card,sd-card-sdio --ignore-filename-regex libs --lcov --output-path lcov.hwa-sd-sdio.info $TEST_ARGS
       - name: Coverage of the native simulator backend (cartesian, core-xy, anthropomorphic)
         working-directory: hwi-boards/printhor-hwi_native
         run: |
@@ -193,7 +200,9 @@ jobs:
           touch printhor-hwa-common/src/contract.rs
           NUM_EXTRUDERS=2 X_HOME_TO_MAX=true Y_HOME_TO_MAX=true fw_coverage lcov.fw-core-xy-fdm-home-max.info --profile dev --bin printhor --features core-xy-fdm,perf-bench,with-motion-core
           touch printhor-hwa-common/src/contract.rs
-          fw_coverage lcov.fw-anthropomorphic-quad-robot.info --profile dev --workspace --features anthropomorphic-quad-robot,perf-bench
+          # Without the default machine (cartessian-cnc): its cutter compensation brings the arcs, which
+          # exclude the I/J axes of the robot
+          fw_coverage lcov.fw-anthropomorphic-quad-robot.info --profile dev --workspace --no-default-features --features native,anthropomorphic-quad-robot,perf-bench
       # The plotting tools: their unit tests and their whole job, as they are used (a measured run of
       # the binary: no libtest arguments, they would reach it). A first short run with settings out
       # of their defaults, then the default one, so the plots left are those of the default run
@@ -234,7 +243,7 @@ jobs:
       # Quiet merge (no per-file chatter), which also drops its summary: printed explicitly
       - name: Merge the coverage reports
         run: |
-          lcov --quiet --add-tracefile lcov.hwa-f32.info -t hwa-f32 -a lcov.hwa-f64.info -t hwa-f64 -a lcov.hwa-i64.info -t hwa-i64 -a lcov.hwa-fp128.info -t hwa-fp128 -a lcov.hwi-anthropomorphic.info -t t4 -a lcov.hwi-base.info -t t5 -a lcov.hwi-core-xy.info -t t6 -a lcov.fw-anthropomorphic-quad-robot.info -t t7 -a lcov.fw-cartessian-cnc.info -t t8 -a lcov.fw-cartessian-fdm.info -t t9 -a lcov.fw-core-xy-fdm.info -t t10 -a lcov.fw-core-xy-fdm-home-max.info -t t14 -a lcov.s-plot.info -t t11 -a lcov.laser-plot.info -t t12 -a lcov.milling-plot.info -t t13 -o lcov.info
+          lcov --quiet --add-tracefile lcov.hwa-f32.info -t hwa-f32 -a lcov.hwa-f64.info -t hwa-f64 -a lcov.hwa-i64.info -t hwa-i64 -a lcov.hwa-fp128.info -t hwa-fp128 -a lcov.hwa-sd-spi.info -t hwa-sd-spi -a lcov.hwa-sd-sdio.info -t hwa-sd-sdio -a lcov.hwi-anthropomorphic.info -t t4 -a lcov.hwi-base.info -t t5 -a lcov.hwi-core-xy.info -t t6 -a lcov.fw-anthropomorphic-quad-robot.info -t t7 -a lcov.fw-cartessian-cnc.info -t t8 -a lcov.fw-cartessian-fdm.info -t t9 -a lcov.fw-core-xy-fdm.info -t t10 -a lcov.fw-core-xy-fdm-home-max.info -t t14 -a lcov.s-plot.info -t t11 -a lcov.laser-plot.info -t t12 -a lcov.milling-plot.info -t t13 -o lcov.info
           lcov --summary lcov.info
       - name: Upload coverage to Coveralls
         uses: coverallsapp/github-action@v2

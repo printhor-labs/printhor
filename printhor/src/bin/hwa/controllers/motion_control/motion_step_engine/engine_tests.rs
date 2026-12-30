@@ -254,7 +254,7 @@ pub(crate) fn laser_job() -> Vec<StepPlan> {
         ..ToolActions::NONE
     };
     let mut plans = Vec::new();
-    plans.push(StepPlan::marker(0, tools(CutterState::CounterClockwise(80))));
+    plans.push(StepPlan::marker(0, tools(CutterState::CounterClockwise(800))));
     for k in 0..12u32 {
         let mut plan = window(1 + k, 14, &[(x, 9 + k % 4), (y, k % 5)], if k < 6 { x } else { y });
         plan.speed_ratio = Some(400 + 50 * k as u16);
@@ -262,13 +262,13 @@ pub(crate) fn laser_job() -> Vec<StepPlan> {
     }
     // A rapid: the laser off
     plans.push(window(13, 20, &[(x, 20)], CoordSel::empty()));
-    plans.push(StepPlan::marker(14, tools(CutterState::Clockwise(50))));
+    plans.push(StepPlan::marker(14, tools(CutterState::Clockwise(500))));
     for k in 0..6u32 {
         let mut plan = window(15 + k, 16, &[(x, 5), (y, 7)], x | y);
         plan.speed_ratio = Some(1000);
         plans.push(plan);
     }
-    plans.push(StepPlan::marker(21, tools(CutterState::CounterClockwise(30))));
+    plans.push(StepPlan::marker(21, tools(CutterState::CounterClockwise(300))));
     let mut plan = window(22, 30, &[(y, 12)], y);
     plan.speed_ratio = Some(700);
     plans.push(plan);
@@ -582,6 +582,31 @@ fn same_tools<E: TrainEncoder>(stretched: bool) {
 fn the_bsrr_encoder_writes_the_tools_before_the_steps() {
     same_tools::<Mks<false>>(true);
     same_tools::<Mks<true>>(true);
+}
+
+/// The axes of an arc change from a chord to the next (at its extremes, one of them alone): the
+/// drivers already enabled are not enabled again, whose event would hold the steps back
+#[test]
+fn the_drivers_already_enabled_hold_no_step_back() {
+    fn check<E: TrainEncoder>() {
+        let (x, y) = (CoordSel::X, CoordSel::Y);
+        let mut plans = Vec::new();
+        for k in 0..30u32 {
+            let mut plan = window(k, 20, &[(x, 10 * (k % 3)), (y, 19)], x | y);
+            plan.stepper_enable_flags = if k % 3 == 0 { y } else { x | y };
+            plans.push(plan);
+        }
+        let run = engine::<E>(&[plans], u32::MAX, 0);
+        let enabled: Vec<Output> = outputs::<E>(&run.played)
+            .into_iter()
+            .filter(|output| matches!(output, Output::Enable(_)))
+            .collect();
+        assert_eq!(enabled, vec![Output::Enable(y), Output::Enable(x)]);
+        // Once at most: X, enabled while Y already steps
+        assert!(run.stats.stretched <= 1, "{} periods stretched", run.stats.stretched);
+    }
+    check::<Mks<false>>();
+    check::<Mks<true>>();
 }
 
 /// The plans run dry and come back: the train stops at its STOP and starts again

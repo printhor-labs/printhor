@@ -13,10 +13,21 @@ pub mod task_motion_broadcast;
 
 #[cfg(any(test, feature = "integration-test"))]
 pub mod task_integration;
+#[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing"))]
+pub mod task_limits;
+#[cfg(feature = "with-spindle-vfd")]
+pub mod task_vfd;
+#[cfg(feature = "dialect-rs274ngc")]
+pub mod task_door;
+#[cfg(feature = "dialect-rs274ngc")]
+pub mod task_inputs;
 #[cfg(feature = "with-motion-core")]
 pub mod task_motion_core;
 #[cfg(feature = "with-print-job")]
 pub mod task_print_job;
+#[cfg(any(test, feature = "with-sd-card-usb"))]
+#[cfg_attr(not(feature = "with-sd-card-usb"), allow(unused))]
+pub mod task_card_update;
 #[cfg(feature = "with-motion")]
 pub mod task_stepper;
 #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]

@@ -190,23 +190,42 @@ where
         }
     }
 
+    /// Opens a file: its entries, to be closed with [Self::close_path], and its size
+    async fn open_file(
+        &self,
+        path: &str,
+    ) -> Result<(heapless::Vec<hwa::sd_card::EntryRef, MAX_OPENED_ENTRIES>, u32), hwa::sd_card::SDCardError> {
+        // The size is read here, with the card already locked: the users get it without awaiting
+        // while holding the (large) stream
+        self.card
+            .lock()
+            .await
+            .run(|card| {
+                let path = card.open_file_path(path)?;
+                let length = path.last().map_or(0, |entry| card.file_length(*entry).unwrap_or(0));
+                Ok((path, length))
+            })
+            .await
+    }
+
+    #[cfg(any(test, feature = "with-sd-card-usb", all(feature = "with-gcode-params", feature = "with-print-job")))]
+    #[cfg_attr(test, allow(unused))]
+    pub async fn has_file(&self, path: &str) -> bool {
+        match self.open_file(path).await {
+            Ok((mut path, _)) => {
+                self.close_path(&mut path).await;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     pub async fn new_stream(
         &self,
         _file_path: &str,
     ) -> Result<SDCardStream<D, MAX_DIRS, MAX_FILES, MAX_OPENED_ENTRIES>, hwa::sd_card::SDCardError>
     {
-        // The size is read here, with the card already locked: the users get it without awaiting
-        // while holding the (large) stream
-        let opened = self
-            .card
-            .lock()
-            .await
-            .run(|card| {
-                let path = card.open_file_path(_file_path)?;
-                let length = path.last().map_or(0, |entry| card.file_length(*entry).unwrap_or(0));
-                Ok((path, length))
-            })
-            .await;
+        let opened = self.open_file(_file_path).await;
         opened.map(|(path, length)| SDCardStream::new(self.clone(), path, length))
     }
 
@@ -264,6 +283,24 @@ where
         let mut card = self.card.lock().await;
         let _ = card.retain_device().await;
         let result = card.read(_entry, buffer);
+        let _ = card.release_device();
+        result
+    }
+
+    /// Reads a file from a position of it
+    #[cfg(feature = "with-gcode-params")]
+    pub async fn read_at(
+        &mut self,
+        entry: hwa::sd_card::EntryRef,
+        position: u32,
+        buffer: &mut [u8],
+    ) -> Result<usize, hwa::sd_card::SDCardError> {
+        let mut card = self.card.lock().await;
+        let _ = card.retain_device().await;
+        let result = match card.seek(entry, position) {
+            Ok(()) => card.read(entry, buffer),
+            Err(e) => Err(e),
+        };
         let _ = card.release_device();
         result
     }
@@ -439,7 +476,20 @@ pub struct SDCardStream<
     position: u32,
     /// Size of the file in bytes
     length: u32,
+    /// The file is to be read from `position`, and not from where it was left
+    #[cfg(feature = "with-gcode-params")]
+    seek: bool,
     /// Publishes `position` to [crate::hwa::controllers::JOB_PROGRESS] (the stream of the job)
+    track_progress: bool,
+    /// The file it was opened for, while another one is read instead (see [Self::select])
+    #[cfg(feature = "with-gcode-params")]
+    outer: Option<OuterFile<MAX_OPENED_ENTRIES>>,
+}
+
+#[cfg(feature = "with-gcode-params")]
+struct OuterFile<const MAX_OPENED_ENTRIES: usize> {
+    path: heapless::Vec<hwa::sd_card::EntryRef, MAX_OPENED_ENTRIES>,
+    length: u32,
     track_progress: bool,
 }
 
@@ -463,13 +513,72 @@ where
             current_byte_index: 0,
             position: 0,
             length,
+            #[cfg(feature = "with-gcode-params")]
+            seek: false,
             track_progress: false,
+            #[cfg(feature = "with-gcode-params")]
+            outer: None,
         }
+    }
+
+    /// Reads the file `path` from now on (`None`: the one it was opened for), from wherever [Self::rewind]
+    /// says. Whether it could: otherwise it goes on as it was. The first file is not closed meanwhile
+    #[cfg(all(feature = "with-gcode-params", feature = "with-print-job"))]
+    pub async fn select(&mut self, path: Option<&str>) -> bool {
+        let next = match path {
+            Some(path) => match self.card_controller.open_file(path).await {
+                Ok((path, length)) => OuterFile { path, length, track_progress: false },
+                Err(_) => return false,
+            },
+            None => match self.outer.take() {
+                Some(outer) => outer,
+                None => return true,
+            },
+        };
+        let mut last = OuterFile {
+            path: core::mem::replace(&mut self.path, next.path),
+            length: core::mem::replace(&mut self.length, next.length),
+            track_progress: core::mem::replace(&mut self.track_progress, next.track_progress),
+        };
+        (self.bytes_read, self.current_byte_index, self.position, self.seek) = (0, 0, 0, true);
+        if path.is_some() && self.outer.is_none() {
+            self.outer = Some(last);
+        } else {
+            self.card_controller.close_path(&mut last.path).await;
+        }
+        true
+    }
+
+    /// Whether all of the file was read
+    #[cfg(all(feature = "with-gcode-params", feature = "with-print-job"))]
+    pub fn is_whole(&self) -> bool {
+        self.position >= self.length
     }
 
     /// The size of the file in bytes (0 if unknown)
     pub fn length(&self) -> u32 {
         self.length
+    }
+
+    /// The bytes delivered so far
+    #[cfg(feature = "with-gcode-params")]
+    pub fn position(&self) -> u32 {
+        self.position
+    }
+
+    /// Goes on from another position of the file. Within the block read, nothing is read again
+    #[cfg(feature = "with-gcode-params")]
+    pub fn rewind(&mut self, position: u32) {
+        let block = self.position.wrapping_sub(u32::from(self.current_byte_index));
+        match position.checked_sub(block).and_then(|at| u16::try_from(at).ok()) {
+            Some(at) if at <= self.bytes_read => self.current_byte_index = at,
+            _ => {
+                self.bytes_read = 0;
+                self.current_byte_index = 0;
+                self.seek = true;
+            }
+        }
+        self.position = position;
     }
 
     /// From now on, the position is published as the job progress
@@ -505,6 +614,8 @@ where
         SDCardStreamCloser {
             card_controller: self.card_controller,
             path: self.path,
+            #[cfg(feature = "with-gcode-params")]
+            outer: self.outer.map(|outer| outer.path),
         }
     }
 }
@@ -520,6 +631,8 @@ pub struct SDCardStreamCloser<
 {
     card_controller: GenericSDCardController<D, MAX_DIRS, MAX_FILES, MAX_OPENED_ENTRIES>,
     path: heapless::Vec<hwa::sd_card::EntryRef, MAX_OPENED_ENTRIES>,
+    #[cfg(feature = "with-gcode-params")]
+    outer: Option<heapless::Vec<hwa::sd_card::EntryRef, MAX_OPENED_ENTRIES>>,
 }
 
 impl<D, const MAX_DIRS: usize, const MAX_FILES: usize, const MAX_OPENED_ENTRIES: usize>
@@ -530,6 +643,10 @@ where
     /// Releases the opened entries of the path
     pub async fn close(mut self) {
         self.card_controller.close_path(&mut self.path).await;
+        #[cfg(feature = "with-gcode-params")]
+        if let Some(path) = &mut self.outer {
+            self.card_controller.close_path(path).await;
+        }
     }
 }
 
@@ -551,6 +668,13 @@ where
             self.bytes_read = 0;
             let result = match self.path.last() {
                 None => Err(hwa::sd_card::SDCardError::NotFound),
+                #[cfg(feature = "with-gcode-params")]
+                Some(entry) if core::mem::take(&mut self.seek) => {
+                    // By whole blocks of the card
+                    let within = self.position % BSIZE as u32;
+                    self.current_byte_index = within as u16;
+                    self.card_controller.read_at(*entry, self.position - within, &mut self.buffer).await
+                }
                 Some(entry) => self.card_controller.read(*entry, &mut self.buffer).await,
             };
             match result {
@@ -561,9 +685,9 @@ where
                             String::from_utf8_lossy(&self.buffer[..bytes_read]).into_owned();
                     }
                     self.bytes_read = bytes_read as u16;
-                    if bytes_read > 0 {
+                    if self.current_byte_index < self.bytes_read {
                         let byte = self.buffer[self.current_byte_index as usize];
-                        self.current_byte_index = 1;
+                        self.current_byte_index += 1;
                         self.advance();
                         Some(Ok(byte))
                     } else {

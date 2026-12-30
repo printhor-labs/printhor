@@ -568,7 +568,16 @@ pub struct Memory {
     pub ram_size: u32,
 }
 
+/// Where the external RAM of the microprocessors starts (the DDR of the STM32MP13)
+const DDR_START: u32 = 0xC000_0000;
+
 impl Memory {
+    /// Whether the firmware runs from the RAM, where a boot loader puts it (the Odyssey): the
+    /// "flash" is then what the boot loader stores it in, and the whole firmware takes RAM too
+    pub fn runs_from_ram(&self) -> bool {
+        self.flash_base >= DDR_START
+    }
+
     pub fn app_base(&self) -> u32 {
         self.flash_base + self.app_offset
     }
@@ -649,6 +658,22 @@ pub enum FlashMethod {
         chip: String,
         /// Command line to run on a computer with probe-rs
         command: String,
+    },
+    /// The board installs a package that a tool of its own makes from the ELF, on a computer (the
+    /// Odyssey: `odyssey.py`, the boot loader and the firmware in a `PRINTHOR.IMG`)
+    HostTool {
+        /// The tool (e.g. `odyssey.py`)
+        tool: String,
+        /// Where the tool comes from
+        url: String,
+        /// Command line to try the firmware from the RAM, without installing it
+        run_command: String,
+        /// Command line to make the package from the ELF (`printhor`)
+        package_command: String,
+        /// The package the board installs from its SD card
+        file_name: String,
+        /// Renamed to this once installed (informative)
+        renamed_to: String,
     },
     /// Espressif serial bootloader (esptool over Web Serial)
     Esptool { chip: String },

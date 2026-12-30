@@ -553,7 +553,7 @@ async fn host_requests_are_deferred_until_the_target_is_reached() {
 #[futures_test::test]
 async fn a_wait_is_broken_with_the_target_kept() {
     let (mut h, defer_channel, _) = heater(0);
-    let host = CommChannel::SerialPort2;
+    let host = CommChannel::SerialPort1;
     // Nothing waits: nothing answered
     h.break_wait().await;
     assert!(defer_channel.try_receive().is_err());

@@ -59,6 +59,8 @@ with-motion-core-xy-kinematics = ["printhor-hwa-common/with-motion-core-xy-kinem
 with-motion-anthropomorphic-kinematics = ["printhor-hwa-common/with-motion-anthropomorphic-kinematics"]
 with-probe = ["printhor-hwa-common/with-probe"]
 with-sd-card = ["printhor-hwa-common/with-sd-card"]
+# The SD card as a USB disk of the host, next to the serial port (V3.1)
+with-sd-card-usb = ["with-sd-card", "with-serial-usb", "printhor-hwa-common/with-sd-card-usb"]
 with-fan-layer = ["printhor-hwa-common/with-fan-layer"]
 with-fan-extra-1 = ["printhor-hwa-common/with-fan-extra-1"]
 # The coolant output (M7/M8/M9), see README.md
@@ -134,7 +136,7 @@ embassy-futures = { version = "0.1.2", default-features = false, optional = true
 
 printhor-hwa-common = { version = "0.2.0", default-features = false, features = [], path = "../../printhor-hwa-common" }
 printhor-hwa-utils = { version = "0.2.0", default-features = false, features = [], path = "../../printhor-hwa-utils" }
-async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../../libs/async-gcode", default-features = false, features=["parse-checksum", "parse-trailing-comment", "optional-value", "string-value"] }
+async-gcode = { package = "printhor-async-gcode", version = "0.6.1", path = "../../libs/async-gcode", default-features = false, features=["parse-checksum", "parse-trailing-comment", "optional-value", "string-value"] }
 
 embedded-io-async = { version = "0.7.0", default-features = false, optional = true, features = [] }
 

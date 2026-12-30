@@ -25,7 +25,9 @@ These development boards have a built-in ST-LINK (SWD) probe, so probe-rs can fl
 https://os.mbed.com/platforms/ST-Nucleo-F410RB/
 
 Please note that this board is very limited in terms of flash and memory (32kB SRAM, 128kB flash): the firmware only fits
-when it is optimized for size, with the `release-opt` profile. As of 0.1.0, a CNC with the motion chaining (the command
+when it is optimized for size, with the `release-opt` profile. The `cartessian-cnc` profile does not fit:
+its G-code dialect (`dialect-rs274ngc`, `with-gcode-params`) is over by more than 6 kB even without the motion chaining, so the command below lists the features
+of the profile without it (the G-code is the RepRap one, see `doc/GCODE_DIALECTS.md`). As of 0.1.0, a CNC with the motion chaining (the command
 below) takes about 103kB of flash. An FDM printer (motion, homing, X/Y/Z/E, hot-end and hot-bed; `cartessian-fdm` does not
 build here: it brings the layer fan, which has no timer on this MCU) takes about 116kB, and 128kB with the motion
 chaining (`with-motion-chaining`): it fits, with almost nothing to spare.
@@ -50,7 +52,7 @@ cargo install flip-link
 ```
 
 ```shell
-RUST_BACKTRACE=0 RUSTFLAGS='--cfg board="nucleo64-f410rb"' cargo run --profile release-opt --no-default-features --features nucleo64-f410rb_base,cartessian-cnc,with-motion-chaining --target thumbv7em-none-eabihf --bin printhor
+RUST_BACKTRACE=0 RUSTFLAGS='--cfg board="nucleo64-f410rb"' cargo run --profile release-opt --no-default-features --features nucleo64-f410rb_base,with-motion,with-motion-stepper,with-motion-cartessian-kinematics,with-homing,with-x-axis,with-y-axis,with-z-axis,with-laser-or-spindle,with-motion-chaining --target thumbv7em-none-eabihf --bin printhor
 ```
 
 ### nucleo-l476rg
@@ -62,6 +64,20 @@ This one is a bit slower, but it has much more RAM and flash (128kB SRAM, 1MB fl
 DEFMT_LOG=info RUST_BACKTRACE=0 RUSTFLAGS='--cfg board="nucleo64-l476rg"' cargo run --release --no-default-features --features nucleo64-l476rg_base,cartessian-cnc,with-defmt --target thumbv7em-none-eabihf --bin printhor
 ```
 
+
+### Control inputs (`dialect-rs274ngc`)
+
+The inputs of the CNC shield, switches to GND pulled up inside: `Hold` (Arduino A1: PA1) is the safety door,
+`Abort` (A0: PA0) the reset and `Resume` (A2: PA4) the cycle start. `CONTROL_INPUT_<n>_ROLE` (1 to 3, in that
+order) changes what each one does, and `CONTROL_INPUT_<n>_INVERTED=true` is for a switch closed at rest.
+`Resume` is not available with `with-ps-on`, which uses its pin. See
+[GCODE_DIALECTS.md](../../doc/GCODE_DIALECTS.md#control-inputs).
+
+### Spindle (`with-laser-or-spindle`)
+
+Besides its PWM (PC9 on the L476RG, PA11 on the F410RB), the outputs of the CNC shield: `SpnEn` (Arduino D12: PA6),
+high while it is on, and `SpnDir` (D13: PA5, also the green LED of the Nucleo), high counter-clockwise (`M4`), only
+with a spindle (`$32=0`). See [GCODE_DIALECTS.md](../../doc/GCODE_DIALECTS.md#spindle).
 
 ### Coolant (`with-coolant`)
 

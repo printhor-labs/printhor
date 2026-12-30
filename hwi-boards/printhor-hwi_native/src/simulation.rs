@@ -29,6 +29,10 @@
 
 use std::sync::Mutex;
 
+/// The inverter of the spindle (`with-spindle-vfd`)
+#[cfg(feature = "with-spindle-vfd")]
+pub use crate::board::mocked_peripherals::mocked_vfd as spindle_drive;
+
 /// The axes with a simulated end-stop
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
@@ -264,6 +268,8 @@ struct Machine {
     /// How far below the trigger of the probe the bed is (Z steps, see [configure_probe_below]).
     /// `None`: the probe offset of the board contract
     probe_below: Option<i64>,
+    /// An object the probe touches (see [configure_probe_object])
+    probe_object: Option<[[i64; 2]; 3]>,
 }
 
 /// The height of the bed (Z steps) under the head at X, Y (steps from the end-stops)
@@ -296,6 +302,7 @@ impl Machine {
             bed: None,
             stuck: [false; NUM_AXES],
             probe_below: None,
+            probe_object: None,
         }
     }
 
@@ -493,6 +500,45 @@ pub fn configure_bed(surface: Option<BedSurface>) {
     machine().bed = surface;
 }
 
+/// Puts an object in the machine, its corners in head steps (`[min, max]` of X, Y, Z): the probe input
+/// (the Z end-stop) is active with the head in it. It stops nothing. `None`: none
+pub fn configure_probe_object(corners: Option<[[i64; 2]; 3]>) {
+    machine().probe_object = corners;
+}
+
+/// The enable (bit 0) and direction (bit 1, counter-clockwise) outputs of the spindle
+static SPINDLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_spindle(on: bool, reversed: bool) {
+    let direction = match on {
+        true => (reversed as u8) << 1,
+        false => SPINDLE.load(std::sync::atomic::Ordering::Relaxed) & 0b10,
+    };
+    SPINDLE.store(on as u8 | direction, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the spindle is enabled, and whether it turns counter-clockwise
+pub fn spindle() -> (bool, bool) {
+    let outputs = SPINDLE.load(std::sync::atomic::Ordering::Relaxed);
+    (outputs & 0b01 != 0, outputs & 0b10 != 0)
+}
+
+static CONTROL_INPUTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Closes (or opens) the switch of a control input, from 1
+pub fn configure_control_input(input: u8, closed: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let bit = 1 << (input - 1);
+    match closed {
+        true => CONTROL_INPUTS.fetch_or(bit, Relaxed),
+        false => CONTROL_INPUTS.fetch_and(!bit, Relaxed),
+    };
+}
+
+pub fn control_inputs() -> u8 {
+    CONTROL_INPUTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Keeps the end-stop of `axis` pressed wherever the head is (`stuck`): a switch stuck, or the head
 /// on another switch of its pin (e.g. the one at the other end of the axis). Until released
 pub fn configure_stuck_end_stop(axis: Axis, stuck: bool) {
@@ -509,6 +555,14 @@ pub fn end_stop_active(axis: Axis) -> bool {
     let m = machine();
     if m.stuck[axis as usize] {
         return true;
+    }
+    if let (2, Some(object)) = (axis as usize, m.probe_object) {
+        let at = motors_to_head(m.motors);
+        #[cfg(feature = "with-motion-core-xy-kinematics")]
+        let at = [at[0] / 2, at[1] / 2, at[2]];
+        if at.iter().zip(object).all(|(at, [min, max])| (min..=max).contains(at)) {
+            return true;
+        }
     }
     let head = motors_to_head(m.motors)[axis as usize];
     // The Z end-stop (the probe) touches the bed under the head

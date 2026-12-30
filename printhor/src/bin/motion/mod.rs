@@ -17,6 +17,9 @@ mod segment_sampling;
 /// Feed hold (GRBL's `!`, resumed by `~`: feature `grbl-compat`)
 #[cfg(feature = "grbl-compat")]
 pub mod feed_hold;
+/// The real-time overrides (GRBL's bytes `0x90` to `0x9D`)
+#[cfg(feature = "grbl-compat")]
+pub mod overrides;
 /// On-target benchmarks (M801)
 #[cfg(feature = "mcu-bench")]
 pub mod mcu_bench;

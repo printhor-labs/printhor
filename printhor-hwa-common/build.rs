@@ -13,6 +13,11 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(real_float)");
     println!("cargo::rustc-check-cfg=cfg(real_backend, values(\"f32\", \"f64\", \"i64\", \"fp128\"))");
     let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
+    // The second serial port is of a host, not of the inverter of the spindle (`with-spindle-vfd`)
+    println!("cargo::rustc-check-cfg=cfg(host_port_2)");
+    if feature("WITH_SERIAL_PORT_2") && !feature("WITH_SPINDLE_VFD") {
+        println!("cargo::rustc-cfg=host_port_2");
+    }
     let backend = if feature("FIXED_POINT_128_IMPL") {
         "fp128"
     } else if feature("FLOAT_POINT_F64_IMPL") {

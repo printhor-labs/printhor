@@ -1065,8 +1065,8 @@ cfg_if::cfg_if! {
         );
         #[cfg(multi_extruder)]
         compile_error!("step-engine-dma: one extruder only (the step engine drives one E motor)");
-        #[cfg(not(feature = "mks_robin_nano_v3_1"))]
-        compile_error!("step-engine-dma: only the SKR Mini E3 V3 (its step streams) and the MKS Robin Nano V3.1 have a step engine so far");
+        #[cfg(not(any(feature = "mks_robin_nano_v3_1", feature = "odyssey_stm32mp135d")))]
+        compile_error!("step-engine-dma: only the SKR Mini E3 V3, the MKS Robin Nano and the Odyssey have a step engine so far");
 
         /// The renderer of [STEP_DRIVER], reached by the engine's interrupt only
         struct EngineCell(core::cell::UnsafeCell<StepEngine<EngineHw>>);

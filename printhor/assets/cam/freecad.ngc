@@ -1,0 +1,30 @@
+(In the style of the grbl and linuxcnc posts of FreeCAD)
+(Begin preamble)
+G17 G54 G40 G49 G80 G90
+G21
+(Begin operation: Fixture)
+(Path: Fixture)
+G54
+(Finish operation: Fixture)
+(Begin operation: 5mm Endmill)
+(Begin toolchange)
+M5
+M6 T1 G43 H1
+M3 S7000
+(Finish operation: 5mm Endmill)
+(Begin operation: Profile)
+(Compensated Tool Path. Diameter: 5.0)
+G0 Z8.000
+G0 X-1.768 Y51.768
+G0 Z6.000
+G1 X-1.768 Y51.768 Z-1.000 F300.000
+G2 X0.000 Y52.500 Z-1.000 I1.768 J-1.768 K0.000 F800.000
+G1 X50.000 Y52.500 Z-1.000 F800.000
+G2 X52.500 Y50.000 Z-1.000 I0.000 J-2.500 K0.000 F800.000
+G1 X52.500 Y0.000 Z-1.000 F800.000
+G0 Z8.000
+(Finish operation: Profile)
+(Begin postamble)
+M05
+G17 G54 G90 G80 G40
+M2
