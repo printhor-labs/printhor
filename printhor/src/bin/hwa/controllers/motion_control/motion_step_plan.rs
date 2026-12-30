@@ -557,8 +557,9 @@ impl StepPlan {
     /// As [Self::next] (the same steps), and where in the tick each motor stepped, for the step
     /// engine to play them there: `at[m]` for the motor of `CoordSel` bit `m + 2` (E, X, Y, Z),
     /// written for the motors that step only. In 2⁻[SUBTICK_BITS] of a tick before its end, when
-    /// the phase crossed the step (see [ChannelStatus::fraction]); the steps due before the tick
-    /// (a window stretched to emit them) at its start
+    /// the phase crossed the step (see [ChannelStatus::fraction]). Without a crossing: the last step
+    /// of the window in its last tick is due as it ends (the rounding of the DDA left it short), at
+    /// the end of the tick; those the window is behind with, at the start
     #[cfg(any(feature = "step-engine-dma", test))]
     #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
     #[inline]
@@ -583,6 +584,7 @@ impl StepPlan {
                 }
             }
         } else {
+            let last_tick = self.ref_time_us - self.interval_width < step_width;
             for lane in lanes.iter_mut() {
                 let rate = lane.dda.rate;
                 let carry = lane.dda.tick();
@@ -593,6 +595,7 @@ impl StepPlan {
                     if let Some(slot) = at.get_mut(motor) {
                         *slot = match carry {
                             true => lane.dda.fraction(rate),
+                            false if last_tick && lane.remaining == 0 => 0,
                             false => ((1u32 << SUBTICK_BITS) - 1) as u8,
                         };
                     }
@@ -677,6 +680,37 @@ mod tests {
             }
         }
         assert_eq!(steps, 10);
+    }
+
+    /// The last step of a window due as it ends, that the rounding leaves short of its crossing: at
+    /// the end of the last tick, not at its start. With more steps pending the window is behind:
+    /// at the start of the tick
+    #[cfg(feature = "with-x-axis")]
+    #[test]
+    fn a_step_short_of_its_crossing_steps_as_the_window_ends() {
+        for (steps, due) in [(1u32, 0u8), (2, (1 << SUBTICK_BITS) - 1)] {
+            let mut mt = MultiTimer::new();
+            mt.set_displace_width(100);
+            // From half a step, the other half in 10 ticks: rounded down, 8 short of 2³²
+            mt.set_channel_dda(CoordSel::X, Some((DDA_HALF, DDA_HALF / 10, 0)));
+            let mut count: TVector<u32> = TVector::new();
+            count.set_coord(CoordSel::X, Some(steps));
+            mt.set_max_count(&count);
+            let mut plan = StepPlan::from(
+                0,
+                #[cfg(feature = "with-motion-broadcast")]
+                hwa::MotionDelta::new(),
+                mt,
+                CoordSel::X,
+                CoordSel::X,
+            );
+            let mut at = [u8::MAX; 4];
+            for _ in 0..9 {
+                assert_eq!(plan.next_timed(10, &mut at), Some(CoordSel::empty()));
+            }
+            assert_eq!(plan.next_timed(10, &mut at), Some(CoordSel::X));
+            assert_eq!(at[1], due, "{} steps pending", steps);
+        }
     }
 
     /// A window carrying more steps than ticks keeps reporting pending steps after its nominal

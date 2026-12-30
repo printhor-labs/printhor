@@ -52,7 +52,7 @@ fn grbl_replies_cfg() {
 /// The step engine of the board (`step-engine-dma`): `cfg(step_streams)`, a stream of step times
 /// per motor on timers that run free (the SKR Mini E3 V3, the MKS Robin Nano V1.2);
 /// `cfg(step_train)`, a ring of periods played by a timer and DMA streams to the ports (the MKS
-/// Robin Nano V3.1)
+/// Robin Nano V3.1, the Odyssey)
 fn step_engine_cfg() {
     println!("cargo::rustc-check-cfg=cfg(step_streams)");
     println!("cargo::rustc-check-cfg=cfg(step_train)");
@@ -168,6 +168,16 @@ fn main() {
             }
             println!("cargo:rustc-link-arg-bins=--nmagic");
             println!("cargo:rustc-link-arg-bins=-Tlink.x");
+        }
+        else if #[cfg(feature="odyssey_stm32mp135d")] {
+            // The DDR of the board, and the linker script of its runtime (not cortex-m-rt's)
+            let memory_x_path = board_memory_x("DEP_PRINTHOR_HWI_ODYSSEY_MEMORY_X");
+            let link_x_path = board_memory_x("DEP_PRINTHOR_HWI_ODYSSEY_LINK_X");
+            println!("cargo:rustc-link-search={}", memory_x_path.parent().unwrap().display());
+            println!("cargo:rerun-if-changed={}", memory_x_path.display());
+            println!("cargo:rerun-if-changed={}", link_x_path.display());
+            println!("cargo:rustc-link-arg-bins=--nmagic");
+            println!("cargo:rustc-link-arg-bins=-T{}", link_x_path.display());
         }
         else {
             //compile_error!("No board set");

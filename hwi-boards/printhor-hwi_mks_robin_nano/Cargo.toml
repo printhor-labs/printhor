@@ -59,6 +59,8 @@ with-motion-core-xy-kinematics = ["printhor-hwa-common/with-motion-core-xy-kinem
 with-motion-anthropomorphic-kinematics = ["printhor-hwa-common/with-motion-anthropomorphic-kinematics"]
 with-probe = ["printhor-hwa-common/with-probe"]
 with-sd-card = ["printhor-hwa-common/with-sd-card"]
+# The SD card as a USB disk of the host, next to the serial port (V3.1)
+with-sd-card-usb = ["with-sd-card", "with-serial-usb", "printhor-hwa-common/with-sd-card-usb"]
 with-fan-layer = ["printhor-hwa-common/with-fan-layer"]
 with-fan-extra-1 = ["printhor-hwa-common/with-fan-extra-1"]
 # The coolant output (M7/M8/M9), see README.md

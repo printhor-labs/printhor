@@ -16,6 +16,9 @@ cfg_if::cfg_if! {
     else if #[cfg(any(feature="rp-2040", feature="skr_pico_v1"))] {
         pub use printhor_hwi_rp_2040::*;
     }
+    else if #[cfg(feature="odyssey_stm32mp135d")] {
+        pub use printhor_hwi_odyssey::*;
+    }
     else if #[cfg(feature="native")] {
         pub use printhor_hwi_native::*;
     }

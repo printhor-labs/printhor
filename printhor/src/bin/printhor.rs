@@ -43,7 +43,9 @@ use math::{Real, TVector};
 //noinspection RsUnresolvedReference
 ///! Program entry point
 #[cfg(not(feature = "wasm"))]
-#[embassy_executor::main]
+#[cfg_attr(not(feature = "odyssey_stm32mp135d"), embassy_executor::main)]
+// The start-up code of the Cortex-A7 calls the symbol `main`, and the executors are those of its HAL
+#[cfg_attr(feature = "odyssey_stm32mp135d", embassy_executor::main(entry = "unsafe(no_mangle)", executor = "printhor_hwi_odyssey::Executor"))]
 async fn main(spawner: embassy_executor::Spawner) {
     printhor_main(spawner, true).await;
 }
@@ -916,6 +918,12 @@ async fn init_controllers_and_spawn_tasks(
     spawn_task(spawner, "safety door task", tasks::task_door::task_door(processor.clone()));
     #[cfg(feature = "dialect-rs274ngc")]
     spawn_task(spawner, "control inputs task", tasks::task_inputs::task_inputs(processor.clone()));
+
+    #[cfg(feature = "with-sd-card-usb")]
+    spawn_task(spawner, "card update task", tasks::task_card_update::task_card_update(
+        processor.clone(),
+        sd_card_controller.clone(),
+    ));
 
     #[cfg(feature = "with-spindle-vfd")]
     spawn_task(spawner, "spindle drive task", tasks::task_vfd::task_vfd(

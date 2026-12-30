@@ -85,6 +85,32 @@ pub(crate) mod serial_usb {
             }
         }
 
+        /// As [Self::spawn], with the SD card as a disk next to the port. `builder`: that of the device,
+        /// taken from it before [Self::split]
+        #[cfg(feature = "with-sd-card-usb")]
+        pub fn spawn_with_disk(
+            builder: Option<embassy_usb::Builder<'static, SerialUsbDriver>>,
+            spawner: embassy_executor::Spawner,
+            card: super::usb_disk::Card,
+        ) {
+            use super::usb_disk::{BUFFER, usb_disk_task};
+            use hwa::sd_card_usb::{Control, MassStorage, Suspension};
+            let Some(mut builder) = builder else { return };
+            type DiskBufferType = [u8; BUFFER];
+            let buffer = hwa::make_static_ref!("UsbDiskBuffer", DiskBufferType, [0; BUFFER]);
+            let (storage, control) = MassStorage::new(&mut builder, buffer);
+            builder.handler(hwa::make_static_ref!("UsbDiskControl", Control, control));
+            builder.handler(hwa::make_static_ref!("UsbSuspension", Suspension, Suspension));
+            match (usb_task(builder.build()), usb_disk_task(storage, card)) {
+                (Ok(usb), Ok(disk)) => {
+                    spawner.spawn(usb);
+                    spawner.spawn(disk);
+                }
+                _ => hwa::raise_init_failure("USB task"),
+            }
+        }
+
+        #[cfg(not(feature = "with-sd-card-usb"))]
         pub fn spawn(&mut self, spawner: embassy_executor::Spawner) {
             self.builder
                 .take()
@@ -660,5 +686,29 @@ pub mod laser {
         {
             self.configure(period.into());
         }
+    }
+}
+
+/// The SD card as a USB disk of the host
+#[cfg(feature = "with-sd-card-usb")]
+pub mod usb_disk {
+    use super::super::{device, types};
+    use hwa::sd_card_usb::{BLOCK, MassStorage, UsbCard};
+    use printhor_hwa_common as hwa;
+
+    /// What goes at once to the card: the rest of the firmware waits for no more than this (~1 ms)
+    pub const BUFFER: usize = 4 * BLOCK;
+
+    pub type Adapter = hwa::sd_card_spi::SPIAdapter<types::Spi1MutexStrategyType, device::SpiCardCSPin>;
+    pub type Card = UsbCard<&'static Adapter>;
+
+    /// The files the boot loader of the board installs
+    pub fn card(adapter: &'static Adapter) -> Card {
+        UsbCard::new(adapter, &["FIRMWARE.BIN"])
+    }
+
+    #[embassy_executor::task(pool_size = 1)]
+    pub async fn usb_disk_task(storage: MassStorage<'static, device::SerialUsbDriver, 64>, card: Card) -> ! {
+        hwa::sd_card_usb::run(storage, card).await
     }
 }

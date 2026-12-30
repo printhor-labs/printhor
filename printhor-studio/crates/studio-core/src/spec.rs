@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::catalog::{AXES, Board, Catalog, FIRMWARE_CRATE, Param, ParamKind, ParamValue, Profile};
+use crate::catalog::{AXES, Board, Catalog, FIRMWARE_CRATE, FlashMethod, Param, ParamKind, ParamValue, Profile};
 use crate::features::{self, FeatureError, ResolvedFeatures};
 use crate::machine::Purpose;
 
@@ -910,6 +910,16 @@ impl<'a> ResolvedSpec<'a> {
             format!("# {}", crate::t!("The binary image (rust-objcopy: rustup component add llvm-tools, cargo install cargo-binutils)")),
             format!("rust-objcopy -O binary {elf} firmware.bin"),
         ];
+        if let Some(FlashMethod::HostTool { tool, package_command, file_name, .. }) =
+            self.board.flash.iter().find(|m| matches!(m, FlashMethod::HostTool { .. }))
+        {
+            // The package takes the ELF, not the binary image
+            return [
+                format!("# {}", crate::t!("{file}: the package the board installs from its SD card ({tool}: see the Flash step)", file = file_name, tool = tool)),
+                package_command.replace(" printhor ", &format!(" {elf} ")),
+            ]
+            .join("\n");
+        }
         let Some(image) = self.sd_image() else { return lines.join("\n") };
         match image.encryption {
             Some(crate::catalog::SdEncryption::Mks) => {

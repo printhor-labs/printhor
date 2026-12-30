@@ -375,7 +375,7 @@ pub const PANELS: &[Panel] = &[
                 notes: &[],
             },
         ],
-        scalars: &["HOT_END_FAN_TEMP", "HOT_END_FAN_POWER", "FAN_LAYER_FULL_POWER_SPEED_PS"],
+        scalars: &["HEATER_PWM_FREQUENCY", "HOT_END_FAN_TEMP", "HOT_END_FAN_POWER", "FAN_LAYER_FULL_POWER_SPEED_PS"],
     },
     Panel {
         id: "extrusion",

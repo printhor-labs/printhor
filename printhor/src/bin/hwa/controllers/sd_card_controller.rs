@@ -208,7 +208,8 @@ where
             .await
     }
 
-    #[cfg(all(feature = "with-gcode-params", feature = "with-print-job"))]
+    #[cfg(any(test, feature = "with-sd-card-usb", all(feature = "with-gcode-params", feature = "with-print-job")))]
+    #[cfg_attr(test, allow(unused))]
     pub async fn has_file(&self, path: &str) -> bool {
         match self.open_file(path).await {
             Ok((mut path, _)) => {

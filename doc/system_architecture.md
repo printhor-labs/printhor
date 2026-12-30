@@ -237,12 +237,12 @@ print job open, printing or paused; a heater on, as while waiting to heat) and n
 a released motor turns freely and, powered again, snaps to a position in phase with its driver, a
 multiple of 4 full steps away if it was turned (a gantry on two Z motors tilts so). `M84`/`M18`
 release every motor and forget the homing. The frequencies are a trade-off between the step timing precision and the CPU load:
-each board documents its measurements (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md` in the board
-directories).
+each board documents its measurements (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md`, `Odyssey_perf.md`
+in the board directories).
 
 ## Dual core (`with-motion-core`)
 
-Only on the BTT SKR Pico V1.0 (RP2040), where it is the default of the profiles. The motion runs on
+On the BTT SKR Pico V1.0 (RP2040; the Odyssey, below, has a single core), where it is the default of the profiles. The motion runs on
 core 1 and the rest on core 0 (`tasks/task_motion_core.rs`):
 
 - **Core 1**: the motion queue (throughput slowdown, corner projections, look-ahead chaining), the
@@ -262,3 +262,7 @@ core 1 and the rest on core 0 (`tasks/task_motion_core.rs`):
 
 The measurements and the trade-offs are in the
 [SKR Pico README](../hwi-boards/printhor-hwi_rp_2040/README.md#dual-core-with-motion-core).
+
+The Odyssey has a single core and uses the same split: its "motion core" is an executor of a higher
+priority, run by a software interrupt, that preempts the main one. There is no heartbeat: stuck, it would
+leave no time to the main executor, which feeds the watchdog.

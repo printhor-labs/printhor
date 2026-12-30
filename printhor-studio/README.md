@@ -247,6 +247,9 @@ with-hot-end,with-hot-bed,with-fan-layer,with-motion-cartessian-kinematics,...
   serial port" is on (UART adapters, the ST-Link virtual COM port of a Nucleo).
 - RP2040 boards: "Reboot into BOOTSEL" asks a running printhor (WebUSB, its Pico SDK reset
   interface) to restart in its UF2 boot loader, so no button needs pressing.
+- The Odyssey (STM32MP135D) has no flash: it installs a package with its boot loader, made from the ELF by
+  `odyssey.py` (of [embassy-stm32mp13](https://github.com/printhor-labs/embassy-stm32mp13)). The Flash step gives the
+  commands; the app does not make the package itself.
 - The "update available" banner waits while a serial session is open.
 
 ## Building the firmware

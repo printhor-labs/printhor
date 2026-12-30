@@ -256,7 +256,7 @@ pub struct StepPlanExecutor {
     /// The waker registration for waking up tasks.
     waker: WakerRegistration,
 
-    /// Flags indicating the current enabled stepper channels.
+    /// The stepper channels enabled by the windows since [SoftTimer::reset].
     current_stepper_enable_flags: hwa::CoordSel,
 
     /// Flags indicating the current forward direction stepper channels.
@@ -479,9 +479,14 @@ impl StepPlanExecutor {
             let tool_delay_us = plan.tool_delay_us;
             #[cfg(feature = "with-fan-layer")]
             let fan_speed_ratio = plan.fan_speed_ratio;
-            if self.current_stepper_enable_flags != enable {
-                self.output(Output::Enable(enable));
-                self.current_stepper_enable_flags = enable;
+            // Only the drivers not enabled yet: a window never disables any (what does, forgets them:
+            // [SoftTimer::reset]). The axes of the windows change along an arc, and an output between
+            // two steps too close to it holds the second one back (see `motion_step_engine`)
+            let newly_enabled = enable.difference(self.current_stepper_enable_flags);
+            if !newly_enabled.is_empty() {
+                self.output(Output::Enable(newly_enabled));
+                self.current_stepper_enable_flags =
+                    self.current_stepper_enable_flags.difference(hwa::CoordSel::UNSET).union(enable);
             }
             if self.current_stepper_dir_fwd_flags != dir_fwd {
                 self.output(Output::Direction(dir_fwd, dir_mask));
@@ -1601,8 +1606,8 @@ impl SoftTimer {
     /// applies both again.
     ///
     /// It must be called whenever the drivers are enabled, disabled or redirected outside the
-    /// executor (park, `M84`, emergency stop...). Otherwise a plan with the same flags as the
-    /// previous one would skip enabling its drivers and step disabled ones.
+    /// executor (park, `M84`, emergency stop...). Otherwise a plan of drivers enabled before would
+    /// skip enabling them and step disabled ones.
     ///
     /// # Example
     ///

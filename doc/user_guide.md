@@ -25,6 +25,7 @@ or flashes a published one ("Use a prebuilt firmware").
 | MKS Robin Nano V1.2 | `mks_robin_nano_v1_2_fdm` | `Robin_nano35.bin` / `Robin_nano43.bin` / `Robin_nano.bin` (no display) on the SD card (behind the MKS bootloader, at `0x08007000`, encrypted as Marlin's), or `probe-rs` | [README](../hwi-boards/printhor-hwi_mks_robin_nano/README.md#mks-robin-nano-v12) |
 | BTT SKR Pico V1.0 | `skr_pico_v1_fdm` | USB, no probe: `flash-picotool.sh` (BOOTSEL by hand only the first time) | [README](../hwi-boards/printhor-hwi_rp_2040/README.md#btt-skr-pico-v10) |
 | Nucleo-64 F410RB / L476RG + CNC Shield | `nucleo64-f410rb_base` / `nucleo64-l476rg_base` + a machine profile (e.g. `cartessian-cnc`) | `cargo run` through the on-board ST-LINK (`probe-rs`) | [README](../hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/README.md) |
+| Seeed ODYSSEY-STM32MP135D | `odyssey_stm32mp135d_fdm`, or `odyssey_stm32mp135d_base` + a machine profile | USB, no probe: `odyssey.py run` (into the RAM), or `PRINTHOR.IMG` on the SD card | [README](../hwi-boards/printhor-hwi_odyssey/README.md) |
 | Raspberry Pi Pico | `rp-2040_base` | As the SKR Pico | [README](../hwi-boards/printhor-hwi_rp_2040/README.md) |
 
 For instance, the SD card image of an SKR Mini E3 V3.0 as an FDM printer, with the look-ahead
@@ -241,6 +242,7 @@ on dense curves the throughput slowdown lowers the speed so that the motion stay
 measured on each board are in its `*_perf.md` (e.g.
 [SKR_perf.md](../hwi-boards/printhor-hwi_skr_mini_e3/SKR_perf.md),
 [MKS_perf.md](../hwi-boards/printhor-hwi_mks_robin_nano/MKS_perf.md),
+[Odyssey_perf.md](../hwi-boards/printhor-hwi_odyssey/Odyssey_perf.md),
 [SKR_PICO_perf.md](../hwi-boards/printhor-hwi_rp_2040/SKR_PICO_perf.md)).
 
 **A build-time change has no effect**. Cargo does not track the environment variables of

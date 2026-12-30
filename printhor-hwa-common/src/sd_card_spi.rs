@@ -89,6 +89,9 @@ where
     /// The accesses are refused (see [hwa::traits::AsyncSDBlockDevice::set_offline])
     offline: core::cell::Cell<bool>,
     options: AcquireOpts,
+    /// The size of the card identified, once read
+    #[cfg(feature = "with-sd-card-usb")]
+    blocks: core::cell::Cell<Option<u32>>,
     /// Sets the SPI clock (Hz) of the bus, and the clock to use once the card is initialized (see
     /// [Self::with_frequency_control])
     frequency: Option<(SpiFrequencySetter<H>, u32)>,
@@ -109,6 +112,8 @@ where
             fault: core::cell::Cell::new(false),
             offline: core::cell::Cell::new(false),
             options: AcquireOpts::default(),
+            #[cfg(feature = "with-sd-card-usb")]
+            blocks: core::cell::Cell::new(None),
             frequency: None,
         }
     }
@@ -465,9 +470,17 @@ where
     fn checked<T>(&self, result: Result<T, Error>) -> Result<T, Error> {
         if result.is_err() {
             self.fault.set(true);
-            self.card_type.replace(None);
+            self.forget_card();
+            #[cfg(feature = "with-sd-card-usb")]
+            self.blocks.set(None);
+            #[cfg(feature = "with-sd-card-usb")]
+            hwa::sd_card_usb::share::card_changed();
         }
         result
+    }
+
+    fn forget_card(&self) {
+        self.card_type.replace(None);
     }
 
     /// Spin until the card returns 0xFF, or we spin too many times and
@@ -594,7 +607,7 @@ where
     }
 
     fn reset_card(&mut self) {
-        self.card_type.replace(None);
+        self.forget_card();
     }
 
     fn take_fault(&mut self) -> bool {
@@ -605,6 +618,181 @@ where
         self.offline.set(offline);
     }
 }
+
+/// The card for printhor, when the USB host has it too (`with-sd-card-usb`): the same adapter for both
+#[cfg(feature = "with-sd-card-usb")]
+mod shared {
+    use super::*;
+    use hwa::sd_card_usb::{BLOCK, HostBlocks};
+    use hwa::traits::AsyncSDBlockDevice;
+
+    pub struct SharedAdapter<H, PIN>(pub &'static SPIAdapter<H, PIN>)
+    where
+        H: hwa::AsyncMutexStrategy + 'static,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        PIN: embedded_hal_0::digital::v2::OutputPin + 'static;
+
+    impl<H, PIN> BlockDevice for SharedAdapter<H, PIN>
+    where
+        H: hwa::AsyncMutexStrategy,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        PIN: embedded_hal_0::digital::v2::OutputPin,
+    {
+        type Error = Error;
+        fn read(&self, blocks: &mut [Block], start_block_idx: BlockIdx) -> Result<(), Self::Error> {
+            self.0.read(blocks, start_block_idx)
+        }
+        fn write(&self, blocks: &[Block], start_block_idx: BlockIdx) -> Result<(), Self::Error> {
+            self.0.write(blocks, start_block_idx)
+        }
+        fn num_blocks(&self) -> Result<BlockCount, Self::Error> {
+            self.0.num_blocks()
+        }
+    }
+
+    impl<H, PIN> AsyncSDBlockDevice for SharedAdapter<H, PIN>
+    where
+        H: hwa::AsyncMutexStrategy,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        PIN: embedded_hal_0::digital::v2::OutputPin,
+    {
+        type Lock = <SPIAdapter<H, PIN> as AsyncSDBlockDevice>::Lock;
+        fn do_lock(&self) -> impl core::future::Future<Output = Option<Self::Lock>> + use<H, PIN> {
+            self.0.spi.lock_owned()
+        }
+        fn do_hold(&self, lock: Self::Lock) -> Result<(), ()> {
+            self.0.do_hold(lock)
+        }
+        fn do_release(&self) -> Result<(), ()> {
+            self.0.do_release()
+        }
+        fn reset_card(&mut self) {
+            self.0.forget_card();
+        }
+        fn take_fault(&mut self) -> bool {
+            self.0.fault.replace(false)
+        }
+        fn set_offline(&mut self, offline: bool) {
+            self.0.offline.set(offline);
+        }
+    }
+
+    /// The card for the host: the bus is locked during each access, also while the card programs what it
+    /// received, so that the next one finds it ready
+    impl<H, PIN> HostBlocks for &'static SPIAdapter<H, PIN>
+    where
+        H: hwa::AsyncMutexStrategy,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        PIN: embedded_hal_0::digital::v2::OutputPin,
+    {
+        async fn blocks(&self) -> Option<u32> {
+            let known = self.blocks.get();
+            // Looking for a card takes a while: not with the machine at work
+            if (known.is_some() && self.card_type.borrow().is_some()) || hwa::sd_card_usb::share::is_busy() {
+                return known;
+            }
+            self.do_hold(self.spi.lock_owned().await?).ok()?;
+            let blocks = self.check_init().and_then(|()| {
+                self.with_chip_select(|s| Ok(s.read_csd()?.card_capacity_blocks()))
+            });
+            self.release();
+            if blocks.is_err() {
+                // The host asks every second or so: not a failed access of printhor's
+                self.forget_card();
+            }
+            let blocks = blocks.ok();
+            if known.is_some() && blocks != known {
+                hwa::sd_card_usb::share::card_changed();
+            }
+            self.blocks.set(blocks);
+            blocks
+        }
+
+        async fn read(&self, first: u32, data: &mut [u8]) -> Result<(), ()> {
+            self.do_hold(self.spi.lock_owned().await.ok_or(())?)?;
+            let result = self.start_index(BlockIdx(first)).and_then(|at| self.with_chip_select(|s| {
+                let several = data.len() > BLOCK;
+                s.card_command(if several { CMD18 } else { CMD17 }, at)?;
+                for block in data.chunks_mut(BLOCK) {
+                    s.read_data(block)?;
+                }
+                if several {
+                    s.card_command(CMD12, 0)?;
+                }
+                Ok(())
+            }));
+            let result = self.checked(result);
+            self.release();
+            result.map_err(|_| ())
+        }
+
+        async fn write(&self, first: u32, data: &[u8]) -> Result<(), ()> {
+            self.do_hold(self.spi.lock_owned().await.ok_or(())?)?;
+            let result = async {
+                let at = self.start_index(BlockIdx(first))?;
+                self.cs_low()?;
+                self.write_while_yielding(at, data).await
+            }
+            .await;
+            let result = self.checked(result.and(self.cs_high()));
+            if result.is_err() {
+                let _ = self.cs_high();
+            }
+            self.release();
+            result.map_err(|_| ())
+        }
+    }
+
+    impl<H, PIN> SPIAdapter<H, PIN>
+    where
+        H: hwa::AsyncMutexStrategy + 'static,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        PIN: embedded_hal_0::digital::v2::OutputPin,
+    {
+        /// Waits for the card to program, up to 500 ms, while the rest of the firmware runs
+        async fn programmed(&self) -> Result<(), Error> {
+            let start = embassy_time::Instant::now();
+            while self.read_byte()? != 0xFF {
+                if start.elapsed().as_millis() > 500 {
+                    return Err(Error::TimeoutWaitNotBusy);
+                }
+                // The timers need the executor of embassy, which the tests do not have
+                #[cfg(not(test))]
+                embassy_time::Timer::after_micros(100).await;
+                #[cfg(test)]
+                hwa::yield_now().await;
+            }
+            Ok(())
+        }
+        async fn write_while_yielding(&self, at: u32, data: &[u8]) -> Result<(), Error> {
+            if data.len() == BLOCK {
+                self.card_command(CMD24, at)?;
+                self.write_data(DATA_START_BLOCK, data)?;
+                self.programmed().await?;
+            } else {
+                self.card_command(CMD25, at)?;
+                for block in data.chunks(BLOCK) {
+                    self.write_data(WRITE_MULTIPLE_TOKEN, block)?;
+                    self.programmed().await?;
+                }
+                self.write_byte(STOP_TRAN_TOKEN)?;
+                self.read_byte()?; // a byte before it is busy
+                self.programmed().await?;
+            }
+            match self.card_command(CMD13, 0)? | self.read_byte()? {
+                0 => Ok(()),
+                _ => Err(Error::WriteError),
+            }
+        }
+    }
+}
+#[cfg(feature = "with-sd-card-usb")]
+pub use shared::SharedAdapter;
 
 #[cfg_attr(feature = "with-defmt", derive(defmt::Format))]
 #[derive(Debug, Copy, Clone)]
@@ -1421,6 +1609,35 @@ mod card_tests {
         assert!(!adapter.take_fault(), "offline is not a fault");
         adapter.set_offline(false);
         adapter.read(&mut one, BlockIdx(1)).expect("a block read online again");
+    }
+
+    /// The accesses of the USB host: with the bus locked only meanwhile, one block and several, and
+    /// what printhor reads of them
+    #[cfg(feature = "with-sd-card-usb")]
+    #[futures_test::test]
+    async fn the_usb_host_reads_and_writes_the_card() {
+        use hwa::sd_card_usb::HostBlocks;
+        let card = Card::new(CardType::SDHC);
+        let adapter = adapter!(card);
+        adapter.release();
+        let host: &'static _ = Box::leak(Box::new(adapter));
+        assert!(host.blocks().await.is_some_and(|blocks| blocks > 24));
+        for (first, sectors) in [(7, 1), (20, 4)] {
+            let data: Vec<u8> = (0..sectors * 512).map(|i| (i / 3) as u8 ^ first as u8).collect();
+            HostBlocks::write(&host, first, &data).await.expect("written");
+            let mut back = std::vec![0; data.len()];
+            HostBlocks::read(&host, first, &mut back).await.expect("read");
+            assert!(back == data);
+
+            let shared = SharedAdapter(host);
+            let mut own = blocks(sectors);
+            let lock = shared.do_lock().await.expect("the bus is free");
+            shared.do_hold(lock).unwrap();
+            shared.read(&mut own, BlockIdx(first)).expect("read by printhor");
+            shared.do_release().unwrap();
+            assert!(own.iter().flat_map(|block| block.contents).eq(data.iter().copied()));
+        }
+        assert!(!SharedAdapter(host).take_fault());
     }
 
     /// The bus released and retained again (as the card controller does around its accesses)
