@@ -112,7 +112,7 @@ up, and at 19200 (Marlin's) the software UART misreads replies every few seconds
 | Y      | PE0  | PB9  | PE1  | PD7  | PD2             |                                |
 | Z      | PB5  | PB4  | PB8  | PD4  | PC8             |                                |
 | E0     | PD6  | PD3  | PB3  | PD9  | PC4             | PC4 is Marlin's Z max          |
-| E1     | PD15 | PA1  | PA3  | PD8  | PE7             | the second extruder (`NUM_EXTRUDERS=2`, Incubation) |
+| E1     | PD15 | PA1  | PA3  | PD8  | PE7             | the second extruder (`NUM_EXTRUDERS=2`, Testing) |
 
 Other functions:
 
@@ -126,14 +126,14 @@ Other functions:
 | Hot-bed heater (H-BED)        | PA0 (TIM5_CH1)               | `with-hot-bed`                  |
 | FAN2 / FAN1                   | PB1 (TIM3_CH4) / PC14        | `with-fan-layer` / `with-fan-extra-1` |
 | BLTouch / servo header signal | PA8 (TIM1_CH1, 5 kHz)        | laser TTL input (`with-laser-or-spindle`): `M3`/`M4`/`M5`. 3.3 V logic (a 5 V-only module needs a level shifter). `with-probe` is not supported |
-| Filament runout (MT_DET 1/2)  | PA4 / PE6                    | *reserved*                      |
+| Filament runout (MT_DET 1/2)  | PA4 / PE6                    | V3.1: the control inputs 1 and 2 of the CNC dialect, switches to GND ([roles](../../doc/GCODE_DIALECTS.md#control-inputs)) |
 | Power loss (PW_DET)           | PA13                         | *reserved*: it is SWDIO         |
 | Power off (PW_OFF)            | PB2                          | `with-ps-on`                    |
 | On-board SD card (SPI3)       | SCK PC10, MISO PC11, MOSI PC12, CS PC9 | `with-sd-card`        |
 | EXP2 header (SPI1)            | SCK PA5, MISO PA6, MOSI PA7  | `with-spi`                      |
 | I2C EEPROM (I2C1)             | SCL PB6, SDA PB7             | `with-eeprom`                   |
 | Serial port 1 (USART1)        | TX PA9, RX PA10              | `with-serial-port-1`            |
-| Serial port 2 (USART3)        | TX PB10, RX PB11             | `with-serial-port-2`            |
+| Serial port 2 (USART3)        | TX PB10, RX PB11             | `with-serial-port-2`: a host, or the RS-485 transceiver of the inverter of a spindle, `with-spindle-vfd` ([how](../../doc/GCODE_DIALECTS.md#spindle-with-an-inverter-vfd)) |
 | USB (OTG FS)                  | PA11, PA12                   | `with-serial-usb`               |
 
 ### Settings persistence (EEPROM)
@@ -147,6 +147,19 @@ With the `with-eeprom` feature (not in the profiles: add it to the features), th
 | EEPROM SDA | PB7 | I2C1                                       |
 
 SPI3 (SD card) RX uses DMA1 stream 2, so that stream 0 is free for I2C1.
+
+### The SD card as a USB disk
+
+Testing pending on a real board. With `with-sd-card-usb` (not a default) the card is a disk of the computer (V3.1 only: the USB of the V1.2 is a serial port), next to
+the serial port, to copy the G-code files. Ejected with a new `Robin_nano35.bin` or `Robin_nano43.bin` in it, the board restarts once
+idle for 3 s and its boot loader installs it.
+
+- Once the computer writes to the card, printhor only reads it, until the disk is ejected or the USB connected
+  again: `M28` fails with `UsedByTheUsbHost` meanwhile.
+- With a job or in motion the disk goes at a fifth of its speed: the CPU is for the motion.
+- The update waits for the end of a job. A file selected (`M23`) and not started, or a job paused, counts as
+  one: `M524` aborts it.
+- Do not change nor delete the file of a job while it runs.
 
 `M500` stores the steps per unit (`M92`), max feed rates (`M203`), max accelerations (`M201`), the
 starting accelerations (`M204`), the corner speed change (`M205`), the S-curve jerk (`M800`), home
@@ -181,7 +194,56 @@ Sizes as of 0.1.0 (`mks_robin_nano_v1_2_fdm`, of the 484 KB of flash behind the 
 190.1 KB with `--release`; 23.1 KB of static RAM, of 64 KB. The Sapphire Pro build below (Core-XY, BLTouch, Trinamic):
 215 KB of flash, 25 KB of RAM.
 
-Status: **Incubation**: it builds for FDM, CNC and laser, untested on a board yet.
+Status: **Incubation**: it builds for FDM, CNC and laser. On a bare board (no motors, heaters nor sensors) the update from
+the SD card, the start-up, the console and the SD card work; the motion, the drivers and the heaters are untested yet.
+
+### Step clock and sampling
+
+| Parameter | Default | Why (measured on a bare board, 2026-12-28) |
+|---|---|---|
+| `STEP_PLANNER_CLOCK_FREQUENCY` | 40 kHz | 500 mm/s per motor at 80 steps/mm. With the step engine the steps are not on its grid (1/64 of a tick), so a faster clock only costs: 100 kHz takes twice the interrupts and runs into underruns |
+| `MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY` | 250 Hz | Half the acceleration staircase of 125 Hz. Computing the windows of long moves takes 14 % of the CPU (7 % at 125 Hz, 28 % at 500 Hz). The rest (minimum) speed is 6.25 mm/s at 80 steps/mm (12.5 at 500 Hz) |
+| `U_SEGMENT_QUEUE_SIZE` | 8 | 32 ms of windows, against ~7 ms of the longest look-ahead chaining |
+
+On arcs of up to ~115 short segments per second (9000 mm/s²) no setting from 125 to 500 Hz starved the
+motion, with the step ticker (125 and 250 Hz) or with the step engine.
+
+### Step engine (`step-engine-dma`)
+
+Off by default. Each motor plays its steps from a ring of absolute times (its *step stream*, as the
+SKR Mini E3) instead of an interrupt per tick. TIM8 runs free with a compare per motor: at a match,
+DMA2 writes the edge into the `BSRR` of the port at its exact time, and a short interrupt loads the
+time of the next one (`src/board_stm32f1/step_engine.rs`). TIM6 is the engine's interrupt.
+
+| Motor | STEP | TIM8 | DMA2 channel |
+|-------|------|------|--------------|
+| E | PD6 | CC1 | 3 |
+| X | PE3 | CC2 | 5 |
+| Y | PE0 | CC3 | 1 |
+| Z | PB5 | CC4 | 2 |
+
+- It takes no function from the board. The homing and the probing still run on the step ticker.
+- Measured on a bare board (2026-12-28, 40 kHz, a logic analyzer on X and Y): every step of the plan
+  there up to 78 K steps/s of both motors (the limit of the step clock) in edge mode, an interval off
+  its neighbours by less than 1 µs in 99 % of the steps, `M114` answered as at rest. Not run yet with
+  drivers and motors.
+- Build parameters: `STEP_PULSE_MODE` (`edge` with `with-trinamic`, else `pulsed`),
+  `STEP_PULSE_WIDTH_NS` (half a tick at least: 12.5 µs at 40 kHz), `STEP_ENGINE_RING_ENTRIES` (64 per
+  motor: 1 KB), `MAX_STEP_RATE` (78000 edge, 64000 pulsed: measured), `STEP_PLANNER_CLOCK_FREQUENCY`
+  (1 MHz divided by a whole number; measured at 40 kHz).
+
+### Float routines (`float-point-f32-qfplib-impl`)
+
+The Cortex-M3 has no FPU, and runs the routines of [Qfplib-M0](../../printhor-qfplib/README.md) (GPL v2:
+so is the firmware built with them). Measured on the board with `M801`, against the compiler's:
+
+| | Compiler | Qfplib-M0 |
+|---|---|---|
+| `Real` add / mul / div | 2.24 / 1.66 / 2.22 µs | 1.65 / 1.14 / 1.60 µs |
+| `Real` square root / sine | 8.4 / 27.1 µs | 1.7 / 12.0 µs |
+| Profile of a 0.55 mm move, from rest to rest | 374 µs | 298 µs |
+| Window (sampled and interpolated) | 362 µs | 255 µs |
+| Chaining, per move | 1026 µs | 729 µs |
 
 ### Defaults: a Two Trees Sapphire Pro
 
@@ -206,17 +268,18 @@ header (below). Every one is a build-time parameter: `firmwares/SapphirePro-mks_
 
 The thermistor pull-ups of the board are 4.7 kΩ to +3V3 (R56 TH1, R55 TB, R57 TH2; then 100 Ω in series to the pin and
 10 µF to ground: schematic and BOM of the V1.2_004), the defaults of `HOT_END_THERM_PULL_UP_RESISTANCE` and
-`HOT_BED_THERM_PULL_UP_RESISTANCE`. The `.conf` of the Sapphire Pro keeps the hot-end at 2 kΩ, Klipper's
-`pullup_resistor` in its printer.cfg: only right if its thermistor is not a 100K 3950. Check it with `M105` at room
-temperature before heating (it must read about the ambient temperature; a 100K 3950 on the board's 4.7 kΩ read with
-2 kΩ shows ~46 °C at 25 °C, and a 200 °C target heats it to ~156 °C: then remove that line of the `.conf`). Klipper's
+`HOT_BED_THERM_PULL_UP_RESISTANCE`. The `.conf` of the Sapphire Pro sets them too, instead of the 2 kΩ
+of the `pullup_resistor` in its printer.cfg (which Printhor Studio imports as it is: with a 100K 3950 it reads ~46 °C at
+25 °C, and a 200 °C target heats to ~156 °C). Check `M105` at room temperature before heating: it must read about the
+ambient temperature. Klipper's
 128 micro-steps (X, Y) are too many for the 40 kHz step clock: at 130 mm/s a Core-XY motor would step at 117 kHz.
 `M500` keeps the changes in the EEPROM of the board (`with-eeprom`).
 
 ### Flash layout (MKS bootloader)
 
 The firmware is linked behind the MKS bootloader, at `0x08007000` (as Marlin's `board_build.offset = 0x7000`). The
-bootloader flashes `Robin_nano35.bin` or `Robin_nano43.bin` (by the display: 3.5" or 4.3") from the SD card, but **encrypted** as Marlin does (`encrypt_mks`: the bytes
+bootloader flashes `Robin_nano35.bin`, `Robin_nano43.bin` or `Robin_nano.bin` (by the display it detects: 3.5", 4.3", or
+none or any other) from the SD card, but **encrypted** as Marlin does (`encrypt_mks`: the bytes
 320..31040 XOR a 32-byte key): Printhor Studio writes the file so. With an ST-Link/SWD probe (the SWD header of the
 board), the plain binary goes to `0x08007000`:
 
@@ -244,7 +307,7 @@ The `without-bootloader` feature of printhor links it at `0x08000000` instead (i
 | PS-ON (MKS PWC, PW_OFF)     | PB2                                  |
 | USB port (CH340): serial port 1 or serial USB | USART3: PB10 TX, PB11 RX: `with-serial-port-1` or `with-serial-usb` |
 | EEPROM (AT24C16, U4, 2 KB)  | I2C1: PB6 SCL, PB7 SDA (4.7K pull-ups R17, R18), 100 kHz, DMA1 CH6 TX / CH7 RX: `with-eeprom` |
-| Serial port 2 (WiFi header) | USART1: PA9 TX, PA10 RX              |
+| Serial port 2 (WiFi header) | USART1: PA9 TX, PA10 RX: a host, or the RS-485 transceiver of the inverter of a spindle, `with-spindle-vfd` ([how](../../doc/GCODE_DIALECTS.md#spindle-with-an-inverter-vfd)) |
 | SD card (micro SD slot)     | SDIO: CK PC12, CMD PD2, D0-D3 PC8-PC11 |
 | Display reset / backlight   | PC6 / PD13: held low (the display off) |
 

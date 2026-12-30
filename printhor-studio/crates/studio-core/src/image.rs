@@ -78,6 +78,8 @@ pub struct SizeReport {
 pub enum FileKind {
     Elf,
     Uf2,
+    /// A WebAssembly module: the firmware of the browser simulator
+    Wasm,
     /// Anything else: taken as a raw binary
     Bin,
 }
@@ -87,6 +89,8 @@ pub fn detect(bytes: &[u8]) -> FileKind {
         FileKind::Elf
     } else if bytes.len() >= 512 && bytes[..8] == UF2_MAGIC_START {
         FileKind::Uf2
+    } else if bytes.starts_with(b"\0asm") {
+        FileKind::Wasm
     } else {
         FileKind::Bin
     }
@@ -203,7 +207,7 @@ impl Firmware {
         let ram_bytes = self
             .segments
             .iter()
-            .filter(|s| (RAM_START..RAM_END).contains(&s.run_addr))
+            .filter(|s| memory.runs_from_ram() || (RAM_START..RAM_END).contains(&s.run_addr))
             .map(|s| s.mem_size)
             .sum();
         SizeReport {
@@ -511,5 +515,15 @@ pub(crate) mod tests {
         assert_eq!(uf2[2 * 512 + 32 + 43], 0x22);
         assert_eq!(uf2[2 * 512 + 32 + 44], 0);
         assert_eq!(bin_to_uf2(&[1u8; 257], 0x1000_0000, UF2_FAMILY_RP2040).len(), 2 * 512);
+    }
+
+    /// A firmware that runs from the DDR (the Odyssey): the whole of it takes RAM, with its stack,
+    /// its `.bss` and the buffers of the SRAM
+    #[test]
+    fn a_firmware_in_the_ddr_takes_ram() {
+        let odyssey = Memory { flash_base: 0xC000_0000, flash_size: 0x1B_7E00, app_offset: 0, ram_size: 0x2000_0000 };
+        let bytes = elf(object::elf::EM_ARM.0, &[(0xC000_0000, 0xC000_0000, &[1; 64], 64), (0xC000_0040, 0xC000_0040, &[], 4096), (0x3000_0000, 0x3000_0000, &[], 512)]);
+        let size = Firmware::from_elf(&bytes).unwrap().size_report(&odyssey);
+        assert_eq!((size.flash_bytes, size.ram_bytes), (64, 64 + 4096 + 512));
     }
 }

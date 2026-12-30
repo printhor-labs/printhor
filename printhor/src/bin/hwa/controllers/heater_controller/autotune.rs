@@ -460,7 +460,7 @@ fn median(values: &mut [Real]) -> Real {
     }
     let n = values.len();
     let high = values.get(n / 2).copied().unwrap_or(hwa::math::ZERO);
-    match (n % 2 == 0).then(|| (n / 2).checked_sub(1)).flatten() {
+    match n.is_multiple_of(2).then(|| (n / 2).checked_sub(1)).flatten() {
         Some(low) => (high + values.get(low).copied().unwrap_or(high)) * hwa::math::HALF,
         None => high,
     }

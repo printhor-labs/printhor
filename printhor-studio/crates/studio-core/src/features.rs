@@ -134,17 +134,7 @@ fn enable(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn table(features: &[(&str, &[&str])], optional: &[&str]) -> CrateFeatures {
-        CrateFeatures {
-            features: features
-                .iter()
-                .map(|(name, entries)| (name.to_string(), entries.iter().map(|e| e.to_string()).collect()))
-                .collect(),
-            optional_deps: optional.iter().map(|s| s.to_string()).collect(),
-            defaults: Default::default(),
-        }
-    }
+    use crate::test_support::table;
 
     /// A reduced printhor: the firmware, the common HAL and two boards
     fn crates() -> BTreeMap<String, CrateFeatures> {

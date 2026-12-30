@@ -668,7 +668,15 @@ impl HwiContract for Contract {
         cfg_if::cfg_if! {
             if #[cfg(feature = "with-motion")] {
                 let motion_pins = device::StepActuator {
+                    hold_pin: embassy_stm32::gpio::Input::new(p.PA1, embassy_stm32::gpio::Pull::Up),
+                    abort_pin: embassy_stm32::gpio::Input::new(p.PA0, embassy_stm32::gpio::Pull::Up),
+                    #[cfg(not(feature = "with-ps-on"))]
+                    resume_pin: embassy_stm32::gpio::Input::new(p.PA4, embassy_stm32::gpio::Pull::Up),
                     all_enable_pin: embassy_stm32::gpio::Output::new(p.PA9, embassy_stm32::gpio::Level::Low, embassy_stm32::gpio::Speed::VeryHigh),
+                    #[cfg(feature = "with-laser-or-spindle")]
+                    spindle_enable_pin: embassy_stm32::gpio::Output::new(p.PA6, embassy_stm32::gpio::Level::Low, embassy_stm32::gpio::Speed::Low),
+                    #[cfg(feature = "with-laser-or-spindle")]
+                    spindle_dir_pin: embassy_stm32::gpio::Output::new(p.PA5, embassy_stm32::gpio::Level::Low, embassy_stm32::gpio::Speed::Low),
                     #[cfg(feature = "with-endstops")]
                     x_endstop_pin: embassy_stm32::gpio::Input::new(p.PC7, embassy_stm32::gpio::Pull::Down),
                     #[cfg(feature = "with-endstops")]

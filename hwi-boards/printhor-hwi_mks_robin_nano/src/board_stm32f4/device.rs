@@ -152,6 +152,10 @@ pub type Watchdog =
 cfg_if::cfg_if! {
     if #[cfg(feature = "with-motion")] {
         pub struct StepActuator {
+            /// The control input 1: MT_DET1 (PA4), a switch to GND
+            pub control_1_pin: embassy_stm32::gpio::Input<'static>,
+            /// The control input 2: MT_DET2 (PE6)
+            pub control_2_pin: embassy_stm32::gpio::Input<'static>,
             #[cfg(feature = "with-x-axis")]
             pub x_enable_pin: embassy_stm32::gpio::Output<'static>,
             #[cfg(feature = "with-y-axis")]
@@ -352,6 +356,10 @@ cfg_if::cfg_if! {
                 if _channels.contains(hwa::CoordSel::E) {
                     let _ = self.e_step_pin.set_low();
                 }
+            }
+
+            fn control_inputs(&mut self) -> hwa::traits::ControlInputs {
+                hwa::traits::ControlInputs { wired: 0b11, active: self.control_1_pin.is_low() as u8 | (self.control_2_pin.is_low() as u8) << 1 }
             }
 
             #[cfg(feature = "with-endstops")]

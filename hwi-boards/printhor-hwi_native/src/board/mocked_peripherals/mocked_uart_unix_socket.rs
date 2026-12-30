@@ -8,7 +8,6 @@ use std::net::Shutdown;
 
 /// A quick and dirty approach to get it done with the unix sockets communication
 /// The approach is thought to be full duplex in relation with an external process
-
 pub struct RawConnectionManager {
     /// Accepts are serialized by the `reader` lock (only the Rx side accepts connections)
     /// None when the socket could not be bound: the port never gets a connection

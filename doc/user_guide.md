@@ -22,9 +22,10 @@ or flashes a published one ("Use a prebuilt firmware").
 |---|---|---|---|
 | BTT SKR Mini E3 V3.0 | `skr_mini_e3_v3_base` + `cartessian-fdm` and options (or the published `firmwares/P3Steel-skr_mini_e3_v3.conf`) | `firmware.bin` on the SD card (behind the BTT bootloader), or `probe-rs` | [README](../hwi-boards/printhor-hwi_skr_mini_e3/README.md) |
 | MKS Robin Nano V3.1 | `mks_robin_nano_fdm` | `firmware.bin` on the SD card (behind the MKS bootloader, at `0x0800C000`), or `probe-rs` | [README](../hwi-boards/printhor-hwi_mks_robin_nano/README.md) |
-| MKS Robin Nano V1.2 | `mks_robin_nano_v1_2_fdm` | `Robin_nano35.bin` / `Robin_nano43.bin` on the SD card (behind the MKS bootloader, at `0x08007000`, encrypted as Marlin's), or `probe-rs` | [README](../hwi-boards/printhor-hwi_mks_robin_nano/README.md#mks-robin-nano-v12) |
+| MKS Robin Nano V1.2 | `mks_robin_nano_v1_2_fdm` | `Robin_nano35.bin` / `Robin_nano43.bin` / `Robin_nano.bin` (no display) on the SD card (behind the MKS bootloader, at `0x08007000`, encrypted as Marlin's), or `probe-rs` | [README](../hwi-boards/printhor-hwi_mks_robin_nano/README.md#mks-robin-nano-v12) |
 | BTT SKR Pico V1.0 | `skr_pico_v1_fdm` | USB, no probe: `flash-picotool.sh` (BOOTSEL by hand only the first time) | [README](../hwi-boards/printhor-hwi_rp_2040/README.md#btt-skr-pico-v10) |
 | Nucleo-64 F410RB / L476RG + CNC Shield | `nucleo64-f410rb_base` / `nucleo64-l476rg_base` + a machine profile (e.g. `cartessian-cnc`) | `cargo run` through the on-board ST-LINK (`probe-rs`) | [README](../hwi-boards/printhor-hwi_nucleo_64_arduino_cnc_hat/README.md) |
+| Seeed ODYSSEY-STM32MP135D | `odyssey_stm32mp135d_fdm`, or `odyssey_stm32mp135d_base` + a machine profile | USB, no probe: `odyssey.py run` (into the RAM), or `PRINTHOR.IMG` on the SD card | [README](../hwi-boards/printhor-hwi_odyssey/README.md) |
 | Raspberry Pi Pico | `rp-2040_base` | As the SKR Pico | [README](../hwi-boards/printhor-hwi_rp_2040/README.md) |
 
 For instance, the SD card image of an SKR Mini E3 V3.0 as an FDM printer, with the look-ahead
@@ -55,7 +56,7 @@ Cargo does not rebuild when one of them changes: touch the board `mod.rs` (or bu
 Everything else (steps per mm, speeds, accelerations, offsets, PID constants...) can be changed at
 run time and stored, see below.
 
-### Several extruders (Incubation)
+### Several extruders (Testing)
 
 `NUM_EXTRUDERS` (1 by default) is the number of extruders: an E motor and a hot-end each. It needs
 a board with the drivers and heaters for them: the MKS Robin Nano V3.1 drives 2 (E1, with its
@@ -132,8 +133,12 @@ A typical order for a printer:
    point to the next at that height). With
    `with-mesh-leveling`, `G28` + `G29` probes the bed mesh and `M500` keeps it; start the prints
    with `G28` + `M420 S1` (or a new `G29`). See [MESH_LEVELING.md](MESH_LEVELING.md).
+   Without the mesh (or without a probe) the bed is leveled with its screws: Printhor Studio (Verify
+   and adjust, Leveling) goes to each corner for the paper test and tells how much to turn each knob.
 6. **Input shaping** (`with-input-shaping`). `M593 F<Hz> D<damping>` with the resonance of the frame.
-   See [INPUT_SHAPING.md](INPUT_SHAPING.md).
+   Without an accelerometer, the **Ringing** test of Printhor Studio (Calibration tests) gives it from
+   the ripples of its walls; it prints on a firmware without the feature too. See
+   [INPUT_SHAPING.md](INPUT_SHAPING.md).
 7. **Pressure advance** (`with-pressure-advance`). Print a test pattern and set `M900 K<seconds>`.
    See [PRESSURE_ADVANCE.md](PRESSURE_ADVANCE.md).
 8. **Laser engraving** (`with-laser-or-spindle`). Engrave with `M4` (dynamic power: the power follows the speed,
@@ -173,11 +178,18 @@ The motion itself (the S-curve profile, the jerk, the corners) is described in
 
 # Troubleshooting
 
-**`echo: Printer halted. Send M999 to resume`** (or `Error:Printer halted. kill() called!`).
-The machine is in alarm mode: a heater fault (the `Error:` line before names it: `MAXTEMP
-triggered`, `Thermal Runaway`, `Heating failed`...), an `M112`, a failed homing, or the drivers never
+**`echo: Printer halted: <reason>. Send M999 to resume`** (or `Error:Printer halted. kill() called!`).
+The machine is in alarm mode, and the reason says why: a heater fault (`MAXTEMP triggered`,
+`Thermal Runaway`, `Heating failed`...), an `M112`, a failed homing or probing, or the drivers never
 became ready. Fix the cause, then `M999`, then home again (`G28`). See
 [thermal_sensors.md](thermal_sensors.md#protections) for the heater protections.
+
+When it halts, every host and display is told once (`//action:cancel`, then `Error:<reason>` and
+`Error:Printer halted. kill() called!`): a print from the card of the board stops, and so does a print
+a host or a BTT TFT sends (from its SD card or USB stick: the TFT ends its print at the
+`//action:cancel`). Until `M999` the commands that move or heat are refused, with the reason (at most
+once every 2 s per channel, so that the lines a display had queued do not bury it); the reports
+(`M105`, `M114`, `M27`, `M220`, `M221`, `M503`...) are answered.
 
 **Stopping the machine.** `M410` (quick stop: the motion stops where it is, the queued moves and the
 laser or spindle off) and `M112` (emergency stop: alarm mode, heaters and drivers off) act at once,
@@ -185,9 +197,18 @@ also while the firmware waits to answer a command: a move waiting for room in a 
 (a host that does not wait for the `ok`, the segments of an arc), a probing. As in Marlin, the moves
 of that command not queued yet are discarded; the lines sent after the stop run normally.
 
+**The homing fails** (alarm mode, the log says why). Either an end-stop was not found within the
+travel of its axis (unplugged, or wired to another input), or the back-off of an X/Y homing did not
+release it (as GRBL's pull-off check): the switch is stuck or miswired, or the head rests on another
+switch of the same input (a machine with both switches of an axis on one pin, at the far end).
+Homing there would take the wrong end for the home, so it stops. `M999`, then move the head off the
+switch (by hand with the motors off, or `G92` with any position and a move away: the position is
+unknown, so the moves are refused until then) or fix it, and `G28`.
+
 **Moves fail with `HomingRequired`** (or `echo: Resumed. Homing (G28) is required`). The position is
-unknown: after boot, `M112`, `M999` or a lost power. Home with `G28` (or set the position with `G92`
-when you know it).
+unknown: after boot, `M112`, `M999`, a lost power, `M84`/`M18` or `M81` (the motors released: the axes
+move by hand). Home with `G28` (or set the position with `G92` when you know it). `M114 H` says which
+axes are homed (`echo:Homed axes: X Y Z`), and `G28 O` homes only when needed.
 
 **`echo: TMC drivers not configured: ...`** (or `Error:TMC drivers not configured` after `M80`). The
 TMC drivers do not answer: usually the motor power (VM)
@@ -221,6 +242,7 @@ on dense curves the throughput slowdown lowers the speed so that the motion stay
 measured on each board are in its `*_perf.md` (e.g.
 [SKR_perf.md](../hwi-boards/printhor-hwi_skr_mini_e3/SKR_perf.md),
 [MKS_perf.md](../hwi-boards/printhor-hwi_mks_robin_nano/MKS_perf.md),
+[Odyssey_perf.md](../hwi-boards/printhor-hwi_odyssey/Odyssey_perf.md),
 [SKR_PICO_perf.md](../hwi-boards/printhor-hwi_rp_2040/SKR_PICO_perf.md)).
 
 **A build-time change has no effect**. Cargo does not track the environment variables of

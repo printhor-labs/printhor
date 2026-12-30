@@ -2,6 +2,8 @@
 //! sticky section index, the "next" button, the check lists.
 
 mod board;
+mod calc;
+mod extrusion;
 mod features;
 mod flash;
 mod geometry;
@@ -9,6 +11,7 @@ mod kinematics;
 mod params;
 mod purpose;
 mod review;
+mod run_current;
 mod setup;
 mod tests;
 mod verify;
@@ -328,6 +331,7 @@ pub fn ChoiceCard(
 #[component]
 pub fn RouteLink(
     route: Route,
+    #[prop(optional)] id: Option<&'static str>,
     #[prop(optional, into)] class: String,
     /// The hover text
     #[prop(optional, into)]
@@ -338,7 +342,8 @@ pub fn RouteLink(
     let href = route.href();
     view! {
         <a
-            class=class
+            id=id
+            class=(!class.is_empty()).then_some(class)
             title=title
             href=href
             on:click=move |ev| {

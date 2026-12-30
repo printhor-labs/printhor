@@ -3,16 +3,16 @@
 //! This module defines:
 //!
 //! * A simple monitor to track the amount of memory used for controllers and machinery
-//! using static cells [stack_allocation_increment], [stack_allocation_get].
-//! The memory usage is tracked by incrementing a global counter.
-//! Max memory is set by constant MAX_STATIC_ALLOC_BYTES that can be overridden with the proper
-//! environment variable.
+//!   using static cells [stack_allocation_increment], [stack_allocation_get].
+//!   The memory usage is tracked by incrementing a global counter.
+//!   Max memory is set by constant MAX_STATIC_ALLOC_BYTES that can be overridden with the proper
+//!   environment variable.
 //!
 //! * The [StaticSyncController] interface, with the proper alternatives based on expected behavior
 //! * The [StaticAsyncController] interface, with the proper alternatives based on expected behavior
 //!
 //! * A convenient exports of [trace], [debug], [info], [warn], [error] log macros redirected
-//! to the feature-based log implementation (`defmt` or `log` crates)
+//!   to the feature-based log implementation (`defmt` or `log` crates)
 //!
 //! # Example
 //! ```rust
@@ -108,7 +108,6 @@ use printhor_hwa_common_macros as _;
 //#region "Utilities"
 
 /// Global counter to keep track of memory allocation.
-
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Increments the stack reservation counter (an account of the static cells: it does not

@@ -596,6 +596,9 @@ cap only applies to builds with `step-engine-dma`.
   few steps (33 % at 8 K). The MKS's F407 pays 72 % at 64 K steps/s (`MKS_perf.md`).
 - **The default follows the build:** with `with-trinamic` (edge) 28000, without it (pulsed) 24000.
   A pulsed override with `with-trinamic` (`STEP_PULSE_MODE`) keeps 28000, still on plan (76 %).
+- **Raised in edge mode (2026-12-14):** the `with-trinamic` default is 36000 now, the worst ceiling
+  above (X and Y apart, 83 %) without the 20 % margin, until the streams are measured. A pulsed
+  override with `with-trinamic` keeps it too: past the 32 K of pulsed mode's worst ceiling.
 
 ## Step engine against the step ticker on a batch of moves, the motors powered (2026-12-10)
 

@@ -189,8 +189,7 @@ impl MicroSegmentInterpolator {
         {
             self.delta = steps_to_advance_precise.map(|_c, v| {
                 v.unwrap_or(math::ZERO)
-                    .to_i32()
-                    .and_then(|i| Some(i as u32))
+                    .to_i32().map(|i| i as u32)
             });
         }
 
@@ -204,10 +203,10 @@ impl MicroSegmentInterpolator {
         }
         let tick_us = tick_us.max(1);
         // Ticks the executor will run for this window (it closes it at tick_count >= width)
-        let n_ticks = (numerator + tick_us - 1) / tick_us;
+        let n_ticks = numerator.div_ceil(tick_us);
 
         let step_increment = steps_to_advance_precise
-            .map_values(|_, cv| cv.to_i32().and_then(|c| Some(c as u32)));
+            .map_values(|_, cv| cv.to_i32().map(|c| c as u32));
 
         let mut mt = self.multi_timer;
         mt.set_displace_width(numerator);
@@ -219,7 +218,7 @@ impl MicroSegmentInterpolator {
         // Per-window constants of the ramps, computed once (when an axis needs one)
         let mut ramp = None;
         step_increment.foreach(|coord, steps| {
-            let coord: CoordSel = coord.into();
+            let coord: CoordSel = coord;
             let n = match steps {
                 Some(n) if *n > 0 => *n,
                 _ => {
@@ -661,10 +660,10 @@ mod motion_interpolation_test {
         let step_width = 10u32;
         let mut fired = 0u32;
         for _ in 0..10 {
-            if let Some(ch) = plan.next(step_width) {
-                if ch.contains(CoordSel::X) {
-                    fired += 1;
-                }
+            if let Some(ch) = plan.next(step_width)
+                && ch.contains(CoordSel::X)
+            {
+                fired += 1;
             }
         }
         assert_eq!(fired, 5, "all 5 steps must fire at clamped max feedrate");
@@ -746,10 +745,10 @@ mod motion_interpolation_test {
             );
             let mut ticks = 0u32;
             while ticks * tick_us < w_us || plan.has_pending_steps() {
-                if let Some(ch) = plan.next(tick_us) {
-                    if ch.contains(CoordSel::X) {
-                        times.push((k * w_us + (ticks + 1) * tick_us) as f64);
-                    }
+                if let Some(ch) = plan.next(tick_us)
+                    && ch.contains(CoordSel::X)
+                {
+                    times.push((k * w_us + (ticks + 1) * tick_us) as f64);
                 }
                 ticks += 1;
                 assert!(ticks < 100_000);
@@ -778,5 +777,53 @@ mod motion_interpolation_test {
         assert_eq!(n_uniform, expected, "uniform: every step must be emitted exactly once");
         assert!(err_ramp <= 12.0, "ramp DDA timing error {} µs (tick = 10 µs)", err_ramp);
         assert!(err_uniform > 2.0 * err_ramp, "uniform {} µs vs ramp {} µs", err_uniform, err_ramp);
+    }
+
+    /// A step due just as its window ends (the profile crosses it at the boundary): the rounding
+    /// of the DDA may leave it short of its crossing, and it is played at the end of the window
+    /// all the same, not a tick early
+    #[cfg(feature = "with-x-axis")]
+    #[test]
+    fn a_step_at_the_end_of_its_window_is_not_early() {
+        use crate::hwa::controllers::{MultiTimer, StepPlan};
+        use hwa::math::{CoordSel, Real, TVector};
+        for k in 0..2000u32 {
+            let ticks = 100 + k % 151;
+            let steps = 5 + k % 60;
+            // From p0 to the crossing of the last step, slowing down by a fifth
+            let p0 = (k % 97) as f64 / 97.0 - 0.5;
+            let p1 = steps as f64 - 0.5;
+            let mean = (p1 - p0) / ticks as f64;
+            let real = |v: f64| Real::from_f32(v as f32);
+            let dda = super::RampWindow::new(ticks).dda(
+                real(p0),
+                real(p1),
+                hwa::math::ZERO,
+                real(mean * 1.1),
+                real(mean * 0.9),
+            );
+            let mut mt = MultiTimer::new();
+            mt.set_displace_width(ticks * 10);
+            mt.set_channel_dda(CoordSel::X, Some(dda));
+            let mut count: TVector<u32> = TVector::new();
+            count.set_coord(CoordSel::X, Some(steps));
+            mt.set_max_count(&count);
+            let mut plan = StepPlan::from(
+                0,
+                #[cfg(feature = "with-motion-broadcast")]
+                hwa::MotionDelta::new(),
+                mt,
+                CoordSel::X,
+                CoordSel::X,
+            );
+            let (mut at, mut last) = ([0u8; 4], 0.0f64);
+            for tick in 1..=ticks {
+                if plan.next_timed(10, &mut at).is_some_and(|ch| ch.contains(CoordSel::X)) {
+                    last = tick as f64 - at[1] as f64 / 64.0;
+                }
+            }
+            assert!(!plan.has_pending_steps());
+            assert!(ticks as f64 - last < 0.05, "case {}: {} ticks early", k, ticks as f64 - last);
+        }
     }
 }

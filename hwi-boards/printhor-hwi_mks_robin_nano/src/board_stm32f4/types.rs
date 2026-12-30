@@ -98,7 +98,13 @@ cfg_if::cfg_if! {
 
 cfg_if::cfg_if! {
     if #[cfg(feature = "with-sd-card")] {
+        #[cfg(not(feature = "with-sd-card-usb"))]
         pub type SDCardBlockDevice = hwa::sd_card_spi::SPIAdapter<
+            Spi3MutexStrategyType,
+            super::device::SpiCardCSPin,
+        >;
+        #[cfg(feature = "with-sd-card-usb")]
+        pub type SDCardBlockDevice = hwa::sd_card_spi::SharedAdapter<
             Spi3MutexStrategyType,
             super::device::SpiCardCSPin,
         >;

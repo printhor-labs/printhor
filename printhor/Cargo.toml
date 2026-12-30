@@ -2,7 +2,7 @@
 authors = ["Carlos Barrales Ruiz <cbruiz@gmail.com>"]
 edition = "2024"
 name = "prinThor"
-version = "0.1.0"
+version = "0.2.0"
 repository = "https://github.com/printhor-labs/printhor"
 # A binary crate: docs.rs does not document it
 documentation = "https://github.com/printhor-labs/printhor/tree/main/doc"
@@ -31,7 +31,7 @@ default = [
     #   cargo run --bin printhor --no-default-features --features native,cartessian-fdm
     "cartessian-cnc",
 ]
-nightly = ["embassy-executor/nightly", "printhor-hwa-common/nightly", "printhor-hwi_skr_mini_e3?/nightly", "printhor-hwi_mks_robin_nano?/nightly", "printhor-hwi_nucleo_64_arduino_cnc_hat?/nightly", "printhor-hwi_rp_2040?/nightly"]
+nightly = ["embassy-executor/nightly", "printhor-hwa-common/nightly", "printhor-hwi_skr_mini_e3?/nightly", "printhor-hwi_mks_robin_nano?/nightly", "printhor-hwi_nucleo_64_arduino_cnc_hat?/nightly", "printhor-hwi_rp_2040?/nightly", "printhor-hwi_odyssey?/nightly"]
 
 with-motion-chaining = []
 # Junctions limited by the velocity jump only (M205 X), without the corner projection (cos θ):
@@ -40,10 +40,10 @@ with-motion-chaining = []
 with-joint-space-corners = []
 # G2/G3 arc moves in the XY plane (segmented into linear moves). Incompatible with I/J axis. Within
 # the chordal tolerance of the board (ARC_CHORD_TOLERANCE_STEPS)
-with-arcs = ["printhor-hwa-common/with-arcs", "printhor-hwi_native?/with-arcs", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-arcs", "printhor-hwi_skr_mini_e3?/with-arcs", "printhor-hwi_mks_robin_nano?/with-arcs", "printhor-hwi_rp_2040?/with-arcs"]
+with-arcs = ["printhor-hwa-common/with-arcs", "printhor-hwi_native?/with-arcs", "printhor-hwi_wasm?/with-arcs", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-arcs", "printhor-hwi_skr_mini_e3?/with-arcs", "printhor-hwi_mks_robin_nano?/with-arcs", "printhor-hwi_rp_2040?/with-arcs", "printhor-hwi_odyssey?/with-arcs"]
 # G5 cubic Bézier spline moves in the XY plane (segmented into linear moves). Within the chordal
 # tolerance of the board (ARC_CHORD_TOLERANCE_STEPS)
-with-beziers = ["printhor-hwa-common/with-beziers", "printhor-hwi_native?/with-beziers", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-beziers", "printhor-hwi_skr_mini_e3?/with-beziers", "printhor-hwi_mks_robin_nano?/with-beziers", "printhor-hwi_rp_2040?/with-beziers"]
+with-beziers = ["printhor-hwa-common/with-beziers", "printhor-hwi_native?/with-beziers", "printhor-hwi_wasm?/with-beziers", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-beziers", "printhor-hwi_skr_mini_e3?/with-beziers", "printhor-hwi_mks_robin_nano?/with-beziers", "printhor-hwi_rp_2040?/with-beziers", "printhor-hwi_odyssey?/with-beziers"]
 # Bilinear mesh bed leveling (G29/M420): the probe measures a grid of the bed and the Z of the motors
 # follows it. Requires a Z probe acting as Z endstop, on a Cartesian or Core-XY machine
 with-mesh-leveling = ["with-probe", "with-z-axis"]
@@ -55,77 +55,87 @@ with-mesh-leveling = ["with-probe", "with-z-axis"]
 # accepted without effect. Requires with-e-axis
 with-firmware-retraction = ["with-motion", "with-e-axis"]
 # Pressure advance (Marlin's linear advance): the extruder leads its nominal position by K times
-# its speed (M900 K<seconds>, 0 by default: off). Requires with-e-axis. See motion::pressure_advance
+# its speed, K seconds of the filament feed (M900 K<seconds>, M572 S<seconds>; 0.5 s by default,
+# DEFAULT_PRESSURE_ADVANCE_K, 0 turns it off). Requires with-e-axis. See motion::pressure_advance
 with-pressure-advance = []
-# Volumetric extrusion (Marlin's VOLUMETRIC_EXTRUSION with VOLUMETRIC_DEFAULT_ON): the E words are
-# volumes (mm³) from the boot, with the filament diameter DEFAULT_FILAMENT_DIAMETER_MM (1.75 mm), as
-# PrusaSlicer writes them with use_volumetric_e (without M200); M200 D/S/L changes it, M200 D0 or S0
-# turns it off. On by default in the FDM profiles: disable it for G-code in filament lengths that
-# does not turn it off (Cura, PrusaSlicer by default), which would extrude 42% of its plastic.
-# Without it (Marlin's NO_VOLUMETRICS) the E words are filament lengths and M200 is not supported.
-# Requires with-e-axis
+# Volumetric extrusion (Marlin's VOLUMETRIC_EXTRUSION): M200 S1 or M200 D<diameter> turns the E
+# words into volumes (mm³), as PrusaSlicer writes them with use_volumetric_e (without M200); M200 D0
+# or S0 turns it off, M200 L limits the volumetric flow. Off at boot (the E words are filament
+# lengths, as Cura, OrcaSlicer and PrusaSlicer write them by default) unless built with
+# VOLUMETRIC_DEFAULT_ON (Marlin's) or stored on with M500. Without it (Marlin's NO_VOLUMETRICS) the E
+# words are filament lengths and M200 is not supported. Requires with-e-axis
 with-volumetric-extrusion = []
 # Input shaping (Marlin's M593, Klipper's input shaper): the X and Y motion is convolved with a ZV,
 # EI, MZV or ZVD shaper to cancel the ringing of the frame resonance (M593 F<Hz> D<damping> T<type>).
 # Off by default; disabled, it adds no code. Requires with-x-axis and with-y-axis. See
 # motion::input_shaping
 with-input-shaping = []
-with-motion-stepper = ["printhor-hwi_native?/with-motion-stepper", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-stepper", "printhor-hwi_skr_mini_e3?/with-motion-stepper", "printhor-hwi_mks_robin_nano?/with-motion-stepper", "printhor-hwi_rp_2040?/with-motion-stepper"]
+with-motion-stepper = ["printhor-hwi_native?/with-motion-stepper", "printhor-hwi_wasm?/with-motion-stepper", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-stepper", "printhor-hwi_skr_mini_e3?/with-motion-stepper", "printhor-hwi_mks_robin_nano?/with-motion-stepper", "printhor-hwi_rp_2040?/with-motion-stepper", "printhor-hwi_odyssey?/with-motion-stepper"]
 # The motion planning (the motion commands) and the stepping (the stepper task and its ticker) on a
-# core of their own (RP2040: core 1), the rest on the main core. Only the SKR Pico V1 provides it
-with-motion-core = ["with-motion", "printhor-hwa-common/with-motion-core", "printhor-hwi_native?/with-motion-core", "printhor-hwi_rp_2040?/with-motion-core", "printhor-hwi_skr_mini_e3?/with-motion-core", "printhor-hwi_mks_robin_nano?/with-motion-core", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-core"]
-with-motion-broadcast = ["printhor-hwi_native?/with-motion-broadcast", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-broadcast", "printhor-hwi_skr_mini_e3?/with-motion-broadcast", "printhor-hwi_mks_robin_nano?/with-motion-broadcast", "printhor-hwi_rp_2040?/with-motion-broadcast"]
-with-motion-cartessian-kinematics = ["printhor-hwi_native?/with-motion-cartessian-kinematics", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-cartessian-kinematics", "printhor-hwi_skr_mini_e3?/with-motion-cartessian-kinematics", "printhor-hwi_mks_robin_nano?/with-motion-cartessian-kinematics", "printhor-hwi_rp_2040?/with-motion-cartessian-kinematics"]
-with-motion-core-xy-kinematics = ["printhor-hwi_native?/with-motion-core-xy-kinematics", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-core-xy-kinematics", "printhor-hwi_skr_mini_e3?/with-motion-core-xy-kinematics", "printhor-hwi_mks_robin_nano?/with-motion-core-xy-kinematics", "printhor-hwi_rp_2040?/with-motion-core-xy-kinematics"]
-with-motion-delta-kinematics = ["printhor-hwi_native?/with-motion-delta-kinematics", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-delta-kinematics", "printhor-hwi_skr_mini_e3?/with-motion-delta-kinematics", "printhor-hwi_mks_robin_nano?/with-motion-delta-kinematics", "printhor-hwi_rp_2040?/with-motion-delta-kinematics"]
-with-motion-anthropomorphic-kinematics = ["printhor-hwi_native?/with-motion-anthropomorphic-kinematics", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-anthropomorphic-kinematics", "printhor-hwi_mks_robin_nano?/with-motion-anthropomorphic-kinematics", "printhor-hwi_rp_2040?/with-motion-anthropomorphic-kinematics"]
+# core of their own (RP2040: core 1), the rest on the main core: the SKR Pico V1. On the Odyssey, with a
+# single core, in an executor of a higher priority
+with-motion-core = ["with-motion", "printhor-hwa-common/with-motion-core", "printhor-hwi_native?/with-motion-core", "printhor-hwi_wasm?/with-motion-core", "printhor-hwi_rp_2040?/with-motion-core", "printhor-hwi_skr_mini_e3?/with-motion-core", "printhor-hwi_mks_robin_nano?/with-motion-core", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-core", "printhor-hwi_odyssey?/with-motion-core"]
+with-motion-broadcast = ["printhor-hwi_native?/with-motion-broadcast", "printhor-hwi_wasm?/with-motion-broadcast", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-broadcast", "printhor-hwi_skr_mini_e3?/with-motion-broadcast", "printhor-hwi_mks_robin_nano?/with-motion-broadcast", "printhor-hwi_rp_2040?/with-motion-broadcast", "printhor-hwi_odyssey?/with-motion-broadcast"]
+with-motion-cartessian-kinematics = ["printhor-hwi_native?/with-motion-cartessian-kinematics", "printhor-hwi_wasm?/with-motion-cartessian-kinematics", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-cartessian-kinematics", "printhor-hwi_skr_mini_e3?/with-motion-cartessian-kinematics", "printhor-hwi_mks_robin_nano?/with-motion-cartessian-kinematics", "printhor-hwi_rp_2040?/with-motion-cartessian-kinematics", "printhor-hwi_odyssey?/with-motion-cartessian-kinematics"]
+with-motion-core-xy-kinematics = ["printhor-hwi_native?/with-motion-core-xy-kinematics", "printhor-hwi_wasm?/with-motion-core-xy-kinematics", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-core-xy-kinematics", "printhor-hwi_skr_mini_e3?/with-motion-core-xy-kinematics", "printhor-hwi_mks_robin_nano?/with-motion-core-xy-kinematics", "printhor-hwi_rp_2040?/with-motion-core-xy-kinematics", "printhor-hwi_odyssey?/with-motion-core-xy-kinematics"]
+with-motion-delta-kinematics = ["printhor-hwi_native?/with-motion-delta-kinematics", "printhor-hwi_wasm?/with-motion-delta-kinematics", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-delta-kinematics", "printhor-hwi_skr_mini_e3?/with-motion-delta-kinematics", "printhor-hwi_mks_robin_nano?/with-motion-delta-kinematics", "printhor-hwi_rp_2040?/with-motion-delta-kinematics", "printhor-hwi_odyssey?/with-motion-delta-kinematics"]
+with-motion-anthropomorphic-kinematics = ["printhor-hwi_native?/with-motion-anthropomorphic-kinematics", "printhor-hwi_wasm?/with-motion-anthropomorphic-kinematics", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-anthropomorphic-kinematics", "printhor-hwi_mks_robin_nano?/with-motion-anthropomorphic-kinematics", "printhor-hwi_rp_2040?/with-motion-anthropomorphic-kinematics", "printhor-hwi_odyssey?/with-motion-anthropomorphic-kinematics"]
 
 # Hardware device features
 
-with-defmt = ["defmt", "defmt-rtt", "printhor-hwa-utils/with-defmt", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-defmt", "printhor-hwi_skr_mini_e3?/with-defmt", "printhor-hwi_mks_robin_nano?/with-defmt", "printhor-hwi_rp_2040?/with-defmt", "embedded-sdmmc?/defmt-log"]
-with-log = ["printhor-hwi_native?/with-log"]
-with-serial-usb = ["printhor-hwi_native?/with-serial-usb", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-serial-usb", "printhor-hwi_skr_mini_e3?/with-serial-usb", "printhor-hwi_mks_robin_nano?/with-serial-usb", "printhor-hwi_rp_2040?/with-serial-usb"]
-with-serial-port-1 = ["printhor-hwi_native?/with-serial-port-1", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-serial-port-1", "printhor-hwi_skr_mini_e3?/with-serial-port-1", "printhor-hwi_mks_robin_nano?/with-serial-port-1", "printhor-hwi_rp_2040?/with-serial-port-1"]
-with-serial-port-2 = ["printhor-hwi_native?/with-serial-port-2", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-serial-port-2", "printhor-hwi_skr_mini_e3?/with-serial-port-2", "printhor-hwi_mks_robin_nano?/with-serial-port-2", "printhor-hwi_rp_2040?/with-serial-port-2"]
-with-spi = ["printhor-hwi_native?/with-spi", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-spi", "printhor-hwi_skr_mini_e3?/with-spi", "printhor-hwi_mks_robin_nano?/with-spi", "printhor-hwi_rp_2040?/with-spi"]
-with-i2c = ["printhor-hwi_native?/with-i2c", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-i2c", "printhor-hwi_skr_mini_e3?/with-i2c", "printhor-hwi_mks_robin_nano?/with-i2c", "printhor-hwi_rp_2040?/with-i2c"]
-with-motion = ["printhor-hwi_native?/with-motion", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion", "printhor-hwi_skr_mini_e3?/with-motion", "printhor-hwi_mks_robin_nano?/with-motion", "printhor-hwi_rp_2040?/with-motion"]
-with-ps-on = ["printhor-hwi_native?/with-ps-on", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-ps-on", "printhor-hwi_skr_mini_e3?/with-ps-on", "printhor-hwi_mks_robin_nano?/with-ps-on", "printhor-hwi_rp_2040?/with-ps-on"]
+with-defmt = ["defmt", "defmt-rtt", "printhor-hwa-utils/with-defmt", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-defmt", "printhor-hwi_skr_mini_e3?/with-defmt", "printhor-hwi_mks_robin_nano?/with-defmt", "printhor-hwi_rp_2040?/with-defmt", "embedded-sdmmc?/defmt-log", "printhor-hwi_odyssey?/with-defmt"]
+with-log = ["printhor-hwi_native?/with-log", "printhor-hwi_wasm?/with-log"]
+with-serial-usb = ["printhor-hwi_native?/with-serial-usb", "printhor-hwi_wasm?/with-serial-usb", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-serial-usb", "printhor-hwi_skr_mini_e3?/with-serial-usb", "printhor-hwi_mks_robin_nano?/with-serial-usb", "printhor-hwi_rp_2040?/with-serial-usb", "printhor-hwi_odyssey?/with-serial-usb"]
+with-serial-port-1 = ["printhor-hwi_native?/with-serial-port-1", "printhor-hwi_wasm?/with-serial-port-1", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-serial-port-1", "printhor-hwi_skr_mini_e3?/with-serial-port-1", "printhor-hwi_mks_robin_nano?/with-serial-port-1", "printhor-hwi_rp_2040?/with-serial-port-1", "printhor-hwi_odyssey?/with-serial-port-1"]
+with-serial-port-2 = ["printhor-hwi_native?/with-serial-port-2", "printhor-hwi_wasm?/with-serial-port-2", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-serial-port-2", "printhor-hwi_skr_mini_e3?/with-serial-port-2", "printhor-hwi_mks_robin_nano?/with-serial-port-2", "printhor-hwi_rp_2040?/with-serial-port-2", "printhor-hwi_odyssey?/with-serial-port-2"]
+with-spi = ["printhor-hwi_native?/with-spi", "printhor-hwi_wasm?/with-spi", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-spi", "printhor-hwi_skr_mini_e3?/with-spi", "printhor-hwi_mks_robin_nano?/with-spi", "printhor-hwi_rp_2040?/with-spi", "printhor-hwi_odyssey?/with-spi"]
+with-i2c = ["printhor-hwi_native?/with-i2c", "printhor-hwi_wasm?/with-i2c", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-i2c", "printhor-hwi_skr_mini_e3?/with-i2c", "printhor-hwi_mks_robin_nano?/with-i2c", "printhor-hwi_rp_2040?/with-i2c", "printhor-hwi_odyssey?/with-i2c"]
+with-motion = ["printhor-hwi_native?/with-motion", "printhor-hwi_wasm?/with-motion", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion", "printhor-hwi_skr_mini_e3?/with-motion", "printhor-hwi_mks_robin_nano?/with-motion", "printhor-hwi_rp_2040?/with-motion", "printhor-hwi_odyssey?/with-motion"]
+with-ps-on = ["printhor-hwi_native?/with-ps-on", "printhor-hwi_wasm?/with-ps-on", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-ps-on", "printhor-hwi_skr_mini_e3?/with-ps-on", "printhor-hwi_mks_robin_nano?/with-ps-on", "printhor-hwi_rp_2040?/with-ps-on", "printhor-hwi_odyssey?/with-ps-on"]
 # The power supply on at boot (with-ps-on): the PS-ON pin active and the power reported on (ATX_ON)
 # right after, without an M80, as Marlin without PSU_DEFAULT_OFF. M81 and M80 switch it off and on
 # as usual. Ignored without with-ps-on. On by default on every board
 with-ps-on-default-on = []
 
-with-probe = ["embedded-hal-0", "with-homing", "printhor-hwi_native?/with-probe", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-probe", "printhor-hwi_skr_mini_e3?/with-probe", "printhor-hwi_mks_robin_nano?/with-probe", "printhor-hwi_rp_2040?/with-probe"]
-with-laser-or-spindle = ["printhor-hwi_native?/with-laser-or-spindle", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-laser-or-spindle", "printhor-hwi_skr_mini_e3?/with-laser-or-spindle", "printhor-hwi_mks_robin_nano?/with-laser-or-spindle", "printhor-hwi_rp_2040?/with-laser-or-spindle"]
-with-fan-layer = ["printhor-hwi_native?/with-fan-layer", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-fan-layer", "printhor-hwi_skr_mini_e3?/with-fan-layer", "printhor-hwi_mks_robin_nano?/with-fan-layer", "printhor-hwi_rp_2040?/with-fan-layer"]
-with-fan-extra-1 = ["printhor-hwi_native?/with-fan-extra-1", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-fan-extra-1", "printhor-hwi_skr_mini_e3?/with-fan-extra-1", "printhor-hwi_mks_robin_nano?/with-fan-extra-1", "printhor-hwi_rp_2040?/with-fan-extra-1"]
+with-probe = ["embedded-hal-0", "with-homing", "printhor-hwi_native?/with-probe", "printhor-hwi_wasm?/with-probe", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-probe", "printhor-hwi_skr_mini_e3?/with-probe", "printhor-hwi_mks_robin_nano?/with-probe", "printhor-hwi_rp_2040?/with-probe", "printhor-hwi_odyssey?/with-probe"]
+with-laser-or-spindle = ["printhor-hwi_native?/with-laser-or-spindle", "printhor-hwi_wasm?/with-laser-or-spindle", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-laser-or-spindle", "printhor-hwi_skr_mini_e3?/with-laser-or-spindle", "printhor-hwi_mks_robin_nano?/with-laser-or-spindle", "printhor-hwi_rp_2040?/with-laser-or-spindle", "printhor-hwi_odyssey?/with-laser-or-spindle"]
+# The inverter (VFD) of a spindle over RS-485 (Modbus RTU, or the protocol of Huanyang), in the second
+# serial port, which is not of a host then: SERIAL_PORT2_BAUD_RATE is that of the inverter. The PWM output is
+# only for a laser ($32=1)
+with-spindle-vfd = ["with-laser-or-spindle", "with-serial-port-2", "with-motion", "dialect-rs274ngc", "printhor-hwa-common/with-spindle-vfd", "printhor-hwi_native?/with-spindle-vfd"]
+with-fan-layer = ["printhor-hwi_native?/with-fan-layer", "printhor-hwi_wasm?/with-fan-layer", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-fan-layer", "printhor-hwi_skr_mini_e3?/with-fan-layer", "printhor-hwi_mks_robin_nano?/with-fan-layer", "printhor-hwi_rp_2040?/with-fan-layer", "printhor-hwi_odyssey?/with-fan-layer"]
+with-fan-extra-1 = ["printhor-hwi_native?/with-fan-extra-1", "printhor-hwi_wasm?/with-fan-extra-1", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-fan-extra-1", "printhor-hwi_skr_mini_e3?/with-fan-extra-1", "printhor-hwi_mks_robin_nano?/with-fan-extra-1", "printhor-hwi_rp_2040?/with-fan-extra-1", "printhor-hwi_odyssey?/with-fan-extra-1"]
 # The coolant output (M7 mist / M8 flood: on, M9: off), switched with the motion by the step
 # executor. Off by default: SKR Mini E3 V3 FAN2 (PB15), SKR Pico FAN3 (GPIO20), MKS Robin Nano V3.1
 # HE1 (PB0), Nucleo-64 + CNC shield coolant enable (A3: PB0), see the README of each board
-with-coolant = ["printhor-hwa-common/with-coolant", "printhor-hwi_native?/with-coolant", "printhor-hwi_skr_mini_e3?/with-coolant", "printhor-hwi_mks_robin_nano?/with-coolant", "printhor-hwi_rp_2040?/with-coolant", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-coolant"]
+with-coolant = ["printhor-hwa-common/with-coolant", "printhor-hwi_native?/with-coolant", "printhor-hwi_wasm?/with-coolant", "printhor-hwi_skr_mini_e3?/with-coolant", "printhor-hwi_mks_robin_nano?/with-coolant", "printhor-hwi_rp_2040?/with-coolant", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-coolant", "printhor-hwi_odyssey?/with-coolant"]
 
-with-hot-end = ["dep:micromath", "printhor-hwi_native?/with-hot-end", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-hot-end", "printhor-hwi_skr_mini_e3?/with-hot-end", "printhor-hwi_mks_robin_nano?/with-hot-end", "printhor-hwi_rp_2040?/with-hot-end"]
-with-hot-bed = ["dep:micromath", "printhor-hwi_native?/with-hot-bed", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-hot-bed", "printhor-hwi_skr_mini_e3?/with-hot-bed", "printhor-hwi_mks_robin_nano?/with-hot-bed", "printhor-hwi_rp_2040?/with-hot-bed"]
-## Heated chamber (Incubation): a heater and a thermistor for the air of the enclosure, M141/M191 (set,
+with-hot-end = ["dep:micromath", "printhor-hwi_native?/with-hot-end", "printhor-hwi_wasm?/with-hot-end", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-hot-end", "printhor-hwi_skr_mini_e3?/with-hot-end", "printhor-hwi_mks_robin_nano?/with-hot-end", "printhor-hwi_rp_2040?/with-hot-end", "printhor-hwi_odyssey?/with-hot-end"]
+with-hot-bed = ["dep:micromath", "printhor-hwi_native?/with-hot-bed", "printhor-hwi_wasm?/with-hot-bed", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-hot-bed", "printhor-hwi_skr_mini_e3?/with-hot-bed", "printhor-hwi_mks_robin_nano?/with-hot-bed", "printhor-hwi_rp_2040?/with-hot-bed", "printhor-hwi_odyssey?/with-hot-bed"]
+## Heated chamber (Testing): a heater and a thermistor for the air of the enclosure, M141/M191 (set,
 ## wait), M105 `C:`, M303 E-2 (autotune), M309 (PID). On the boards with a spare heater output and
 ## thermistor: the native simulator, the MKS Robin Nano V3.1 (HE1 + TH2)
-with-chamber = ["dep:micromath", "printhor-hwi_native?/with-chamber", "printhor-hwi_mks_robin_nano?/with-chamber"]
+with-chamber = ["dep:micromath", "printhor-hwi_native?/with-chamber", "printhor-hwi_wasm?/with-chamber", "printhor-hwi_mks_robin_nano?/with-chamber"]
 
 # The SD card (FAT volumes): the board selects its bus with `sd-card-uses-spi` or `sd-card-uses-sdio`
-with-sd-card = ["embedded-sdmmc", "printhor-hwi_native?/with-sd-card", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-sd-card", "printhor-hwi_skr_mini_e3?/with-sd-card", "printhor-hwi_mks_robin_nano?/with-sd-card", "printhor-hwi_rp_2040?/with-sd-card"]
-with-print-job = ["with-sd-card", "printhor-hwi_native?/with-print-job", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-print-job", "printhor-hwi_skr_mini_e3?/with-print-job", "printhor-hwi_mks_robin_nano?/with-print-job", "printhor-hwi_rp_2040?/with-print-job"]
+with-sd-card = ["embedded-sdmmc", "printhor-hwi_native?/with-sd-card", "printhor-hwi_wasm?/with-sd-card", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-sd-card", "printhor-hwi_skr_mini_e3?/with-sd-card", "printhor-hwi_mks_robin_nano?/with-sd-card", "printhor-hwi_rp_2040?/with-sd-card", "printhor-hwi_odyssey?/with-sd-card"]
+with-print-job = ["with-sd-card", "printhor-hwi_native?/with-print-job", "printhor-hwi_wasm?/with-print-job", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-print-job", "printhor-hwi_skr_mini_e3?/with-print-job", "printhor-hwi_mks_robin_nano?/with-print-job", "printhor-hwi_rp_2040?/with-print-job", "printhor-hwi_odyssey?/with-print-job"]
+
+# The SD card is also a USB disk of the host, next to the serial port. When the host ejects it with a new
+# firmware in it, the board restarts and installs it. On the boards that implement it: the Odyssey, the
+# SKR Mini E3 V3 and the MKS Robin Nano V3.1 (the USB of the V1.2 is only a serial port)
+with-sd-card-usb = ["with-sd-card", "with-serial-usb", "printhor-hwi_odyssey?/with-sd-card-usb", "printhor-hwi_skr_mini_e3?/with-sd-card-usb", "printhor-hwi_mks_robin_nano?/with-sd-card-usb"]
 
 # The end-stop inputs (M119, and the homing): without it the boards neither take nor read their pins
-with-endstops = ["printhor-hwa-common/with-endstops", "printhor-hwi_native?/with-endstops", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-endstops", "printhor-hwi_skr_mini_e3?/with-endstops", "printhor-hwi_mks_robin_nano?/with-endstops", "printhor-hwi_rp_2040?/with-endstops"]
+with-endstops = ["printhor-hwa-common/with-endstops", "printhor-hwi_native?/with-endstops", "printhor-hwi_wasm?/with-endstops", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-endstops", "printhor-hwi_skr_mini_e3?/with-endstops", "printhor-hwi_mks_robin_nano?/with-endstops", "printhor-hwi_rp_2040?/with-endstops", "printhor-hwi_odyssey?/with-endstops"]
 # The homing (G28): it finds the end-stops
 with-homing = ["with-endstops"]
 # Trinamic stepper drivers configured over their UART (run current with M907, microsteps): currently
 # the only driver supported is the TMC2209
-with-trinamic = ["tmc2209", "printhor-hwa-common/with-trinamic", "printhor-hwi_native?/with-trinamic", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-trinamic", "printhor-hwi_skr_mini_e3?/with-trinamic", "printhor-hwi_mks_robin_nano?/with-trinamic", "printhor-hwi_rp_2040?/with-trinamic"]
+with-trinamic = ["tmc2209", "printhor-hwa-common/with-trinamic", "printhor-hwi_native?/with-trinamic", "printhor-hwi_wasm?/with-trinamic", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-trinamic", "printhor-hwi_skr_mini_e3?/with-trinamic", "printhor-hwi_mks_robin_nano?/with-trinamic", "printhor-hwi_rp_2040?/with-trinamic", "printhor-hwi_odyssey?/with-trinamic"]
 
 # Settings persistence (M500/M501) in a non-volatile memory (EEPROM). Only for boards having one
-with-eeprom = ["printhor-hwa-common/with-eeprom", "printhor-hwi_native?/with-eeprom", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-eeprom", "printhor-hwi_skr_mini_e3?/with-eeprom", "printhor-hwi_mks_robin_nano?/with-eeprom", "printhor-hwi_rp_2040?/with-eeprom"]
+with-eeprom = ["printhor-hwa-common/with-eeprom", "printhor-hwi_native?/with-eeprom", "printhor-hwi_wasm?/with-eeprom", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-eeprom", "printhor-hwi_skr_mini_e3?/with-eeprom", "printhor-hwi_mks_robin_nano?/with-eeprom", "printhor-hwi_rp_2040?/with-eeprom", "printhor-hwi_odyssey?/with-eeprom"]
 
 # Links the firmware at the start of the flash, over the board's bootloader (if any). Both halves go
 # together: the linker script (build.rs: no board memory.x) and the board code (no bootloader state
@@ -141,29 +151,37 @@ wip-tests = []
 
 # GRBL host compatibility: the `?` status and the `$` system commands (`$I`: build info)
 grbl-compat = ["async-gcode/parse-grbl-commands"]
+# The G-code of the CNC machines (RS274NGC, as GRBL and LinuxCNC): several codes in a line, work offsets,
+# inches, canned cycles, tool table... instead of the RepRap one
+dialect-rs274ngc = ["grbl-compat", "with-motion"]
+# The parameters (`#1`, `#<name>`), the expressions (`[#1 * 2]`) and, in the programs of the SD card, the flow
+# control (`o100 sub`, `if`, `while`..., `M98`) of LinuxCNC
+with-gcode-params = ["dialect-rs274ngc", "async-gcode/parse-expression-text"]
+# The cutter radius compensation (`G41`, `G42`): the tool goes at its radius of the contour programmed
+with-cutter-comp = ["dialect-rs274ngc", "with-arcs"]
 
-with-x-axis = ["printhor-hwi_native?/with-x-axis", "printhor-hwi_skr_mini_e3?/with-x-axis", "printhor-hwi_mks_robin_nano?/with-x-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-x-axis", "printhor-hwi_rp_2040?/with-x-axis"]
-with-y-axis = ["printhor-hwi_native?/with-y-axis", "printhor-hwi_skr_mini_e3?/with-y-axis", "printhor-hwi_mks_robin_nano?/with-y-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-y-axis", "printhor-hwi_rp_2040?/with-y-axis"]
-with-z-axis = ["printhor-hwi_native?/with-z-axis", "printhor-hwi_skr_mini_e3?/with-z-axis", "printhor-hwi_mks_robin_nano?/with-z-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-z-axis", "printhor-hwi_rp_2040?/with-z-axis"]
-with-e-axis = ["printhor-hwi_native?/with-e-axis", "printhor-hwi_skr_mini_e3?/with-e-axis", "printhor-hwi_mks_robin_nano?/with-e-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-e-axis", "printhor-hwi_rp_2040?/with-e-axis"]
-with-a-axis = ["printhor-hwi_native?/with-a-axis", "printhor-hwi_skr_mini_e3?/with-a-axis", "printhor-hwi_mks_robin_nano?/with-a-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-a-axis", "printhor-hwi_rp_2040?/with-a-axis"]
-with-b-axis = ["printhor-hwi_native?/with-b-axis", "printhor-hwi_skr_mini_e3?/with-b-axis", "printhor-hwi_mks_robin_nano?/with-b-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-b-axis", "printhor-hwi_rp_2040?/with-b-axis"]
-with-c-axis = ["printhor-hwi_native?/with-c-axis", "printhor-hwi_skr_mini_e3?/with-c-axis", "printhor-hwi_mks_robin_nano?/with-c-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-c-axis", "printhor-hwi_rp_2040?/with-c-axis"]
-with-i-axis = ["printhor-hwi_native?/with-i-axis", "printhor-hwi_skr_mini_e3?/with-i-axis", "printhor-hwi_mks_robin_nano?/with-i-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-i-axis", "printhor-hwi_rp_2040?/with-i-axis"]
-with-j-axis = ["printhor-hwi_native?/with-j-axis", "printhor-hwi_skr_mini_e3?/with-j-axis", "printhor-hwi_mks_robin_nano?/with-j-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-j-axis", "printhor-hwi_rp_2040?/with-j-axis"]
-with-k-axis = ["printhor-hwi_native?/with-k-axis", "printhor-hwi_skr_mini_e3?/with-k-axis", "printhor-hwi_mks_robin_nano?/with-k-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-k-axis", "printhor-hwi_rp_2040?/with-k-axis"]
-with-u-axis = ["printhor-hwi_native?/with-u-axis", "printhor-hwi_skr_mini_e3?/with-u-axis", "printhor-hwi_mks_robin_nano?/with-u-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-u-axis", "printhor-hwi_rp_2040?/with-u-axis"]
-with-v-axis = ["printhor-hwi_native?/with-v-axis", "printhor-hwi_skr_mini_e3?/with-v-axis", "printhor-hwi_mks_robin_nano?/with-v-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-v-axis", "printhor-hwi_rp_2040?/with-v-axis"]
-with-w-axis = ["printhor-hwi_native?/with-w-axis", "printhor-hwi_skr_mini_e3?/with-w-axis", "printhor-hwi_mks_robin_nano?/with-w-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-w-axis", "printhor-hwi_rp_2040?/with-w-axis"]
+with-x-axis = ["printhor-hwi_native?/with-x-axis", "printhor-hwi_wasm?/with-x-axis", "printhor-hwi_skr_mini_e3?/with-x-axis", "printhor-hwi_mks_robin_nano?/with-x-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-x-axis", "printhor-hwi_rp_2040?/with-x-axis", "printhor-hwi_odyssey?/with-x-axis"]
+with-y-axis = ["printhor-hwi_native?/with-y-axis", "printhor-hwi_wasm?/with-y-axis", "printhor-hwi_skr_mini_e3?/with-y-axis", "printhor-hwi_mks_robin_nano?/with-y-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-y-axis", "printhor-hwi_rp_2040?/with-y-axis", "printhor-hwi_odyssey?/with-y-axis"]
+with-z-axis = ["printhor-hwi_native?/with-z-axis", "printhor-hwi_wasm?/with-z-axis", "printhor-hwi_skr_mini_e3?/with-z-axis", "printhor-hwi_mks_robin_nano?/with-z-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-z-axis", "printhor-hwi_rp_2040?/with-z-axis", "printhor-hwi_odyssey?/with-z-axis"]
+with-e-axis = ["printhor-hwi_native?/with-e-axis", "printhor-hwi_wasm?/with-e-axis", "printhor-hwi_skr_mini_e3?/with-e-axis", "printhor-hwi_mks_robin_nano?/with-e-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-e-axis", "printhor-hwi_rp_2040?/with-e-axis", "printhor-hwi_odyssey?/with-e-axis"]
+with-a-axis = ["printhor-hwi_native?/with-a-axis", "printhor-hwi_wasm?/with-a-axis", "printhor-hwi_skr_mini_e3?/with-a-axis", "printhor-hwi_mks_robin_nano?/with-a-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-a-axis", "printhor-hwi_rp_2040?/with-a-axis", "printhor-hwi_odyssey?/with-a-axis"]
+with-b-axis = ["printhor-hwi_native?/with-b-axis", "printhor-hwi_wasm?/with-b-axis", "printhor-hwi_skr_mini_e3?/with-b-axis", "printhor-hwi_mks_robin_nano?/with-b-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-b-axis", "printhor-hwi_rp_2040?/with-b-axis", "printhor-hwi_odyssey?/with-b-axis"]
+with-c-axis = ["printhor-hwi_native?/with-c-axis", "printhor-hwi_wasm?/with-c-axis", "printhor-hwi_skr_mini_e3?/with-c-axis", "printhor-hwi_mks_robin_nano?/with-c-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-c-axis", "printhor-hwi_rp_2040?/with-c-axis", "printhor-hwi_odyssey?/with-c-axis"]
+with-i-axis = ["printhor-hwi_native?/with-i-axis", "printhor-hwi_wasm?/with-i-axis", "printhor-hwi_skr_mini_e3?/with-i-axis", "printhor-hwi_mks_robin_nano?/with-i-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-i-axis", "printhor-hwi_rp_2040?/with-i-axis", "printhor-hwi_odyssey?/with-i-axis"]
+with-j-axis = ["printhor-hwi_native?/with-j-axis", "printhor-hwi_wasm?/with-j-axis", "printhor-hwi_skr_mini_e3?/with-j-axis", "printhor-hwi_mks_robin_nano?/with-j-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-j-axis", "printhor-hwi_rp_2040?/with-j-axis", "printhor-hwi_odyssey?/with-j-axis"]
+with-k-axis = ["printhor-hwi_native?/with-k-axis", "printhor-hwi_wasm?/with-k-axis", "printhor-hwi_skr_mini_e3?/with-k-axis", "printhor-hwi_mks_robin_nano?/with-k-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-k-axis", "printhor-hwi_rp_2040?/with-k-axis", "printhor-hwi_odyssey?/with-k-axis"]
+with-u-axis = ["printhor-hwi_native?/with-u-axis", "printhor-hwi_wasm?/with-u-axis", "printhor-hwi_skr_mini_e3?/with-u-axis", "printhor-hwi_mks_robin_nano?/with-u-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-u-axis", "printhor-hwi_rp_2040?/with-u-axis", "printhor-hwi_odyssey?/with-u-axis"]
+with-v-axis = ["printhor-hwi_native?/with-v-axis", "printhor-hwi_wasm?/with-v-axis", "printhor-hwi_skr_mini_e3?/with-v-axis", "printhor-hwi_mks_robin_nano?/with-v-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-v-axis", "printhor-hwi_rp_2040?/with-v-axis", "printhor-hwi_odyssey?/with-v-axis"]
+with-w-axis = ["printhor-hwi_native?/with-w-axis", "printhor-hwi_wasm?/with-w-axis", "printhor-hwi_skr_mini_e3?/with-w-axis", "printhor-hwi_mks_robin_nano?/with-w-axis", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-w-axis", "printhor-hwi_rp_2040?/with-w-axis", "printhor-hwi_odyssey?/with-w-axis"]
 
-float-point-f32-impl = ["printhor-hwa-common/float-point-f32-impl", "printhor-hwi_native?/float-point-f32-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/float-point-f32-impl", "printhor-hwi_skr_mini_e3?/float-point-f32-impl", "printhor-hwi_mks_robin_nano?/float-point-f32-impl", "printhor-hwi_rp_2040?/float-point-f32-impl"]
-# The f32 backend with the float routines of Qfplib-M0 instead of the compiler's: the boards with a
-# Cortex-M0+ (SKR Mini E3 V3, RP2040). Qfplib is licensed under the GNU GPL v2 only, unlike printhor
+float-point-f32-impl = ["printhor-hwa-common/float-point-f32-impl", "printhor-hwi_native?/float-point-f32-impl", "printhor-hwi_wasm?/float-point-f32-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/float-point-f32-impl", "printhor-hwi_skr_mini_e3?/float-point-f32-impl", "printhor-hwi_mks_robin_nano?/float-point-f32-impl", "printhor-hwi_rp_2040?/float-point-f32-impl", "printhor-hwi_odyssey?/float-point-f32-impl"]
+# The f32 backend with the float routines of Qfplib-M0 instead of the compiler's: the boards without
+# FPU (SKR Mini E3 V3, RP2040, MKS Robin Nano V1.2). Qfplib is licensed under the GNU GPL v2 only, unlike printhor
 # (MIT): a firmware built with it is GPL v2 as a whole (printhor-hwa-common, printhor-qfplib)
-float-point-f32-qfplib-impl = ["printhor-hwa-common/float-point-f32-qfplib-impl", "printhor-hwi_skr_mini_e3?/float-point-f32-qfplib-impl", "printhor-hwi_rp_2040?/float-point-f32-qfplib-impl"]
-fixed-point-i64-impl = ["printhor-hwa-common/fixed-point-i64-impl", "printhor-hwi_native?/fixed-point-i64-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/fixed-point-i64-impl", "printhor-hwi_skr_mini_e3?/fixed-point-i64-impl", "printhor-hwi_mks_robin_nano?/fixed-point-i64-impl", "printhor-hwi_rp_2040?/fixed-point-i64-impl"]
-float-point-f64-impl = ["printhor-hwa-common/float-point-f64-impl", "printhor-hwi_native?/float-point-f64-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/float-point-f64-impl", "printhor-hwi_skr_mini_e3?/float-point-f64-impl", "printhor-hwi_mks_robin_nano?/float-point-f64-impl", "printhor-hwi_rp_2040?/float-point-f64-impl"]
-fixed-point-128-impl = ["printhor-hwa-common/fixed-point-128-impl", "printhor-hwi_native?/fixed-point-128-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/fixed-point-128-impl", "printhor-hwi_skr_mini_e3?/fixed-point-128-impl", "printhor-hwi_mks_robin_nano?/fixed-point-128-impl", "printhor-hwi_rp_2040?/fixed-point-128-impl", "rust_decimal", "rust_decimal_macros"]
+float-point-f32-qfplib-impl = ["printhor-hwa-common/float-point-f32-qfplib-impl", "printhor-hwi_skr_mini_e3?/float-point-f32-qfplib-impl", "printhor-hwi_mks_robin_nano?/float-point-f32-qfplib-impl", "printhor-hwi_rp_2040?/float-point-f32-qfplib-impl"]
+fixed-point-i64-impl = ["printhor-hwa-common/fixed-point-i64-impl", "printhor-hwi_native?/fixed-point-i64-impl", "printhor-hwi_wasm?/fixed-point-i64-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/fixed-point-i64-impl", "printhor-hwi_skr_mini_e3?/fixed-point-i64-impl", "printhor-hwi_mks_robin_nano?/fixed-point-i64-impl", "printhor-hwi_rp_2040?/fixed-point-i64-impl", "printhor-hwi_odyssey?/fixed-point-i64-impl"]
+float-point-f64-impl = ["printhor-hwa-common/float-point-f64-impl", "printhor-hwi_native?/float-point-f64-impl", "printhor-hwi_wasm?/float-point-f64-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/float-point-f64-impl", "printhor-hwi_skr_mini_e3?/float-point-f64-impl", "printhor-hwi_mks_robin_nano?/float-point-f64-impl", "printhor-hwi_rp_2040?/float-point-f64-impl", "printhor-hwi_odyssey?/float-point-f64-impl"]
+fixed-point-128-impl = ["printhor-hwa-common/fixed-point-128-impl", "printhor-hwi_native?/fixed-point-128-impl", "printhor-hwi_wasm?/fixed-point-128-impl", "printhor-hwi_nucleo_64_arduino_cnc_hat?/fixed-point-128-impl", "printhor-hwi_skr_mini_e3?/fixed-point-128-impl", "printhor-hwi_mks_robin_nano?/fixed-point-128-impl", "printhor-hwi_rp_2040?/fixed-point-128-impl", "rust_decimal", "rust_decimal_macros", "printhor-hwi_odyssey?/fixed-point-128-impl"]
 
 # Debug trick for testing timings with digital probe. Enable is threated as reference output clock.
 
@@ -179,6 +197,13 @@ debug-gcode = []
 debug-position = []
 debug-position-deviation = []
 debug-motion = []
+# Reports the measurements of the bed mesh to the host (the channel of M118, HOST_CHANNEL: USB on the
+# SKR Mini E3), as `echo:MESH` lines: the grid and the probe point of G29, every point as the probe
+# measured it (`real:`) and, where a correction applies, both values (`correction:`, what the mesh
+# adds to the motors there, relative to the probe point, and `corrected:`, what it leaves); G30 the
+# same, and M420 V the stored mesh. A capture feeds the unit tests of bed_mesh (see
+# doc/MESH_LEVELING.md). Brings with-mesh-leveling
+debug-mesh-leveling = ["with-mesh-leveling"]
 # Motion execution metrics (step ticker load, stalls, profile/planner costs), reported by M800
 motion-metrics = []
 # On-target micro-benchmarks of the motion hot paths, run by M801 (a measuring tool: ~8 KB of flash
@@ -207,19 +232,19 @@ debug-motion-broadcast = []
 debug-homing-latency = []
 # A specific hack to verify motion distances match the expectations
 assert-motion = []
-# The step engine (isr_plan.md, Phase 3): a timer fed by circular DMA plays the step pulses, rendered
-# ahead of time by the step plan executor (the board provides its `StepEngineHw`: the SKR Mini E3 V3,
-# its STEP pins on timer outputs, and the MKS Robin Nano V3.1, its pins written through BSRR)
-step-engine-dma = ["printhor-hwi_skr_mini_e3?/step-engine-dma", "printhor-hwi_mks_robin_nano?/step-engine-dma"]
+# The step engine (isr_plan.md, Phase 3): timers and DMA play the step pulses, rendered ahead of time
+# by the step plan executor (the board provides its hardware: the SKR Mini E3 V3, its STEP pins on
+# timer outputs, and the MKS Robin Nano V3.1 and V1.2 and the Odyssey, their pins written through BSRR)
+step-engine-dma = ["printhor-hwi_skr_mini_e3?/step-engine-dma", "printhor-hwi_mks_robin_nano?/step-engine-dma", "printhor-hwi_odyssey?/step-engine-dma"]
 # Timmins instrumentation
-verbose-timings = ["printhor-hwi_native?/verbose-timings", "printhor-hwi_skr_mini_e3?/verbose-timings", "printhor-hwi_mks_robin_nano?/verbose-timings", "printhor-hwi_nucleo_64_arduino_cnc_hat?/verbose-timings", "printhor-hwi_rp_2040?/verbose-timings"]
+verbose-timings = ["printhor-hwi_native?/verbose-timings", "printhor-hwi_wasm?/verbose-timings", "printhor-hwi_skr_mini_e3?/verbose-timings", "printhor-hwi_mks_robin_nano?/verbose-timings", "printhor-hwi_nucleo_64_arduino_cnc_hat?/verbose-timings", "printhor-hwi_rp_2040?/verbose-timings"]
 
 # The SD card on an SPI bus (most boards)
 sd-card-uses-spi = ["with-spi", "printhor-hwa-common/sd-card-spi", "printhor-hwi_skr_mini_e3?/sd-card-uses-spi", "printhor-hwi_mks_robin_nano?/sd-card-uses-spi"]
-# The SD card on the SDIO bus of the MCU (MKS Robin Nano V1.2)
-sd-card-uses-sdio = ["with-sdio", "printhor-hwa-common/sd-card-sdio", "printhor-hwi_mks_robin_nano?/sd-card-uses-sdio"]
-# The SDIO bus of the MCU (the SD card of the MKS Robin Nano V1.2), as `with-spi` is the SPI one
-with-sdio = ["printhor-hwi_mks_robin_nano?/with-sdio"]
+# The SD card on the SDIO bus of the MCU (MKS Robin Nano V1.2, Odyssey)
+sd-card-uses-sdio = ["with-sdio", "printhor-hwa-common/sd-card-sdio", "printhor-hwi_mks_robin_nano?/sd-card-uses-sdio", "printhor-hwi_odyssey?/sd-card-uses-sdio"]
+# The SDIO bus of the MCU (the SD card of the MKS Robin Nano V1.2 and of the Odyssey), as `with-spi` is the SPI one
+with-sdio = ["printhor-hwi_mks_robin_nano?/with-sdio", "printhor-hwi_odyssey?/with-sdio"]
 bypass-hotend = []
 bypass-hotbed = []
 
@@ -321,6 +346,9 @@ cartessian-cnc = [
     "with-homing", # default
     "with-x-axis", "with-y-axis", "with-z-axis",
     "with-laser-or-spindle",
+    "dialect-rs274ngc", # default
+    "with-gcode-params", # default
+    "with-cutter-comp", # default (with it, the arcs)
 ]
 
 # An FDM printer, Core-XY
@@ -341,6 +369,9 @@ core-xy-cnc = [
     "with-homing", # default
     "with-x-axis", "with-y-axis", "with-z-axis",
     "with-laser-or-spindle",
+    "dialect-rs274ngc", # default
+    "with-gcode-params", # default
+    "with-cutter-comp", # default (with it, the arcs)
 ]
 
 # A quadruped robot: four legs of three joints (servos over I2C, the only way to broadcast the motion
@@ -380,6 +411,53 @@ native = [
     "with-eeprom", # default
 ]
 
+#### BROWSER SIMULATOR (WebAssembly) ##############################################################
+
+# The board alone: the firmware as a WebAssembly module (`--target wasm32-unknown-unknown`), that
+# Printhor Studio runs in the browser and shows in its simulator panel (see
+# hwi-boards/printhor-hwi_wasm/README.md). Its log goes to the panel
+wasm = ["printhor-hwi_wasm", "with-log"]
+
+# The board with its usual options: the USB serial port (the hosts: Printhor Studio, and Pronterface
+# or Universal G-code Sender through the relay of the Studio helper), serial port 1 (the console of
+# the simulator panel), the probe with the bed mesh and the settings kept in the browser (M500)
+wasm_base = [
+    "wasm",
+    "with-ps-on-default-on", # default: with with-ps-on, the power supply on at boot
+    "with-ps-on", # default
+    "with-serial-usb", # default
+    "with-serial-port-1", # default
+    "fixed-point-i64-impl", # default
+    "with-motion", # default
+    "with-motion-stepper", # default
+    "with-x-axis", # default
+    "with-y-axis", # default
+    "with-z-axis", # default
+    "with-motion-chaining", # default
+    "with-arcs", # default
+    "with-beziers", # default
+    "with-endstops", # default
+    "with-probe", # default
+    "with-mesh-leveling", # default
+    "with-eeprom", # default
+]
+
+# A simulated FDM printer (a cartesian one, as a P3Steel)
+wasm_fdm = [
+    "wasm_base",
+    "cartessian-fdm",
+    "marlin-compat", # default
+    "with-fan-extra-1", # default
+]
+
+# A simulated CNC mill or laser (cartesian)
+wasm_cnc = [
+    "wasm_base",
+    "cartessian-cnc",
+    "grbl-compat", # default
+    "with-coolant", # default
+]
+
 #### MKS ROBIN NANO V3.1 ###########################################################################
 
 # The board alone. Behind the MKS bootloader (app at 0x0800C000): updatable from the SD card and
@@ -415,14 +493,15 @@ mks_robin_nano_fdm = [
     "mks_robin_nano_base",
     "cartessian-fdm",
     "with-fan-extra-1", # default
+    "with-probe", # default: on its own too, without the bed mesh
     "with-mesh-leveling", # default
 ]
 
 #### MKS ROBIN NANO V1.2 ###########################################################################
 
 # The board alone: STM32F103VET6 (Cortex-M3 @ 72 MHz, no FPU: target thumbv7m-none-eabi). Behind the
-# MKS bootloader (app at 0x08007000): updatable from the SD card (`Robin_nano35.bin` or `Robin_nano43.bin`
-# by the display, encrypted as Marlin's) and flashable with an ST-Link (add `without-bootloader` to link at 0x08000000). Its USB
+# MKS bootloader (app at 0x08007000): updatable from the SD card (`Robin_nano35.bin`, `Robin_nano43.bin`
+# or, without a display, `Robin_nano.bin`, encrypted as Marlin's) and flashable with an ST-Link (add `without-bootloader` to link at 0x08000000). Its USB
 # port is a CH340 on USART3: serial port 1 (`with-serial-port-1`) or, as the USB port, `with-serial-usb`: one or the
 # other. The settings (`with-eeprom`) in its AT24C16
 mks_robin_nano_v1_2 = ["mks_robin_nano", "printhor-hwi_mks_robin_nano/mks_robin_nano_v1_2"]
@@ -449,6 +528,7 @@ mks_robin_nano_v1_2_fdm = [
     "mks_robin_nano_v1_2_base",
     "cartessian-fdm",
     "with-fan-extra-1", # default
+    "with-probe", # default: on its own too, without the bed mesh
     "with-mesh-leveling", # default
 ]
 
@@ -521,8 +601,9 @@ rp-2040_base = [
 skr_pico_v1 = ["printhor-hwi_rp_2040", "printhor-hwi_rp_2040/skr_pico_v1", "cortex-m-rt"]
 
 # The board with its usual options: the motion on its own core, the TMC2209 drivers, the BLTouch
-# (probe header) and the settings in the flash (M500). Add `with-motion-core-xy-kinematics` for a
-# Voron V0. Motion execution metrics (M800, two time reads per step tick): `motion-metrics`
+# (probe header) with the bed mesh (G29) and the settings in the flash (M500). Add
+# `with-motion-core-xy-kinematics` for a Voron V0. Motion execution metrics (M800, two time reads per
+# step tick): `motion-metrics`
 skr_pico_v1_base = [
     "skr_pico_v1",
     "with-ps-on-default-on", # default: with with-ps-on, the power supply on at boot
@@ -543,19 +624,56 @@ skr_pico_v1_base = [
     "with-serial-port-1", # default: the Raspberry Pi header (UART0)
     "with-trinamic", # default
     "with-probe", # default
+    # The bed mesh wherever the probe is on by default
+    "with-mesh-leveling", # default
     "with-eeprom", # default
     "float-point-f32-impl", # default
     "step-isr-in-ram", # default
 ]
 
 # SKR Pico V1.0 as an FDM printer: hot-end (HE/TH0), bed (HB/THB), layer fan (FAN1) and extra fan
-# (FAN2, M106 P1); the bed mesh (G29) on the BLTouch
+# (FAN2, M106 P1); the bed mesh (G29) on the BLTouch, from the base
 skr_pico_v1_fdm = [
     "skr_pico_v1_base",
     "cartessian-fdm",
     "marlin-compat", # default
     "with-fan-extra-1", # default
-    "with-mesh-leveling", # default
+]
+
+#### SEEED ODYSSEY-STM32MP135D (CORTEX-A7, BARE METAL) #############################################
+
+# The board alone: target armv7a-none-eabihf, no operating system. Its first stage boot loader sets up
+# the DDR and loads the firmware there, see hwi-boards/printhor-hwi_odyssey/README.md
+odyssey_stm32mp135d = ["printhor-hwi_odyssey", "printhor-hwi_odyssey/odyssey_stm32mp135d"]
+
+# The board with its usual options: step/dir drivers on the 40-pin header, the console on its USB-C
+odyssey_stm32mp135d_base = [
+    "odyssey_stm32mp135d",
+    "with-ps-on-default-on", # default: with with-ps-on, the power supply on at boot
+    "with-motion", # default
+    "with-motion-stepper", # default
+    "with-motion-chaining", # default
+    "with-motion-core", # default: the motion over the rest (an executor of a higher priority)
+    "step-engine-dma", # default: a pulse per step, for every driver (the step ticker needs with-trinamic)
+    "with-x-axis", # default
+    "with-y-axis", # default
+    "with-arcs", # default
+    "with-beziers", # default
+    "with-serial-usb", # default
+    "with-serial-port-1", # default: the debug header (UART4)
+    "with-eeprom", # default: the settings (M500) in the AT24C256 of the board
+    "with-print-job", # default
+    "sd-card-uses-sdio", # default: the bus of its SD card
+    "with-sd-card-usb", # default: the SD card as a USB disk of the host
+    "float-point-f32-impl", # default
+]
+
+# Odyssey as an FDM printer: hot-end, bed, layer fan and extra fan
+odyssey_stm32mp135d_fdm = [
+    "odyssey_stm32mp135d_base",
+    "cartessian-fdm",
+    "marlin-compat", # default
+    "with-fan-extra-1", # default
 ]
 
 #################
@@ -581,7 +699,7 @@ embedded-hal-0 = { package = "embedded-hal", version = "0", features = ["unprove
 
 heapless = { version = "0.9.3", default-features = false, features = [] }
 
-async-gcode = { package = "printhor-async-gcode", version = "0.5.0", path = "../libs/async-gcode", default-features = false, features=["parse-trailing-comment", "optional-value", "string-value", "parse-checksum"]}
+async-gcode = { package = "printhor-async-gcode", version = "0.6.1", path = "../libs/async-gcode", default-features = false, features=["parse-trailing-comment", "optional-value", "string-value", "parse-checksum"]}
 
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 
@@ -594,18 +712,20 @@ embedded-io-async = { version = "0.7.0", default-features = false, features = []
 tmc2209 = { version = "0.3.0", optional = true }
 
 # Common base
-printhor-hwa-common = { version = "0.1.0", default-features = false, features = [], path = "../printhor-hwa-common" }
-printhor-hwa-utils = { version = "0.1.0", default-features = false, features = [], path = "../printhor-hwa-utils" }
+printhor-hwa-common = { version = "0.2.0", default-features = false, features = [], path = "../printhor-hwa-common" }
+printhor-hwa-utils = { version = "0.2.0", default-features = false, features = [], path = "../printhor-hwa-utils" }
 rust_decimal = { optional = true, version = "1.43.0", default-features = false, features = ["maths"] }
 rust_decimal_macros = { optional = true, version = "1.40.0" }
 
 # Boards (from [patch.crates-io] of the workspace). They are separate workspaces, outside this one:
 # publish them before this crate, as crates.io requires every dependency, optional ones included
-printhor-hwi_native = { version = "0.1.0", default-features = false, optional = true }
-printhor-hwi_skr_mini_e3 = { version = "0.1.0", default-features = false, optional = true }
-printhor-hwi_mks_robin_nano = { version = "0.1.0", default-features = false, optional = true }
-printhor-hwi_nucleo_64_arduino_cnc_hat = { version = "0.1.0", default-features = false, optional = true }
-printhor-hwi_rp_2040 = { version = "0.1.0", default-features = false, optional = true }
+printhor-hwi_native = { version = "0.2.0", default-features = false, optional = true }
+printhor-hwi_wasm = { version = "0.2.0", default-features = false, optional = true }
+printhor-hwi_skr_mini_e3 = { version = "0.2.0", default-features = false, optional = true }
+printhor-hwi_mks_robin_nano = { version = "0.2.0", default-features = false, optional = true }
+printhor-hwi_nucleo_64_arduino_cnc_hat = { version = "0.2.0", default-features = false, optional = true }
+printhor-hwi_rp_2040 = { version = "0.2.0", default-features = false, optional = true }
+printhor-hwi_odyssey = { version = "0.2.0", default-features = false, optional = true }
 
 ### machinery
 

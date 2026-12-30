@@ -115,7 +115,13 @@ pub async fn task_defer(
                 #[cfg(test)]
                 if crate::tasks::task_integration::INTEGRATION_STATUS.signaled() {
                     hwa::info!("[task_defer] Ending gracefully");
-                    return ();
+                    return ;
+                }
+                // Halted by another task (a heater fault): the answers held behind a deferred one
+                // that may never come go out
+                #[cfg(grbl_replies)]
+                if processor.event_bus.has_flags(hwa::EventFlags::SYS_ALARM).await {
+                    processing::grbl::replies::release(&processor).await;
                 }
             }
 
@@ -138,11 +144,17 @@ pub async fn task_defer(
                         if #[cfg(feature="trace-commands")] {
                             let msg = crate::processing::LineBuf::<192>::from_fmt(format_args!("ok; [trace-commands] {:?} completed @{:?}\n", action, channel));
                             hwa::info!("[task-defer] {}", msg.as_str().trim_end());
+                            #[cfg(not(grbl_replies))]
                             processor.write(channel, msg.as_str()).await;
-
+                            // Then the answers held behind it
+                            #[cfg(grbl_replies)]
+                            processing::grbl::replies::answer_deferred(&processor, channel, _order_num, msg.as_str()).await;
                         }
                         else {
+                            #[cfg(not(grbl_replies))]
                             processor.write_ok(channel).await;
+                            #[cfg(grbl_replies)]
+                            processing::grbl::replies::answer_deferred(&processor, channel, _order_num, "ok\n").await;
                         }
                     }
                 }

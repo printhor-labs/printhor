@@ -1,0 +1,113 @@
+[package]
+name = "printhor-hwi_odyssey"
+version = "0.2.0"
+edition = "2024"
+authors = ["Carlos Barrales Ruiz <cbruiz@gmail.com>"]
+description = "Printhor Hardware Abstraction for the Seeed ODYSSEY-STM32MP135D (Cortex-A7), bare-metal"
+readme = "README.md"
+repository = "https://github.com/printhor-labs/printhor"
+keywords = ["hardware", "abstraction"]
+license = "MIT"
+documentation = "https://docs.rs/printhor-hwi_odyssey"
+# The linker scripts go to the final binary through its build script
+links = "printhor_hwi_odyssey"
+
+# docs.rs builds the documentation for the MCU target (default features)
+[package.metadata.docs.rs]
+targets = ["armv7a-none-eabihf"]
+
+[lib]
+
+[features]
+default = [
+    "odyssey_stm32mp135d",
+    "with-serial-usb", "with-serial-port-1",
+    "with-motion", "with-motion-cartessian-kinematics", "with-x-axis",
+    "float-point-f32-impl",
+]
+
+# Board kind
+odyssey_stm32mp135d = ["embassy-time/tick-hz-1_000_000"]
+nightly = ["embassy-executor/nightly"]
+
+# Hardware device features
+with-serial-usb = ["embassy-stm32mp13/usb-otg", "embassy-usb", "printhor-hwa-common/with-serial-usb"]
+with-serial-port-1 = ["embedded-io-async", "printhor-hwa-common/with-serial-port-1"]
+with-serial-port-2 = ["embedded-io-async", "printhor-hwa-common/with-serial-port-2"]
+with-print-job = ["printhor-hwa-common/with-print-job"]
+# Nothing of printhor would use them on this board (see the compile_error! of the board)
+with-spi = ["printhor-hwa-common/with-spi"]
+with-i2c = ["printhor-hwa-common/with-i2c"]
+with-motion-broadcast = ["printhor-hwa-common/with-motion-broadcast"]
+with-motion-delta-kinematics = ["printhor-hwa-common/with-motion-delta-kinematics"]
+with-motion-anthropomorphic-kinematics = ["printhor-hwa-common/with-motion-anthropomorphic-kinematics"]
+
+# TMC2209 on the USART2, a single wire (pin 8 of the header)
+with-trinamic = ["printhor-hwa-common/with-trinamic"]
+# The motion in an executor of its own, of a higher priority (the MCU has a single core)
+with-motion-core = ["with-motion", "printhor-hwa-common/with-motion-core"]
+# TIM8 and the DMA play the step pulses
+step-engine-dma = ["with-motion", "printhor-hwa-common/step-engine-train"]
+
+with-hot-end = ["printhor-hwa-common/with-hot-end"]
+with-hot-bed = ["printhor-hwa-common/with-hot-bed"]
+with-motion = ["printhor-hwa-common/with-motion"]
+with-arcs = ["printhor-hwa-common/with-arcs"]
+with-beziers = ["printhor-hwa-common/with-beziers"]
+with-motion-stepper = []
+with-motion-cartessian-kinematics = ["printhor-hwa-common/with-motion-cartessian-kinematics"]
+with-motion-core-xy-kinematics = ["printhor-hwa-common/with-motion-core-xy-kinematics"]
+# The AT24C256 of the board
+with-eeprom = ["printhor-hwa-common/with-eeprom"]
+with-probe = ["printhor-hwa-common/with-probe"]
+with-sd-card = ["printhor-hwa-common/with-sd-card"]
+# The micro SD slot is on the SDMMC1
+sd-card-uses-sdio = ["with-sdio", "printhor-hwa-common/sd-card-sdio"]
+with-sdio = []
+# The SD card as a USB disk of the host, next to the serial port
+with-sd-card-usb = ["with-sd-card", "with-serial-usb", "printhor-hwa-common/with-sd-card-usb"]
+with-fan-layer = ["printhor-hwa-common/with-fan-layer"]
+with-fan-extra-1 = ["printhor-hwa-common/with-fan-extra-1"]
+with-laser-or-spindle = ["printhor-hwa-common/with-laser-or-spindle"]
+with-coolant = ["printhor-hwa-common/with-coolant"]
+with-ps-on = ["printhor-hwa-common/with-ps-on"]
+with-endstops = ["printhor-hwa-common/with-endstops"]
+with-defmt = ["printhor-hwa-common/with-defmt", "printhor-hwa-utils/with-defmt"]
+
+with-e-axis = ["printhor-hwa-common/with-e-axis"]
+with-x-axis = ["printhor-hwa-common/with-x-axis"]
+with-y-axis = ["printhor-hwa-common/with-y-axis"]
+with-z-axis = ["printhor-hwa-common/with-z-axis"]
+# Not in the pinout of this board (see the compile_error! of the board)
+with-a-axis = ["printhor-hwa-common/with-a-axis"]
+with-b-axis = ["printhor-hwa-common/with-b-axis"]
+with-c-axis = ["printhor-hwa-common/with-c-axis"]
+with-i-axis = ["printhor-hwa-common/with-i-axis"]
+with-j-axis = ["printhor-hwa-common/with-j-axis"]
+with-k-axis = ["printhor-hwa-common/with-k-axis"]
+with-u-axis = ["printhor-hwa-common/with-u-axis"]
+with-v-axis = ["printhor-hwa-common/with-v-axis"]
+with-w-axis = ["printhor-hwa-common/with-w-axis"]
+
+float-point-f32-impl = ["printhor-hwa-common/float-point-f32-impl"]
+float-point-f64-impl = ["printhor-hwa-common/float-point-f64-impl"]
+fixed-point-i64-impl = ["printhor-hwa-common/fixed-point-i64-impl"]
+fixed-point-128-impl = ["printhor-hwa-common/fixed-point-128-impl", "rust_decimal", "rust_decimal_macros"]
+
+[dependencies]
+embassy-stm32mp13 = { package = "printhor-labs-embassy-stm32mp13", version = "0.0.1", features = ["executor"] }
+embedded-alloc = { version = "0.7.0", default-features = false, features = ["llff"] }
+embassy-executor = { version = "0.10.0", default-features = false }
+embassy-time = { version = "0.5.1", default-features = false }
+embassy-usb = { version = "0.6.0", default-features = false, optional = true }
+embedded-io-async = { version = "0.7.0", default-features = false, optional = true }
+
+printhor-hwa-common = { version = "0.2.0", default-features = false, path = "../../printhor-hwa-common" }
+printhor-hwa-utils = { version = "0.2.0", default-features = false, path = "../../printhor-hwa-utils" }
+async-gcode = { package = "printhor-async-gcode", version = "0.6.0", path = "../../libs/async-gcode", default-features = false, features = ["parse-trailing-comment", "optional-value", "string-value"] }
+
+cfg-if = { version = "1.0.0" }
+const_env = { version = "0.1.5" }
+
+rust_decimal = { optional = true, version = "1.43.0", default-features = false, features = ["maths"] }
+rust_decimal_macros = { optional = true, version = "1.40.0" }

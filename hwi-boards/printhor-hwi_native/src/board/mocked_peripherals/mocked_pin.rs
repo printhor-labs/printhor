@@ -69,7 +69,7 @@ impl MockedIOPin {
     pub fn is_low(&self) -> bool {
         loop {
             if let Ok(mg) = self.global_state.try_lock() {
-                return mg.get(self.id) == false
+                return !mg.get(self.id)
             }
         }
     }
@@ -78,7 +78,7 @@ impl MockedIOPin {
     pub fn is_high(&self) -> bool {
         loop {
             if let Ok(mg) = self.global_state.try_lock() {
-                return mg.get(self.id) == true
+                return mg.get(self.id)
             }
         }
     }

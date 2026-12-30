@@ -515,7 +515,7 @@ impl RampK {
                 break;
             }
             let dx = num / den;
-            x = x - dx;
+            x -= dx;
             // Quadratic convergence (the relative error left is below the square of the relative
             // step): a step under √tol leaves it under the tolerance
             if !(dx.abs() > x * Real::from_f32(1.0e-3)) {
@@ -733,6 +733,12 @@ pub fn blend_is_admissible(s_o: Real, v_i: Real, v_o: Real, a_i: Real, a_o: Real
 // ─────────────────────────────────────────────────────────────────────────────
 
 impl HybridMotionProfile {
+    /// The time left of the cruise at the time `t`: `None` out of it (or without one)
+    #[cfg(feature = "grbl-compat")]
+    pub fn cruise_left(&self, t: math::Real) -> Option<math::Real> {
+        (self.v_lim.is_defined_positive() && t >= self.times.t_4s && t < self.times.t_5s).then(|| self.times.t_5s - t)
+    }
+
     /// Compute the hybrid motion profile for a scalar displacement with the
     /// [`DEFAULT_JERK_SHAPE`].
     ///
@@ -848,8 +854,8 @@ impl HybridMotionProfile {
         // grows without bound (the stepper task would be stuck executing it). When the mean speed
         // of the blend is negligible w.r.t. v_max, use the S-Curve instead: the junction
         // acceleration then jumps (bounded, piecewise continuous) instead of stalling the motion.
-        if s_o < blend.times.t_8s * constraints.v_max * Real::from_f32(1.0e-3) {
-            if let Some(sc) = Self::compute_scurve(
+        if s_o < blend.times.t_8s * constraints.v_max * Real::from_f32(1.0e-3)
+            && let Some(sc) = Self::compute_scurve(
                 s_o,
                 v_i,
                 v_o,
@@ -865,7 +871,6 @@ impl HybridMotionProfile {
                 );
                 return Ok(sc);
             }
-        }
         Ok(blend)
     }
 
@@ -1134,8 +1139,8 @@ impl HybridMotionProfile {
             self.times.t_6s += extra_time;
             self.times.t_7s += extra_time;
             self.times.t_8s += extra_time;
-            for k in 4..8 {
-                self.cache.s[k] += delta_e;
+            for s in &mut self.cache.s[4..8] {
+                *s += delta_e;
             }
         }
         Ok(())

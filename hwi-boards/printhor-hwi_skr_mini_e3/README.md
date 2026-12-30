@@ -21,6 +21,19 @@ them used) and four TMC2209 drivers on a shared UART. Status: **Functional**.
 The firmware is linked behind the BTT bootloader (at `0x08002000`): `firmware.bin` is copied to the
 SD card, and the bootloader flashes it at the next power on.
 
+### The SD card as a USB disk
+
+Testing pending on a real board. With `with-sd-card-usb` (not a default) the card is a disk of the computer, next to
+the serial port, to copy the G-code files. Ejected with a new `firmware.bin` in it, the board restarts once
+idle for 3 s and its boot loader installs it.
+
+- Once the computer writes to the card, printhor only reads it, until the disk is ejected or the USB connected
+  again: `M28` fails with `UsedByTheUsbHost` meanwhile.
+- With a job or in motion the disk goes at a fifth of its speed: the CPU is for the motion.
+- The update waits for the end of a job. A file selected (`M23`) and not started, or a job paused, counts as
+  one: `M524` aborts it.
+- Do not change nor delete the file of a job while it runs.
+
 ### Binary image production
 
 The `skr_mini_e3_v3_base` profile is the board alone with its serial ports (the USB port, the
@@ -43,10 +56,10 @@ default of the base: the code it moves to RAM is in the image too, copied at sta
 |-----------------------------------------------------------|---------------|-------------|
 | `skr_mini_e3_v3_base` (the board alone, no motion)        | 60.0 KB       | 65.4 KB     |
 | The FDM printer above                                     | 181.8 KB      | 191.3 KB    |
-| [P3Steel](../../firmwares/P3Steel-skr_mini_e3_v3.conf) (published, Qfplib-M0) | 260.1 KB      | -           |
+| [P3Steel](../../firmwares/P3Steel-skr_mini_e3_v3.conf) (published, Qfplib-M0) | 272.1 KB      | -           |
 
-The P3Steel build is the complete configuration of a real machine (BLTouch probe, SD card print
-jobs, Marlin protocol for a BTT TFT35, pressure advance, input shaping, PS-ON...), with its
+The P3Steel build is the complete configuration of a real machine (BLTouch probe and bed mesh, SD
+card print jobs, Marlin protocol for a BTT TFT35, pressure advance, input shaping, PS-ON...), with its
 build-time parameters. It is built (into `dist/`) with:
 
 ```shell
@@ -110,9 +123,9 @@ they are powered (micro-steps, interpolation, run and hold current), the configu
 verify it (`TMC_INIT_VERIFY`), and checked periodically while the machine is idle: the motion waits
 for healthy drivers. `M907` sets the run current (mA RMS) right away; `M503`/`M500` keep it.
 
-### Step engine (`step-engine-dma`, experimental)
+### Step engine (`step-engine-dma`)
 
-Not run on the board yet. With `step-engine-dma`, each motor plays its steps from a ring of absolute
+Validated on the board. With `step-engine-dma`, each motor plays its steps from a ring of absolute
 times (its **step stream**), instead of the step ticker's interrupt on every tick (see
 `src/board_stm32g0/step_engine.rs` and `srk_timer_engine_opt.md`). The DMA of the STM32G0 cannot
 write the GPIO ports, so the STEP pins become outputs of two timers that run free, in lockstep
@@ -136,10 +149,16 @@ compare, and that match loads the next time of its ring:
   coolant (both on TIM15). The laser on PA8 is: it runs on LPTIM2, not on PA8's TIM1_CH1.
 - Build parameters: `STEP_PULSE_MODE` (`edge` with `with-trinamic`, else `pulsed`),
   `STEP_PULSE_WIDTH_NS` (2000), `STEP_ENGINE_RING_ENTRIES` (64 per motor: 768 bytes),
-  `MAX_STEP_RATE` (28000 edge, 24000 pulsed: the cap measured before the streams, kept until they
-  are measured).
+  `MAX_STEP_RATE` (36000 edge, the worst ceiling measured before the streams, without margin;
+  24000 pulsed, the cap measured then; both kept until the streams are measured).
 - `M800` prints its counters (windows stretched, underruns, parks, motor-ticks and the busy time of
   its interrupt).
+
+### Spindle with an inverter (`with-spindle-vfd`)
+
+The RS-485 transceiver goes to the TFT header (USART2: TX PA2, RX PA3), instead of the display, with
+`SERIAL_PORT2_BAUD_RATE` as set in the inverter. See
+[Spindle with an inverter](../../doc/GCODE_DIALECTS.md#spindle-with-an-inverter-vfd).
 
 ### Settings persistence (EEPROM)
 

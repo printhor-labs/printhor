@@ -38,25 +38,48 @@ fn laser_spindle_tool_cfg() {
     }
 }
 
+/// `cfg(grbl_replies)`: the GRBL host protocol (`grbl-compat`) without the Marlin one
+/// (`marlin-compat`, whose hosts and displays need an `ok` after an error line): a failed command
+/// is answered with `error:<code>` alone, as GRBL does (see `processing::grbl`)
+fn grbl_replies_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(grbl_replies)");
+    let has = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    if has("GRBL_COMPAT") && !has("MARLIN_COMPAT") {
+        println!("cargo::rustc-cfg=grbl_replies");
+    }
+}
+
 /// The step engine of the board (`step-engine-dma`): `cfg(step_streams)`, a stream of step times
-/// per motor on timers that run free (the SKR Mini E3 V3: its DMA can not write the GPIO ports);
+/// per motor on timers that run free (the SKR Mini E3 V3, the MKS Robin Nano V1.2);
 /// `cfg(step_train)`, a ring of periods played by a timer and DMA streams to the ports (the MKS
-/// Robin Nano V3.1)
+/// Robin Nano V3.1, the Odyssey)
 fn step_engine_cfg() {
     println!("cargo::rustc-check-cfg=cfg(step_streams)");
     println!("cargo::rustc-check-cfg=cfg(step_train)");
     let has = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
     if has("STEP_ENGINE_DMA") {
-        match has("SKR_MINI_E3") {
+        match has("SKR_MINI_E3") || has("MKS_ROBIN_NANO_V1_2") {
             true => println!("cargo::rustc-cfg=step_streams"),
             false => println!("cargo::rustc-cfg=step_train"),
         }
     }
 }
 
+/// `cfg(host_port_2)`: the second serial port is of a host. Not with `with-spindle-vfd`: the inverter of the
+/// spindle is there
+fn host_port_2_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(host_port_2)");
+    let has = |feature: &str| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some();
+    if has("WITH_SERIAL_PORT_2") && !has("WITH_SPINDLE_VFD") {
+        println!("cargo::rustc-cfg=host_port_2");
+    }
+}
+
 fn main() {
+    host_port_2_cfg();
     multi_extruder_cfg();
     laser_spindle_tool_cfg();
+    grbl_replies_cfg();
     step_engine_cfg();
     // The class diagram of the documentation (design/architecture.md), where the rustdoc output
     // expects it (`target/doc/img`). In the repository checkout only: built from the crates.io
@@ -145,6 +168,16 @@ fn main() {
             }
             println!("cargo:rustc-link-arg-bins=--nmagic");
             println!("cargo:rustc-link-arg-bins=-Tlink.x");
+        }
+        else if #[cfg(feature="odyssey_stm32mp135d")] {
+            // The DDR of the board, and the linker script of its runtime (not cortex-m-rt's)
+            let memory_x_path = board_memory_x("DEP_PRINTHOR_HWI_ODYSSEY_MEMORY_X");
+            let link_x_path = board_memory_x("DEP_PRINTHOR_HWI_ODYSSEY_LINK_X");
+            println!("cargo:rustc-link-search={}", memory_x_path.parent().unwrap().display());
+            println!("cargo:rerun-if-changed={}", memory_x_path.display());
+            println!("cargo:rerun-if-changed={}", link_x_path.display());
+            println!("cargo:rustc-link-arg-bins=--nmagic");
+            println!("cargo:rustc-link-arg-bins=-T{}", link_x_path.display());
         }
         else {
             //compile_error!("No board set");

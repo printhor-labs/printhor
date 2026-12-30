@@ -189,6 +189,9 @@ cfg_if::cfg_if! {
         /// (pulled up) are triggered when high: a normally closed switch to ground that opens, or
         /// the BLTouch signal
         pub struct StepActuator {
+            /// The control input: E0-STOP (GPIO16), a switch to GND. The one of the extruder on a machine with it
+            #[cfg(not(feature = "with-e-axis"))]
+            pub control_pin: Input<'static>,
             #[cfg(feature = "with-x-axis")]
             pub x_enable_pin: Output<'static>,
             #[cfg(feature = "with-y-axis")]
@@ -336,6 +339,11 @@ cfg_if::cfg_if! {
                 if _channels.contains(CoordSel::E) {
                     self.e_step_pin.set_low();
                 }
+            }
+
+            #[cfg(not(feature = "with-e-axis"))]
+            fn control_inputs(&mut self) -> hwa::traits::ControlInputs {
+                hwa::traits::ControlInputs { wired: 1, active: self.control_pin.is_low() as u8 }
             }
 
             #[unsafe(link_section = ".data.ram_func")]

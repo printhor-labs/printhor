@@ -80,6 +80,9 @@ pub struct Segment {
     /// relative to it. Zero for the moves without a programmed cutting speed (`G0` rapids), where
     /// the laser is off (`M3` and `M4`).
     pub speed_programmed_su_s: Real,
+    /// The feed override the move was planned with (percent, see `motion::overrides::feed_planned`)
+    #[cfg(feature = "grbl-compat")]
+    pub feed_override: u8,
     /// The pressure advance factor (seconds) of the move: the one in effect when it was planned
     /// (`M900 K`, `M572 S`), so that a change applies from the next move in G-code order and not
     /// to the moves already queued (see `motion::pressure_advance`)
@@ -94,6 +97,10 @@ impl Segment {
     /// every speed bound derived from it (see `motion::throughput_speed_cap`)
     #[cfg(feature = "with-motion-chaining")]
     pub fn cap_speed(&mut self, v: Real) {
+        #[cfg(feature = "grbl-compat")]
+        {
+            self.feed_override = crate::motion::overrides::effective(self.feed_override, v, self.speed_target_su_s);
+        }
         self.speed_target_su_s = self.speed_target_su_s.min(v);
         self.constraints.v_max = self.constraints.v_max.min(v);
         self.speed_enter_constrained_su_s = self.speed_enter_constrained_su_s.min(v);
@@ -101,6 +108,33 @@ impl Segment {
         self.speed_enter_su_s = self.speed_enter_su_s.min(v);
         self.speed_exit_su_s = self.speed_exit_su_s.min(v);
         self.speed_rest_su_s = self.speed_rest_su_s.min(v);
+    }
+
+    /// Raises the target speed of a queued move to the feed override `planned` (percent), at most
+    /// `highest` times its speed and up to `limit`. Its ends stay as they are: the chaining raises them.
+    /// `false`: nothing to raise (a rapid, a jog, a move already at its limit)
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub fn raise_feed(&mut self, planned: u8, highest: impl FnOnce(&Self) -> Real, limit: Option<Real>) -> bool {
+        use hwa::math;
+        if self.feed_override == 0 || planned <= self.feed_override || !self.speed_programmed_su_s.is_defined_positive() {
+            return false;
+        }
+        let before = self.speed_target_su_s;
+        let full = before * Real::from_lit(planned.into(), 0) / Real::from_lit(self.feed_override.into(), 0);
+        let mut v = full.min(before * highest(self));
+        if let Some(limit) = limit {
+            v = v.min(limit);
+        }
+        // (under a thousandth it is a rounding residue)
+        if !(v > before * (math::ONE + Real::from_lit(1, 3))) {
+            return false;
+        }
+        self.feed_override = crate::motion::overrides::effective(planned, v, full);
+        self.speed_target_su_s = v;
+        self.constraints.v_max = v;
+        self.speed_enter_constrained_su_s = v;
+        self.speed_exit_constrained_su_s = v;
+        true
     }
 
     pub fn fix_deviation(&mut self, deviation: &TVector<Real>) {
@@ -165,6 +199,8 @@ mod tests {
             dest_world_pos: TVector::one() * math::ONE_HUNDRED,
             tool_power: hwa::make_real!(5.0),
             speed_programmed_su_s: hwa::make_real!(0.0),
+            #[cfg(feature = "grbl-compat")]
+            feed_override: 100,
             #[cfg(feature = "with-pressure-advance")]
             pressure_advance_k: Default::default(),
             constraints: Constraints {
@@ -228,6 +264,8 @@ mod tests {
             dest_world_pos: hwa::make_vector_real!(x = 0.0, y = 1.0),
             tool_power: hwa::make_real!(0.0),
             speed_programmed_su_s: hwa::make_real!(0.0),
+            #[cfg(feature = "grbl-compat")]
+            feed_override: 100,
             #[cfg(feature = "with-pressure-advance")]
             pressure_advance_k: Default::default(),
             constraints: Constraints {
@@ -280,6 +318,8 @@ mod tests {
                 dest_world_pos: raw,
                 tool_power: math::ZERO,
                 speed_programmed_su_s: math::ZERO,
+                #[cfg(feature = "grbl-compat")]
+                feed_override: 100,
                 #[cfg(feature = "with-pressure-advance")]
                 pressure_advance_k: Default::default(),
                 constraints: Constraints {

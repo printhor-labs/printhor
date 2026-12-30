@@ -424,132 +424,126 @@ async fn run_job(c: &instrumentation::machinery::SplotContext, gcode: &str) -> J
                                 frame_offset[k] = o - frame_start[k];
                             }
                         }
-                        loop {
+                        while let Some(estimated_position) = segment_iterator.next() {
                             // Micro-segment start
-
-                            if let Some(estimated_position) = segment_iterator.next() {
-                                data_points.sampling_tick(&segment_iterator);
-                                // The same instant in machine axes: the segment origin plus its
-                                // direction times the displacement, speed and acceleration. With
-                                // S_PLOT_AXES_DT_US, the profile is also evaluated every that many
-                                // µs inside the window (analysis only: the motion is unchanged)
-                                let (t_end, dt) = (
-                                    segment_iterator.current_time().to_f64(),
-                                    segment_iterator.dt().to_f64(),
-                                );
-                                let n_sub = match axes_dt_s {
-                                    Some(sub) if dt > sub => (dt / sub).ceil() as usize,
-                                    _ => 1,
+                            data_points.sampling_tick(&segment_iterator);
+                            // The same instant in machine axes: the segment origin plus its
+                            // direction times the displacement, speed and acceleration. With
+                            // S_PLOT_AXES_DT_US, the profile is also evaluated every that many
+                            // µs inside the window (analysis only: the motion is unchanged)
+                            let (t_end, dt) = (
+                                segment_iterator.current_time().to_f64(),
+                                segment_iterator.dt().to_f64(),
+                            );
+                            let n_sub = match axes_dt_s {
+                                Some(sub) if dt > sub => (dt / sub).ceil() as usize,
+                                _ => 1,
+                            };
+                            // The motors at the window end, in the frame
+                            let (s_end, v_end) = (
+                                segment_iterator.current_position().to_f64(),
+                                segment_iterator.current_speed().to_f64(),
+                            );
+                            #[allow(unused_mut)]
+                            let mut motor = (
+                                [0, 1].map(|k| frame_start[k] + frame_ratio[k] * s_end),
+                                frame_ratio.map(|r| r * v_end),
+                            );
+                            #[cfg(feature = "with-input-shaping")]
+                            shaped.window_ends(segment_iterator.dt_us() as u32, motor.0, motor.1);
+                            for k in 1..=n_sub {
+                                use hwa::CoordSel;
+                                use motion::MotionProfile;
+                                let frac = k as f64 / n_sub as f64;
+                                let (s, v, a) = if k == n_sub {
+                                    (
+                                        segment_iterator.current_position().to_f64(),
+                                        segment_iterator.current_speed().to_f64(),
+                                        segment_iterator.current_acceleration().to_f64(),
+                                    )
+                                } else {
+                                    let t = hwa::math::Real::from_f32((t_end - dt * (1.0 - frac)) as f32);
+                                    (
+                                        trajectory.eval_position(t).to_f64(),
+                                        trajectory.eval_velocity(t).to_f64(),
+                                        trajectory.eval_acceleration(t).to_f64(),
+                                    )
                                 };
-                                // The motors at the window end, in the frame
-                                let (s_end, v_end) = (
-                                    segment_iterator.current_position().to_f64(),
-                                    segment_iterator.current_speed().to_f64(),
-                                );
-                                #[allow(unused_mut)]
-                                let mut motor = (
-                                    [0, 1].map(|k| frame_start[k] + frame_ratio[k] * s_end),
-                                    frame_ratio.map(|r| r * v_end),
-                                );
+                                let mut p = [0.0f64; 3];
+                                let (mut vv, mut aa) = ([0.0f64; 3], [0.0f64; 3]);
+                                for (k, c) in [CoordSel::X, CoordSel::Y, CoordSel::Z].into_iter().enumerate() {
+                                    // The segment origin of the moving axes, the real
+                                    // position of the others (not part of the segment)
+                                    let o = segment
+                                        .src_pos
+                                        .get_coord(c)
+                                        .or(current_real_pos.space_pos.get_coord(c))
+                                        .map_or(0.0, |x| x.to_f64());
+                                    let d = segment.unit_vector_dir.get_coord(c).map_or(0.0, |x| x.to_f64());
+                                    p[k] = o + d * s;
+                                    vv[k] = d * v;
+                                    aa[k] = d * a;
+                                }
+                                // Input shaping: X and Y as the motors follow them
                                 #[cfg(feature = "with-input-shaping")]
-                                shaped.window_ends(segment_iterator.dt_us() as u32, motor.0, motor.1);
-                                for k in 1..=n_sub {
-                                    use hwa::CoordSel;
-                                    use motion::MotionProfile;
-                                    let frac = k as f64 / n_sub as f64;
-                                    let (s, v, a) = if k == n_sub {
-                                        (
-                                            segment_iterator.current_position().to_f64(),
-                                            segment_iterator.current_speed().to_f64(),
-                                            segment_iterator.current_acceleration().to_f64(),
-                                        )
-                                    } else {
-                                        let t = hwa::math::Real::from_f32((t_end - dt * (1.0 - frac)) as f32);
-                                        (
-                                            trajectory.eval_position(t).to_f64(),
-                                            trajectory.eval_velocity(t).to_f64(),
-                                            trajectory.eval_acceleration(t).to_f64(),
-                                        )
-                                    };
-                                    let mut p = [0.0f64; 3];
-                                    let (mut vv, mut aa) = ([0.0f64; 3], [0.0f64; 3]);
-                                    for (k, c) in [CoordSel::X, CoordSel::Y, CoordSel::Z].into_iter().enumerate() {
-                                        // The segment origin of the moving axes, the real
-                                        // position of the others (not part of the segment)
-                                        let o = segment
-                                            .src_pos
-                                            .get_coord(c)
-                                            .or(current_real_pos.space_pos.get_coord(c))
-                                            .map_or(0.0, |x| x.to_f64());
-                                        let d = segment.unit_vector_dir.get_coord(c).map_or(0.0, |x| x.to_f64());
-                                        p[k] = o + d * s;
-                                        vv[k] = d * v;
-                                        aa[k] = d * a;
-                                    }
-                                    // Input shaping: X and Y as the motors follow them
-                                    #[cfg(feature = "with-input-shaping")]
-                                    if shaped.is_active() {
-                                        let before_us = ((dt * (1.0 - frac)) * 1e6).round() as u32;
-                                        for j in 0..2 {
-                                            let (ps, vs, as_) = shaped.shaped(j, before_us);
-                                            (p[j], vv[j], aa[j]) = (ps + frame_offset[j], vs, as_);
-                                            if k == n_sub {
-                                                (motor.0[j], motor.1[j]) = (ps, vs);
-                                            }
+                                if shaped.is_active() {
+                                    let before_us = ((dt * (1.0 - frac)) * 1e6).round() as u32;
+                                    for j in 0..2 {
+                                        let (ps, vs, as_) = shaped.shaped(j, before_us);
+                                        (p[j], vv[j], aa[j]) = (ps + frame_offset[j], vs, as_);
+                                        if k == n_sub {
+                                            (motor.0[j], motor.1[j]) = (ps, vs);
                                         }
                                     }
-                                    data_points.axes.push(data_points.reference_time - dt * (1.0 - frac), p, vv, aa);
-                                    if k == n_sub {
-                                        window_ends.push((data_points.reference_time, vv));
-                                        motor_windows.push((data_points.reference_time, motor.0, motor.1));
-                                        last_p = p;
-                                    }
                                 }
+                                data_points.axes.push(data_points.reference_time - dt * (1.0 - frac), p, vv, aa);
+                                if k == n_sub {
+                                    window_ends.push((data_points.reference_time, vv));
+                                    motor_windows.push((data_points.reference_time, motor.0, motor.1));
+                                    last_p = p;
+                                }
+                            }
 
-                                let w = hwa::math::Real::from_lit(segment_iterator.dt_us().max(1) as i64, 0);
-                                let v_window_end = segment_iterator.current_speed();
-                                // As the stepper does: the rest of the segment is dropped
-                                let _has_more = match micro_segment_interpolator.advance_to_with_velocity(
-                                    estimated_position,
-                                    w,
-                                    v_window_start,
-                                    v_window_end,
-                                    STEPPER_PLANNER_CLOCK_PERIOD_US,
-                                ) {
-                                    Ok(has_more) => has_more,
-                                    Err(_) => {
-                                        hwa::error!("[s_plot] Unable to advance micro-segment (w = {:?} us)", w);
-                                        break;
-                                    }
-                                };
-                                v_window_start = v_window_end;
-
-                                #[cfg(feature = "debug-motion")]
-                                hwa::info!(
-                                    "[task_stepper] segment:{:?}|{:?} Trajectory micro-segment advanced: {:?} [{:?}] {} [{:?}] steps",
-                                    data_points.current_segment_id(),
-                                    data_points.current_micro_segment_id(),
-                                    segment_iterator.ds(),
-                                    micro_segment_interpolator
-                                        .advanced_units()
-                                        .map_nan_coords(relevant_coords, &hwa::math::ZERO),
-                                    hwa::Contract::SPACE_UNIT_MAGNITUDE,
-                                    micro_segment_interpolator
-                                        .advanced_steps()
-                                        .map_nan_coords(relevant_coords, &0),
-                                );
-
-                                #[cfg(feature = "verbose-timings")]
-                                let _t1 = embassy_time::Instant::now();
-
-                                let _ = micro_segment_interpolator.state().clone();
-                                let _ = relevant_coords;
-                                data_points.micro_segment_ends();
-                                if !_has_more {
+                            let w = hwa::math::Real::from_lit(segment_iterator.dt_us().max(1) as i64, 0);
+                            let v_window_end = segment_iterator.current_speed();
+                            // As the stepper does: the rest of the segment is dropped
+                            let _has_more = match micro_segment_interpolator.advance_to_with_velocity(
+                                estimated_position,
+                                w,
+                                v_window_start,
+                                v_window_end,
+                                STEPPER_PLANNER_CLOCK_PERIOD_US,
+                            ) {
+                                Ok(has_more) => has_more,
+                                Err(_) => {
+                                    hwa::error!("[s_plot] Unable to advance micro-segment (w = {:?} us)", w);
                                     break;
                                 }
-                            } else {
-                                // No advance
+                            };
+                            v_window_start = v_window_end;
+
+                            #[cfg(feature = "debug-motion")]
+                            hwa::info!(
+                                "[task_stepper] segment:{:?}|{:?} Trajectory micro-segment advanced: {:?} [{:?}] {} [{:?}] steps",
+                                data_points.current_segment_id(),
+                                data_points.current_micro_segment_id(),
+                                segment_iterator.ds(),
+                                micro_segment_interpolator
+                                    .advanced_units()
+                                    .map_nan_coords(relevant_coords, &hwa::math::ZERO),
+                                hwa::Contract::SPACE_UNIT_MAGNITUDE,
+                                micro_segment_interpolator
+                                    .advanced_steps()
+                                    .map_nan_coords(relevant_coords, &0),
+                            );
+
+                            #[cfg(feature = "verbose-timings")]
+                            let _t1 = embassy_time::Instant::now();
+
+                            let _ = *micro_segment_interpolator.state();
+                            let _ = relevant_coords;
+                            data_points.micro_segment_ends();
+                            if !_has_more {
                                 break;
                             }
                         }
@@ -621,7 +615,7 @@ async fn run_job(c: &instrumentation::machinery::SplotContext, gcode: &str) -> J
                             }
                         }
 
-                        let mut pos = current_real_pos.clone();
+                        let mut pos = current_real_pos;
                         pos.update_from_space_coordinates(&next_real_pos);
                         motion_planner
                             .motion_status()
@@ -1059,8 +1053,8 @@ impl Resonance {
             let (ta, va) = window_ends[w - 1];
             let (tb, vb) = window_ends[w];
             let span = (tb - ta).max(1e-9);
-            for k in 0..3 {
-                accel[k][i] = (vb[k] - va[k]) / span;
+            for (k, axis) in accel.iter_mut().enumerate() {
+                axis[i] = (vb[k] - va[k]) / span;
             }
         }
         // Hann window (its amplitude gain is 1/2)
@@ -1284,14 +1278,14 @@ impl Ringing {
                         if z_prev != 0.0 && (z > 0.0) != (z_prev > 0.0) {
                             let at = t - h + h * z_prev.abs() / (z_prev.abs() + z.abs());
                             // A complete half cycle, of an oscillation not lost in the precision
-                            if let Some(c) = *crossing {
-                                if *peak > 1e-7 {
-                                    out.half_periods.push((*peak, at - c));
-                                    if let Some(p) = *previous {
-                                        out.decays.push((p, *peak / p));
-                                    }
-                                    *previous = Some(*peak);
+                            if let Some(c) = *crossing
+                                && *peak > 1e-7
+                            {
+                                out.half_periods.push((*peak, at - c));
+                                if let Some(p) = *previous {
+                                    out.decays.push((p, *peak / p));
                                 }
+                                *previous = Some(*peak);
                             }
                             *crossing = Some(at);
                             *peak = 0.0;

@@ -690,6 +690,19 @@ async fn files_are_created_written_and_read_back() {
 }
 
 #[futures_test::test]
+async fn a_missing_directory_of_the_root_is_created_with_the_file() {
+    let mut card: SDStateManager<_, 4, 4, 8> = SDStateManager::new(disk(true), 0).await;
+    let mut stack = card.create_file("/MACROS/X.GCO").unwrap();
+    card.write(*stack.last().unwrap(), b"M115\n").unwrap();
+    card.release_path(&mut stack);
+    assert_eq!(total_refs(&card), 0);
+    let mut stack = card.open_file_path("/MACROS/X.GCO").unwrap();
+    assert_eq!(read_all(&mut card, *stack.last().unwrap()), b"M115\n");
+    card.release_path(&mut stack);
+    assert_eq!(total_refs(&card), 0);
+}
+
+#[futures_test::test]
 async fn invalid_file_creations_are_reported_without_leaking_entries() {
     crate::info!("Expecting Err: invalid file creations are rejected");
     let mut card: SDStateManager<_, 4, 4, 8> = SDStateManager::new(disk(true), 0).await;
@@ -698,7 +711,8 @@ async fn invalid_file_creations_are_reported_without_leaking_entries() {
         ("/GCODE/", "InvalidName"),
         ("..", "InvalidName"),
         ("/TOOLONGNAME.GCODE", "InvalidName"),
-        ("/MISSING/X.GCO", "NotFound"),
+        // Only a directory of the root one is created with the file
+        ("/MISSING/SUB/X.GCO", "NotFound"),
         // A file used as a directory
         ("/BENCHY.GCO/X.GCO", "NotFound"),
     ] {

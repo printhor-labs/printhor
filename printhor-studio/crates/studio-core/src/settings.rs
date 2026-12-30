@@ -38,9 +38,18 @@ pub const RUNTIME_SETTINGS: &[RuntimeSetting] = &[
     RuntimeSetting { code: "M851", param: "DEFAULT_PROBE_OFFSET_FU", feature: Some("with-probe"), words: &[], comment: "probe offset (units)" },
     RuntimeSetting { code: "M218", param: "DEFAULT_LASER_SPINDLE_OFFSET_FU", feature: Some("with-laser-or-spindle"), words: &[], comment: "laser/spindle tool offset from the probe, or the nozzle without one (units)" },
     RuntimeSetting { code: "M907", param: "TRINAMIC_RUN_CURRENT_MA", feature: Some("with-trinamic"), words: &[], comment: "motor run current (mA)" },
+    // M200 S D: the volumetric extrusion, on (S1) only when the configuration turns it on at boot
+    // (VOLUMETRIC_DEFAULT_ON), and the filament diameter (DEFAULT_FILAMENT_DIAMETER_MM) in the same
+    // command: M200 D alone would turn it on (as Marlin's). See [settings_gcode]
+    RuntimeSetting { code: "M200", param: VOLUMETRIC_MODE, feature: Some("with-volumetric-extrusion"), words: &["s", "d"], comment: "volumetric extrusion (S1: the E words are volumes, units³; S0: filament lengths) and filament diameter (units)" },
     // M200 L alone: the volumetric extrusion (S) and the filament diameter (D) are kept
     RuntimeSetting { code: "M200", param: "DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT", feature: Some("with-volumetric-extrusion"), words: &["l"], comment: "volumetric flow limit (units³/s, 0: unlimited)" },
 ];
+
+/// The parameter of the volumetric extrusion at boot (`M200 S`), and the filament diameter its
+/// command also sets (`M200 D`)
+const VOLUMETRIC_MODE: &str = "VOLUMETRIC_DEFAULT_ON";
+const FILAMENT_DIAMETER: &str = "DEFAULT_FILAMENT_DIAMETER_MM";
 
 /// The PID of each heater on a running board: its command and its parameters (Kp, Ki, Kd)
 pub const PID_SETTINGS: &[(&str, [&str; 3], &str)] = &[
@@ -52,10 +61,14 @@ pub const PID_SETTINGS: &[(&str, [&str; 3], &str)] = &[
     ("M309", ["CHAMBER_PID_KP", "CHAMBER_PID_KI", "CHAMBER_PID_KD"], "chamber PID"),
 ];
 
-/// The runtime command of a parameter, if it has one (the micro-steps reach `M92` too)
+/// The runtime command of a parameter, if it has one (the micro-steps reach `M92` too, the filament
+/// diameter `M200` with the volumetric extrusion)
 pub fn runtime_code(param: &str) -> Option<&'static str> {
     if param == "DEFAULT_MICRO_STEPS_PER_AXIS" {
         return Some("M92");
+    }
+    if param == FILAMENT_DIAMETER {
+        return Some("M200");
     }
     RUNTIME_SETTINGS
         .iter()
@@ -72,11 +85,10 @@ pub enum SettingsScope {
     Changed,
 }
 
-/// Formats a number for G-code: no exponent, at most 4 decimals, no trailing zeros
+/// Formats a number for G-code (and the parameter overrides): no exponent, at most 4 decimals, no
+/// trailing zeros
 pub fn gcode_number(value: f64) -> String {
-    let text = format!("{value:.4}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" { "0".to_string() } else { text.to_string() }
+    crate::format::trimmed(value, 4)
 }
 
 /// The settings script of a build
@@ -108,6 +120,15 @@ pub fn settings_gcode(r: &ResolvedSpec, scope: SettingsScope) -> String {
                     .into_iter()
                     .filter_map(|(axis, units)| micro.get(&axis).map(|m| (axis, units * m)))
                     .collect::<Vec<_>>()
+            } else if setting.param == VOLUMETRIC_MODE {
+                // The mode as the configuration boots: S0 (filament lengths) unless it turns it on,
+                // so that a board that kept S1 (M500) boots as the configuration
+                if scope == SettingsScope::Changed && !changed(VOLUMETRIC_MODE) && !changed(FILAMENT_DIAMETER) {
+                    continue;
+                }
+                let mut words = vec![("s".to_string(), if r.flag(VOLUMETRIC_MODE) { 1.0 } else { 0.0 })];
+                words.extend(r.scalar(FILAMENT_DIAMETER).map(|d| ("d".to_string(), d)));
+                words
             } else {
                 if scope == SettingsScope::Changed && !changed(setting.param) {
                     continue;
@@ -223,8 +244,7 @@ mod tests {
     /// The PID of each heater of the build: the extra hot-ends follow the first one unless set
     #[test]
     fn the_pids() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let catalog = crate::test_support::real_catalog();
         let mut spec = BuildSpec::new("mks_robin_nano_v3_1", "mks_robin_nano_fdm");
         let script = settings_gcode(&spec.resolve(&catalog).unwrap(), SettingsScope::All);
         assert!(script.contains("M301 P21.73 I1.54 D76.55 ; hot-end PID\n") && script.contains("M304 P462.1 I85.47 D624.59 ;"), "{script}");
@@ -248,8 +268,7 @@ mod tests {
     /// The volumetric flow limit: `M200 L` (the mode and the diameter kept), with a volumetric build
     #[test]
     fn the_flow_limit() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let catalog = crate::test_support::real_catalog();
         let mut spec = BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
         spec.set_purpose(&catalog, crate::machine::Purpose::Fdm);
         let r = spec.resolve(&catalog).unwrap();
@@ -278,6 +297,42 @@ mod tests {
         assert!(!r.has_feature("with-volumetric-extrusion"));
         assert!(!settings_gcode(&r, SettingsScope::All).contains("M200"));
         assert_eq!(runtime_code("DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT"), Some("M200"));
+    }
+
+    /// The volumetric extrusion as the configuration boots: `M200 S0` (the E words filament
+    /// lengths) unless `VOLUMETRIC_DEFAULT_ON` turns it on, with the filament diameter in the same
+    /// command (`M200 D` alone would turn it on). Saved (`M500`), a board that kept `S1` boots as the
+    /// configuration
+    #[test]
+    fn the_volumetric_extrusion_as_the_configuration_boots() {
+        let catalog = crate::test_support::real_catalog();
+        let mut spec = BuildSpec::new("skr_mini_e3_v3", "skr_mini_e3_v3");
+        spec.set_purpose(&catalog, crate::machine::Purpose::Fdm);
+        let r = spec.resolve(&catalog).unwrap();
+        let script = settings_gcode(&r, SettingsScope::All);
+        assert!(script.contains("\nM200 S0 D1.75 ; volumetric extrusion") && !script.contains("M200 S1"), "{script}");
+        assert!(script.find("M200 S0").unwrap() < script.find("M500").unwrap(), "{script}");
+        // Changed: only when the mode or the diameter is
+        assert!(!settings_gcode(&r, SettingsScope::Changed).contains("M200"));
+        spec.overrides.insert("VOLUMETRIC_DEFAULT_ON".into(), ParamValue::Scalar("true".into()));
+        let r = spec.resolve(&catalog).unwrap();
+        assert!(settings_gcode(&r, SettingsScope::Changed).contains("\nM200 S1 D1.75 ;"));
+        assert!(settings_gcode(&r, SettingsScope::All).contains("\nM200 S1 D1.75 ;"));
+        spec.overrides.remove("VOLUMETRIC_DEFAULT_ON");
+        spec.overrides.insert("DEFAULT_FILAMENT_DIAMETER_MM".into(), ParamValue::Scalar("2.85".into()));
+        let r = spec.resolve(&catalog).unwrap();
+        assert!(settings_gcode(&r, SettingsScope::Changed).contains("\nM200 S0 D2.85 ;"));
+        assert_eq!(runtime_code("VOLUMETRIC_DEFAULT_ON"), Some("M200"));
+        assert_eq!(runtime_code("DEFAULT_FILAMENT_DIAMETER_MM"), Some("M200"));
+        // What the console checks after applying it: the mode and the diameter the board reports
+        let report = crate::console::parse_report(&["echo:; Filament settings:", "echo:  M200 S1 D2.85 L0.00"]);
+        let checks = crate::console::verify(&settings_gcode(&r, SettingsScope::Changed), &report);
+        let mode = |w: char| checks.iter().find(|c| c.code == "M200" && c.word == w).map(|c| c.status);
+        assert_eq!((mode('S'), mode('D')), (Some(crate::console::CheckStatus::Different), Some(crate::console::CheckStatus::Same)));
+        // Without volumetric extrusion: nothing
+        spec.extra_features.retain(|f| f != "with-volumetric-extrusion");
+        spec.removed_features.push("with-volumetric-extrusion".into());
+        assert!(!settings_gcode(&spec.resolve(&catalog).unwrap(), SettingsScope::All).contains("M200"));
     }
 
     #[test]

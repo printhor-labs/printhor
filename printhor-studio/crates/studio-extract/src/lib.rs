@@ -31,10 +31,12 @@ use crate::params::{Found, Walker};
 
 /// The board crates of `hwi-boards/` taking part in the catalog (boilerplate and esp32 are not
 /// dependencies of the firmware)
-pub const BOARD_CRATES: [&str; 5] = [
+pub const BOARD_CRATES: [&str; 7] = [
     "printhor-hwi_native",
+    "printhor-hwi_wasm",
     "printhor-hwi_skr_mini_e3",
     "printhor-hwi_mks_robin_nano",
+    "printhor-hwi_odyssey",
     "printhor-hwi_nucleo_64_arduino_cnc_hat",
     "printhor-hwi_rp_2040",
 ];

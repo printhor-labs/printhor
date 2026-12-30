@@ -392,23 +392,23 @@ fn milling_job(source: &str, mode: SpindleMode, settings: &Settings) -> MillingJ
     MillingJob { gcode: job, pen_job: true, cut_z }
 }
 
-/// A speed word (`S` of M3, M4) in [0, 255], full speed by default, as a percentage [0, 100]
-/// (as `GCodeProcessor::power_percent`)
-fn speed_percent(s: Option<Real>) -> u8 {
-    let s = s.and_then(|v| v.to_i32()).unwrap_or(255).clamp(0, 255);
-    ((s * 100 + 127) / 255) as u8
+/// A speed word (`S` of M3, M4) in [0, 255], full speed by default, in thousandths [0, 1000]
+/// (as `GCodeProcessor::power_thousandths`)
+fn speed_thousandths(s: Option<Real>) -> u16 {
+    let s = s.map_or(255.0, |v| v.to_f64()).clamp(0.0, 255.0);
+    (s * 1000.0 / 255.0).round() as u16
 }
 
 // ── The spindle ──────────────────────────────────────────────────────────────────────────────
 
-/// The adaptive spindle speed (`M4` at `speed` percent, in thousandths of the full speed) over a
+/// The adaptive spindle speed (`M4` at `speed`, in thousandths of the full speed) over a
 /// step window whose speed is `speed_ratio` thousandths of the programmed one: the speed that keeps
 /// the chip load constant, `speed · speed_ratio` (as the laser dynamic power, see
 /// [controllers::dynamic_power_thousandths]), never below the lowest one (`min_thousandths`,
 /// capped at `speed`). At the lowest one without a programmed speed (`None`: rapids, homing,
 /// stopped)
-const fn adaptive_spindle_thousandths(speed: u8, speed_ratio: Option<u16>, min_thousandths: u16) -> u16 {
-    let full = speed as u16 * 10;
+const fn adaptive_spindle_thousandths(speed: u16, speed_ratio: Option<u16>, min_thousandths: u16) -> u16 {
+    let full = speed;
     let floor = if min_thousandths < full { min_thousandths } else { full };
     let follow = controllers::dynamic_power_thousandths(speed, speed_ratio);
     if follow > floor { follow } else { floor }
@@ -436,7 +436,7 @@ impl Spindle {
     fn apply(&mut self, cutter: CutterState) {
         self.cutter = Some(cutter);
         self.command = match cutter {
-            CutterState::Clockwise(speed) => u16::from(speed) * 10,
+            CutterState::Clockwise(speed) => speed,
             CutterState::CounterClockwise(speed) => adaptive_spindle_thousandths(speed, None, self.min_thousandths),
             CutterState::Off => 0,
         };
@@ -463,7 +463,7 @@ impl Spindle {
     /// The programmed speed (%) while on
     fn programmed(&self) -> Option<f64> {
         match self.cutter {
-            Some(CutterState::Clockwise(s) | CutterState::CounterClockwise(s)) if s > 0 => Some(s as f64),
+            Some(CutterState::Clockwise(s) | CutterState::CounterClockwise(s)) if s > 0 => Some(s as f64 / 10.0),
             _ => None,
         }
     }
@@ -561,8 +561,8 @@ async fn run_job(c: &instrumentation::machinery::SplotContext, job: &MillingJob,
             match parser.next_gcode(CommChannel::Internal).await {
                 Ok(gcode) => {
                     let cutter = match &gcode.value {
-                        processing::GCodeValue::M3(p) => Some(CutterState::Clockwise(speed_percent(p.s))),
-                        processing::GCodeValue::M4(p) => Some(CutterState::CounterClockwise(speed_percent(p.s))),
+                        processing::GCodeValue::M3(p) => Some(CutterState::Clockwise(speed_thousandths(p.s))),
+                        processing::GCodeValue::M4(p) => Some(CutterState::CounterClockwise(speed_thousandths(p.s))),
                         processing::GCodeValue::M5 => Some(CutterState::Off),
                         _ => None,
                     };
@@ -730,7 +730,7 @@ async fn run_job(c: &instrumentation::machinery::SplotContext, job: &MillingJob,
                                 t = t_window_start + dt;
                                 v_window_start = v_window_end;
                             }
-                            let mut pos = current.clone();
+                            let mut pos = current;
                             pos.update_from_space_coordinates(&segment.dest_pos);
                             motion_planner.motion_status().update_current_position(order_num, &pos);
                         }
@@ -835,22 +835,22 @@ fn windows(samples: &[Sample], window: f64) -> Vec<Window> {
     type Measure = ((f64, f64), f64, f64, f64, f64, f64, f64);
     let mut current: Option<Measure> = None;
     let flush = |current: &mut Option<Measure>, windows: &mut Vec<Window>, s: f64, stroke: u32| {
-        if let Some((from, length, passes, nominal, t, x, y)) = current.take() {
-            if nominal > 0.0 {
-                windows.push(Window {
-                    s,
-                    length,
-                    t,
-                    x,
-                    y,
-                    from,
-                    stroke,
-                    relative: match passes > 0.0 {
-                        true => 100.0 * nominal / passes,
-                        false => f64::INFINITY,
-                    },
-                });
-            }
+        if let Some((from, length, passes, nominal, t, x, y)) = current.take()
+            && nominal > 0.0
+        {
+            windows.push(Window {
+                s,
+                length,
+                t,
+                x,
+                y,
+                from,
+                stroke,
+                relative: match passes > 0.0 {
+                    true => 100.0 * nominal / passes,
+                    false => f64::INFINITY,
+                },
+            });
         }
     };
     for sample in samples {
@@ -1348,23 +1348,23 @@ mod tests {
     /// M4: the speed follows the motion from the lowest one; M3: the speed all along
     #[test]
     fn the_spindle_speed_follows_the_motion_from_its_lowest_speed() {
-        assert_eq!(adaptive_spindle_thousandths(80, Some(1000), 300), 800, "at the programmed feed: S");
-        assert_eq!(adaptive_spindle_thousandths(80, Some(500), 300), 400, "half the feed: half the speed");
-        assert_eq!(adaptive_spindle_thousandths(80, Some(200), 300), 300, "never below the lowest speed");
-        assert_eq!(adaptive_spindle_thousandths(80, None, 300), 300, "rapids and stops: the lowest speed");
-        assert_eq!(adaptive_spindle_thousandths(20, None, 300), 200, "the lowest speed is capped at S");
-        assert_eq!(adaptive_spindle_thousandths(80, Some(1500), 300), 1000, "capped at full speed");
+        assert_eq!(adaptive_spindle_thousandths(800, Some(1000), 300), 800, "at the programmed feed: S");
+        assert_eq!(adaptive_spindle_thousandths(800, Some(500), 300), 400, "half the feed: half the speed");
+        assert_eq!(adaptive_spindle_thousandths(800, Some(200), 300), 300, "never below the lowest speed");
+        assert_eq!(adaptive_spindle_thousandths(800, None, 300), 300, "rapids and stops: the lowest speed");
+        assert_eq!(adaptive_spindle_thousandths(200, None, 300), 200, "the lowest speed is capped at S");
+        assert_eq!(adaptive_spindle_thousandths(800, Some(1500), 300), 1000, "capped at full speed");
 
         let mut spindle = Spindle::new(&Settings { tau: 0.0, ..settings() });
         spindle.window(Some(1000));
         assert_eq!(spindle.command, 0, "no spindle state: off");
-        spindle.apply(CutterState::CounterClockwise(80));
+        spindle.apply(CutterState::CounterClockwise(800));
         assert_eq!(spindle.command, 300, "M4 starts at its lowest speed");
         spindle.window(Some(750));
         assert_eq!(spindle.command, 600);
         spindle.window(None);
         assert_eq!(spindle.command, 300, "it never stops with the motion");
-        spindle.apply(CutterState::Clockwise(60));
+        spindle.apply(CutterState::Clockwise(600));
         spindle.window(Some(100));
         assert_eq!(spindle.command, 600, "M3: whatever the speed");
         spindle.window(None);
@@ -1378,13 +1378,13 @@ mod tests {
     #[test]
     fn the_spindle_follows_its_command_with_inertia() {
         let mut spindle = Spindle::new(&Settings { tau: 0.1, ..settings() });
-        spindle.apply(CutterState::Clockwise(100));
+        spindle.apply(CutterState::Clockwise(1000));
         let reached = spindle.advance(0.1);
         assert!((reached - 100.0 * (1.0 - (-1.0f64).exp())).abs() < 1e-9, "63 % after a time constant");
         spindle.advance(1.0);
         assert!(spindle.speed > 99.99);
         let mut ideal = Spindle::new(&Settings { tau: 0.0, ..settings() });
-        ideal.apply(CutterState::Clockwise(40));
+        ideal.apply(CutterState::Clockwise(400));
         assert_eq!(ideal.advance(0.001), 40.0);
     }
 

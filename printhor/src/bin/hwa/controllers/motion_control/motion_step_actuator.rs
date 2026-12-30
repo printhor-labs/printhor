@@ -78,6 +78,28 @@ impl StepActuatorController {
         })
     }
 
+    /// The enable and direction outputs of the spindle (see [hwa::traits::StepActuatorTrait::set_spindle])
+    #[cfg(feature = "with-laser-or-spindle")]
+    #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]
+    pub fn set_spindle(&self, on: bool, reversed: bool) {
+        use hwa::traits::StepActuatorTrait;
+        self.actuator.apply_mut(|pins| pins.set_spindle(on, reversed))
+    }
+
+    /// Whether the board has a direction output for the spindle
+    #[cfg(all(feature = "with-laser-or-spindle", feature = "dialect-rs274ngc"))]
+    pub fn spindle_reversible(&self) -> bool {
+        use hwa::traits::StepActuatorTrait;
+        self.actuator.apply_mut(|pins| pins.spindle_reversible())
+    }
+
+    /// The control inputs of the board
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub fn control_inputs(&self) -> hwa::traits::ControlInputs {
+        use hwa::traits::StepActuatorTrait;
+        self.actuator.apply_mut(|pins| pins.control_inputs())
+    }
+
     /// Only with end-stops (`with-endstops`): without them the board neither takes nor reads their pins
     #[cfg(feature = "with-endstops")]
     #[cfg_attr(feature = "step-isr-in-ram", unsafe(link_section = ".data.ram_func"))]

@@ -48,7 +48,7 @@ Three build-time parameters per sensor, set by environment variables (the `[env]
 
 | Variable | Meaning | Default in the board code | Repository `.cargo/config.toml` |
 |---|---|---|---|
-| `HOT_END_THERM_PULL_UP_RESISTANCE`, `HOT_BED_THERM_PULL_UP_RESISTANCE` | Pull-up resistance of the sensor circuit (Ω), from the board schematic | 4700 from the schematic on the MKS Robin Nano V1.2 (R56, R55), the SKR Mini E3 V3 (R17, R18) and the SKR Pico (R25, R11); 4685 on the others | not set: the board's |
+| `HOT_END_THERM_PULL_UP_RESISTANCE`, `HOT_BED_THERM_PULL_UP_RESISTANCE` | Pull-up resistance of the sensor circuit (Ω), from the board schematic | 4700 from the schematic on the MKS Robin Nano V1.2 (R56, R55), the SKR Mini E3 V3 (R17, R18) and the SKR Pico (R25, R11); 4505 on the Odyssey (the divider of its README, to its 1.8 V ADC); 4685 on the others | not set: the board's |
 | `HOT_END_THERM_NOMINAL_RESISTANCE`, `HOT_BED_THERM_NOMINAL_RESISTANCE` | Thermistor resistance at 25 ºC (Ω), from its datasheet | 100000 | 100000 |
 | `HOT_END_THERM_BETA`, `HOT_BED_THERM_BETA` | β of the thermistor, from its datasheet | 3950 | 3950 |
 
@@ -121,19 +121,21 @@ for each conversion asynchronously (no busy wait: the other tasks run meanwhile)
 | Nucleo-L476RG (STM32L4) | 16× hardware oversampling, 247.5 cycles sample time | DMA | measured: VREFINT, factory calibration at 3.0 V |
 | MKS Robin Nano V3.1, Nucleo-F410RB (STM32F4) | 16 conversions averaged, 480 cycles sample time | the end-of-conversion interrupt | measured: VREFINT, factory calibration at 3.3 V |
 | MKS Robin Nano V1.2 (STM32F103) | 16 conversions averaged, 239.5 cycles sample time | the end-of-conversion interrupt | nominal (the F1 has no VREFINT calibration) |
+| Odyssey (STM32MP135D) | 16× hardware oversampling, 247.5 cycles sample time, **1.8 V full scale** | the end-of-conversion interrupt | measured: VREFINT, factory calibration at 3.3 V |
 | SKR Pico V1 (RP2040) | 16 conversions averaged | the ADC FIFO interrupt | nominal (no internal reference) |
 | Native simulator | A thermal model of each heater, read through the same thermistor equations | - | measured (3.3 V) |
 
 ## Protections
 
-Every heater is supervised (constants of `HwiContract`, overridable by each board):
+Every heater is supervised (constants of `HwiContract`, overridable by each board), with Marlin's
+defaults (`THERMAL_PROTECTION_*`, `WATCH_TEMP_*`, `WATCH_BED_TEMP_*`):
 
 | Protection | Hot-end | Hot-bed | Fault |
 |---|---|---|---|
 | MAXTEMP: the reading reaches the maximum (`HOT_END_MAX_TEMP`, `HOT_BED_MAX_TEMP`) | 310 ºC | 150 ºC (130 ºC on the MKS Robin Nano V1.2) | `MAXTEMP triggered` |
 | MINTEMP: the reading is below the minimum while heating | 5 ºC | 5 ºC | `MINTEMP triggered` |
 | Sensor error: the reading is not a number while heating | | | `Temperature sensor error` |
-| Heating watch: while heating, it must rise this much every period | 2 ºC / 20 s | 2 ºC / 60 s | `Heating failed` |
+| Heating watch: while heating, it must rise this much every period | 2 ºC / 40 s | 2 ºC / 60 s | `Heating failed` |
 | Thermal runaway: once reached, it may not stay below `target − hysteresis` longer than the period | 4 ºC / 40 s | 2 ºC / 20 s | `Thermal Runaway` |
 | Target reached (`M109`/`M190` complete) within | 3 ºC | 2 ºC | |
 
@@ -147,9 +149,10 @@ Targets above `MAX_TEMP − 15` ºC are refused (`Target temperature too high`).
 (`echo: cold extrusion prevented`).
 
 On a fault the heater is shut down and latched, and `SYS_ALARM` halts the machine: every heater
-off, the motion discarded, the steppers disabled, and the hosts get `Error:<fault>` followed by
-`Error:Printer halted. kill() called!`. `M999` clears the fault and the alarm (the position is lost:
-homing is required).
+off, the motion discarded, the steppers disabled, any print stopped, and the hosts get
+`//action:cancel`, then `Error:<fault>, system stopped! Heater_ID: <n>` and
+`Error:Printer halted. kill() called!`. The refused commands and `M114 H` repeat the fault until `M999`,
+which clears the fault and the alarm (the position is lost: homing is required).
 
 ## Control
 
@@ -158,7 +161,13 @@ chamber) with the derivative on the measurement and anti-windup, updated every 5
 10 ºC from the target the heater runs full on or off. Defaults: hot-end Kp 21.73, Ki 1.54, Kd 76.55;
 bed Kp 462.1, Ki 85.47, Kd 624.59; chamber Kp 37.04, Ki 1.40, Kd 655.17. Tune them with `M303`
 (relay autotune) and store them with `M500`: see
-[PID_AUTOTUNE.md](https://github.com/printhor-labs/printhor/blob/main/doc/PID_AUTOTUNE.md).
+[PID_AUTOTUNE.md](https://github.com/printhor-labs/printhor/blob/main/doc/PID_AUTOTUNE.md). Tune the
+hot-end with the layer fan at the speed of your prints (Printhor Studio's Verify, Heaters, sets it
+during the autotune): the PID then holds the temperature while the fan blows on the nozzle.
+
+A new target while the heater is on keeps the state of the PID (as Marlin and Klipper): its integral
+holds the power the heater needs against its losses, so a temperature tower going down from 270 to
+265 ºC settles within a few degrees. A heater turned on starts afresh.
 
 The defaults are build-time parameters: `HOT_END_PID_KP`, `HOT_END_PID_KI`, `HOT_END_PID_KD`, and
 `HOT_BED_PID_*` and `CHAMBER_PID_*` alike (a board may have its own: the MKS Robin Nano V1.2 takes

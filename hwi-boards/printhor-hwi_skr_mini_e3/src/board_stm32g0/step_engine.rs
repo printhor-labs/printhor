@@ -56,13 +56,14 @@ const STEP_PULSE_MODE: &str = "edge";
 const STEP_PULSE_MODE: &str = "pulsed";
 
 /// What the engine keeps up with, all the motors together (`MAX_STEP_RATE`, steps/s; `0`: no cap),
-/// edge mode. The cap measured for the step engine before the streams (the P3Steel, 2026-12-09:
-/// 80 % of its ceiling, 71 % of the CPU at it). The streams cost a fraction of it per step and
-/// nothing per tick, but are not measured yet: the cap stays until they are
+/// edge mode. 36000 (raised from 28000 on 2026-12-14): the worst ceiling measured for the step
+/// engine before the streams (the P3Steel, 2026-12-09: X and Y with their steps apart, on plan up
+/// to 36 K at 83 % of the CPU, restarts at 40 K), without the 20 % margin of the cap measured then.
+/// The streams cost a fraction of it per step and nothing per tick, but are not measured yet
 /// (`srk_timer_engine_opt.md`, Phase 4)
 #[cfg(feature = "with-trinamic")]
 #[const_env::env_item("MAX_STEP_RATE")]
-pub(super) const MAX_STEP_RATE: u32 = 28_000;
+pub(super) const MAX_STEP_RATE: u32 = 36_000;
 /// What the engine keeps up with, all the motors together (`MAX_STEP_RATE`, steps/s; `0`: no cap),
 /// pulsed. The cap measured for the step engine before the streams (the P3Steel, 2026-12-09), kept
 /// until the streams are measured (`srk_timer_engine_opt.md`, Phase 4)

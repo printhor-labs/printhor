@@ -110,6 +110,36 @@ const JOINT_SPACE_CORNERS: bool = cfg!(any(
     feature = "with-joint-space-corners"
 ));
 
+/// The projection `cos θ` of the directions of two consecutive moves at their junction (`prev` and
+/// `next`: their unit vectors), the angle the path turns there (see [corner_speed_factor]): of the
+/// motion axes only. The extruder is not a direction of the path: how much a move extrudes (nothing
+/// on a travel, another ratio on another line width) does not turn it, so a straight line whose
+/// moves extrude differently is straight (`1`). With the extruder in it, such a junction turned by
+/// the change of the ratio, and its velocity jump (`M205 X`) slowed it down: 93 instead of 150 mm/s
+/// along a line of extrusions and a travel (`motion/extrusion_tests.rs`).
+///
+/// A move of the extruder alone (a retraction, a recover) has no direction in the motion axes: at
+/// its junction with a move of theirs they start or stop (`0`), and between two of them the
+/// directions of the extruder are projected (the same one, or a reversal)
+pub fn junction_projection(prev: &math::TVector<Real>, next: &math::TVector<Real>) -> Real {
+    #[cfg(feature = "with-e-axis")]
+    if prev.get_coord(hwa::CoordSel::E).is_some() || next.get_coord(hwa::CoordSel::E).is_some() {
+        let axes = hwa::CoordSel::motion_relevant_axis();
+        let (p, n) = (prev.selecting(axes), next.selecting(axes));
+        let (pp, nn) = (p.scalar_product(p), n.scalar_product(n));
+        return match (pp.is_defined_positive(), nn.is_defined_positive()) {
+            // The motion axes of both, normalized (the extruder took a part of their unit vectors)
+            (true, true) => match (pp * nn).sqrt() {
+                Some(norm) if norm.is_defined_positive() => p.scalar_product(n) / norm,
+                _ => math::ZERO,
+            },
+            (false, false) => prev.scalar_product(*next),
+            _ => math::ZERO,
+        };
+    }
+    prev.scalar_projection(*next)
+}
+
 /// Throughput slowdown (in the spirit of Marlin's `SLOWDOWN`): the target speed of a new move so
 /// that the planner, which needs `producer_period_s` per move, keeps the queue half full.
 ///
@@ -303,10 +333,10 @@ fn jerk_ramp_time(j: Real, a_i: Real, v_i: Real, s: Real, t_j: Real) -> Real {
     if v_i > math::ZERO {
         t = t.min(s / v_i);
     }
-    if a_i > math::ZERO {
-        if let Some(r) = (math::TWO * s / a_i).sqrt() {
-            t = t.min(r);
-        }
+    if a_i > math::ZERO
+        && let Some(r) = (math::TWO * s / a_i).sqrt()
+    {
+        t = t.min(r);
     }
     let (j6, j2, a2) = (j * SIXTH, j * HALF, a_i * HALF);
     for _ in 0..40 {
@@ -317,7 +347,7 @@ fn jerk_ramp_time(j: Real, a_i: Real, v_i: Real, s: Real, t_j: Real) -> Real {
             break;
         }
         let dt = f / df;
-        t = t - dt;
+        t -= dt;
         // Monotone from above: a 1e-6 relative step is converged (the machine precision limit
         // took several more iterations, each one a handful of soft-float calls on a Cortex-M0+)
         if !(dt > t * Real::from_f32(1.0e-6)) {
@@ -541,7 +571,7 @@ fn cubic_root_bounded(k: Real, p: Real, q: Real, t_up: Real) -> Real {
             break;
         }
         let dt = ((kt2 + p) * t - q) / den;
-        t = t - dt;
+        t -= dt;
         // Quadratic convergence: the relative error left after a step is below the square of
         // the relative step (f''/2f' ≤ 1/t here), so a step under √1e-5 leaves it under 1e-5
         if !(dt.abs() > t * Real::from_f32(3.0e-3)) {
@@ -708,7 +738,7 @@ fn ramp_floor(v0: Real, d: Real, a: Real, j: Real) -> Real {
             if !(dr > r * Real::from_f32(1.0e-5)) {
                 break;
             }
-            r = r + dr;
+            r += dr;
         }
         j * r * r
     };
@@ -837,7 +867,7 @@ fn ramp_state_hinted(v0: Real, v1: Real, x: Real, a: Real, j: Real, hint: &mut O
         if !(dt > tau * Real::from_f32(1.0e-5)) {
             break;
         }
-        tau = tau + dt;
+        tau += dt;
         // Quadratic convergence: the relative error left is below ~2 times the square of the
         // relative step (|f''|/2f' ≤ 2/τ here), under 1e-5 for a step under 2e-3
         if !(dt > tau * Real::from_f32(2.0e-3)) {
@@ -882,8 +912,9 @@ fn ramp_position(v0: Real, v1: Real, v: Real, a: Real, j: Real) -> Real {
 }
 
 /// Speed limit (cap) of the junction between `older` and `seg`: the lowest of their target speeds
-/// scaled by the corner projection (≈1 collinear, 0 at a 90° corner), and never below the rest
-/// speed of the junction (both segments start, stop and therefore turn at it instantly)
+/// scaled by the corner projection (of the motion axes, see [junction_projection]: ≈1 collinear, 0
+/// at a 90° corner), and never below the rest speed of the junction (both segments start, stop
+/// and therefore turn at it instantly)
 #[inline]
 fn junction_cap(older: &hwa::controllers::Segment, seg: &hwa::controllers::Segment) -> Real {
     (older.speed_target_su_s.min(seg.speed_target_su_s) * seg.proj_prev.max(math::ZERO))
@@ -968,8 +999,9 @@ fn chain_window(rb: &RingBuffer, used: u8) -> Result<u8, ()> {
 /// over the window of segments the new one can influence (see `chain_window`):
 ///
 /// 1. **Caps**: each junction is limited by the target speed of both sides, scaled by the corner
-///    projection (≈1 collinear, 0 at a 90° corner), and never below the rest speed of the
-///    junction (the segments start, stop and therefore turn at it instantly).
+///    projection (of the motion axes, see [junction_projection]: ≈1 collinear, 0 at a 90° corner),
+///    and never below the rest speed of the junction (the segments start, stop and therefore turn
+///    at it instantly).
 /// 2. **Backward pass** (newest → oldest) from the exit of the newest segment (the stop at the end
 ///    of the plan): each junction is limited to the speed from which the plan can brake to the
 ///    last cap-limited junction (the *anchor*) over the displacement in between, as a single ramp.
@@ -1443,12 +1475,12 @@ fn chain_plan(
                     // A ramp in progress at the pinned entry: sample the ramp it belongs to, which
                     // starts `d_back` before the pinned junction (see `pin_ramp`)
                     let mut x0 = math::ZERO;
-                    if ka == 0 {
-                        if let Some((v_virt, d_back)) = pin_ramp(rj, vb) {
-                            va = v_virt;
-                            d += d_back;
-                            x0 = d_back;
-                        }
+                    if ka == 0
+                        && let Some((v_virt, d_back)) = pin_ramp(rj, vb)
+                    {
+                        va = v_virt;
+                        d += d_back;
+                        x0 = d_back;
                     }
                     let (lo, hi) = if vb > va { (va, vb) } else { (vb, va) };
                     let r = ramp_distance(lo, hi, ra, rj);
@@ -1544,10 +1576,10 @@ fn chain_plan(
     }
 
     let keep_prev_until = (1..w).find(|&k| prev_keep[k].is_some());
-    if fallback && (floors > 0 || stuck.is_some()) {
-        if let Some(m) = keep_prev_until {
-            return keep_previous_plan(rb, w, m, prev_keep[m]);
-        }
+    if fallback && (floors > 0 || stuck.is_some())
+        && let Some(m) = keep_prev_until
+    {
+        return keep_previous_plan(rb, w, m, prev_keep[m]);
     }
     for _ in 0..floors {
         count(5);
@@ -1642,8 +1674,8 @@ fn chain_plan(
     if !plan_admissible {
         #[cfg(feature = "debug-motion-planning")]
         hwa::warn!("[motion_chaining] Falling back to zero junction accelerations");
-        for k in 1..w {
-            acc[k] = math::ZERO;
+        for a in acc.iter_mut().take(w).skip(1) {
+            *a = math::ZERO;
         }
     }
 
@@ -1655,11 +1687,9 @@ fn chain_plan(
         let a_o = acc[1];
         if !(acc[0].is_zero() && a_o.is_zero())
             && !segment_admissible(s[0], v[0], v[1], acc[0], a_o, lim[0].0, tol)
-        {
-            if let Some(m) = keep_prev_until {
+            && let Some(m) = keep_prev_until {
                 return keep_previous_plan(rb, w, m, prev_keep[m]);
             }
-        }
     }
 
     // ── Commit the speeds ──────────────────────────────────────────────────────
@@ -1812,6 +1842,52 @@ mod tests {
         }
     }
 
+    /// A unit vector in the X/Y plane and the extruder (`e`: mm of filament per mm of path)
+    fn direction(x: f32, y: f32, _e: f32) -> math::TVector<Real> {
+        let set = |v: f32| if v == 0.0 { None } else { Some(Real::from_f32(v)) };
+        let v = math::TVector::new()
+            .with_coord(hwa::CoordSel::X, set(x))
+            .with_coord(hwa::CoordSel::Y, set(y));
+        #[cfg(feature = "with-e-axis")]
+        let v = v.with_coord(hwa::CoordSel::E, set(_e));
+        v.unit()
+    }
+
+    fn assert_projection(prev: math::TVector<Real>, next: math::TVector<Real>, expected: f32, what: &str) {
+        let p = junction_projection(&prev, &next);
+        assert!((p - Real::from_f32(expected)).abs() < Real::from_f32(1.0e-4), "{}: {:?}", what, p);
+    }
+
+    /// Without the extruder, the projection of the unit vectors (as before)
+    #[test]
+    fn test_junction_projection_of_the_motion_axes() {
+        let (x, diagonal) = (direction(1.0, 0.0, 0.0), direction(1.0, 1.0, 0.0));
+        assert_eq!(junction_projection(&x, &diagonal), x.scalar_projection(diagonal));
+        assert_projection(x, x, 1.0, "collinear");
+        assert_projection(x, direction(0.0, 1.0, 0.0), 0.0, "90°");
+        assert_projection(x, direction(-1.0, 0.0, 0.0), -1.0, "a reversal");
+    }
+
+    /// The extruder does not turn the path: a straight line is straight whatever its moves extrude,
+    /// a corner keeps its angle, and a move of the extruder alone stops the motion axes at its
+    /// junction with a move of theirs (two of them are chained along the extruder)
+    #[cfg(feature = "with-e-axis")]
+    #[test]
+    fn test_junction_projection_excludes_the_extruder() {
+        let x = |e| direction(1.0, 0.0, e);
+        assert_projection(x(0.075), x(0.0), 1.0, "an extrusion and a travel");
+        assert_projection(x(0.0), x(0.025), 1.0, "a travel and an extrusion");
+        assert_projection(x(0.025), x(0.1), 1.0, "two line widths");
+        assert_projection(x(0.035), x(-0.4), 1.0, "an extrusion and a wipe");
+        assert_projection(x(0.075), direction(0.0, 1.0, 0.075), 0.0, "90°");
+        assert_projection(x(0.1), direction(1.0, 3.0f32.sqrt(), 0.02), 0.5, "60°");
+        let (retract, recover) = (direction(0.0, 0.0, -1.0), direction(0.0, 0.0, 1.0));
+        assert_projection(x(0.075), retract, 0.0, "an extrusion and a retraction");
+        assert_projection(recover, x(0.075), 0.0, "a recover and an extrusion");
+        assert_projection(retract, retract, 1.0, "two retractions");
+        assert_projection(retract, recover, -1.0, "a retraction and a recover");
+    }
+
     fn create_test_segment(
         displacement: f32,
         v_max: f32,
@@ -1835,6 +1911,8 @@ mod tests {
             dest_world_pos: Default::default(),
             tool_power: Default::default(),
             speed_programmed_su_s: Default::default(),
+            #[cfg(feature = "grbl-compat")]
+            feed_override: 100,
             #[cfg(feature = "with-pressure-advance")]
             pressure_advance_k: Default::default(),
             constraints: crate::motion::Constraints {
@@ -2083,7 +2161,7 @@ mod tests {
         j_max: f32,
     ) -> embassy_sync::mutex::Mutex<<Contract as HwiContract>::MotionRingBufferMutexType, RingBuffer> {
         let mut rb = RingBuffer::new();
-        for k in 0..n as usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(n as usize) {
             let mut seg = create_test_segment(displacement, v_max, a_max, j_max);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.proj_prev = Real::from_f32(1.0);
@@ -2096,7 +2174,7 @@ mod tests {
             } else {
                 Real::from_f32(v_max)
             };
-            rb.data[k] = PlanEntry::PlannedMove(
+            *entry = PlanEntry::PlannedMove(
                 seg,
                 Default::default(),
                 Default::default(),
@@ -2140,7 +2218,7 @@ mod tests {
         const N: u8 = 4;
         let plain = make_collinear_rb(N, 10.0, 50.0, 500.0, 5000.0).await;
         let with_tools = make_collinear_rb(N, 10.0, 50.0, 500.0, 5000.0).await;
-        let laser_on = ToolActions { cutter: Some(CutterState::Clockwise(100)), ..ToolActions::NONE };
+        let laser_on = ToolActions { cutter: Some(CutterState::Clockwise(1000)), ..ToolActions::NONE };
         let laser_off_fan_on = ToolActions {
             cutter: Some(CutterState::Off),
             fan_layer: Some(100),
@@ -2270,7 +2348,7 @@ mod tests {
         for case in 0..400 {
             let mut rb = RingBuffer::new();
             let n = 4 + (rnd() * 12.0) as usize;
-            for k in 0..n {
+            for (k, entry) in rb.data.iter_mut().enumerate().take(n) {
                 let len = if rnd() < 0.5 { 0.05 + 0.5 * rnd() } else { 0.5 + 10.0 * rnd() };
                 let mut seg = create_test_segment(len, v_max, a_max, j_max);
                 seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
@@ -2278,7 +2356,7 @@ mod tests {
                 let corner = k > 0 && rnd() < 0.3;
                 seg.proj_prev = if k == 0 || corner { Real::from_f32(0.0) } else { Real::from_f32(1.0) };
                 seg.speed_target_su_s = Real::from_f32(v_max * (0.3 + 0.7 * rnd()));
-                rb.data[k] = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
+                *entry = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
             }
             rb.used = n as u8;
             rb.head = 0;
@@ -2332,6 +2410,94 @@ mod tests {
             *seg = *guard.planned_segment_from_tail((n - k) as u8).unwrap();
         }
         (c[5], c[6])
+    }
+
+    /// The feed override goes up along a queue already chained (`MotionPlanner::replan_feed`), at every
+    /// point of its execution: the plan goes on from where it is, faster, and stays executable
+    #[cfg(feature = "dialect-rs274ngc")]
+    #[futures_test::test]
+    async fn test_raising_the_feed_of_a_chained_queue() {
+        let tol = Real::from_f32(0.01);
+        let rest = Real::from_f32(2.0);
+        let time = |segs: &[Segment]| -> f64 {
+            segs.iter()
+                .map(|s| {
+                    let p = crate::motion::HybridMotionProfile::compute(
+                        s.displacement_su,
+                        s.speed_enter_su_s,
+                        s.speed_exit_su_s,
+                        s.accel_enter_su_s,
+                        s.accel_exit_su_s,
+                        &s.constraints,
+                        false,
+                    )
+                    .unwrap_or_else(|_| panic!("a segment without a profile"));
+                    crate::motion::MotionProfile::end_time(&p).to_f64()
+                })
+                .sum()
+        };
+        // Lengths (mm) and corners (the fraction of the speed): a cruise, short ones, a sharp corner
+        let path = [(8.0f32, 1.0f32), (1.0, 1.0), (0.5, 0.9), (0.5, 0.9), (6.0, 0.0), (2.0, 0.7), (0.3, 1.0), (4.0, 1.0)];
+        for v in [10.0f32, 40.0] {
+            for done in 0..path.len() - 1 {
+                let mut segs: std::vec::Vec<Segment> = path
+                    .iter()
+                    .map(|&(length, corner)| {
+                        let mut seg = create_test_segment(length, v, 500.0, 10000.0);
+                        seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
+                        seg.speed_target_su_s = Real::from_f32(v);
+                        seg.speed_programmed_su_s = Real::from_f32(v);
+                        seg.speed_enter_constrained_su_s = Real::from_f32(v);
+                        seg.speed_exit_constrained_su_s = Real::from_f32(v);
+                        (seg.speed_enter_su_s, seg.speed_exit_su_s, seg.speed_rest_su_s) = (rest, rest, rest);
+                        seg.proj_prev = Real::from_f32(corner);
+                        seg
+                    })
+                    .collect();
+                chain_behind_executing(&mut segs, false, tol).await;
+                segs.drain(..done);
+                let (before, slow) = (segs[0], time(&segs));
+                for seg in segs.iter_mut() {
+                    assert!(seg.raise_feed(150, |_| math::TWO, None));
+                    assert!(!seg.raise_feed(150, |_| math::TWO, None), "once");
+                }
+                chain_behind_executing(&mut segs, false, tol).await;
+                assert_eq!(segs[0].speed_enter_su_s, before.speed_enter_su_s);
+                assert_eq!(segs[0].accel_enter_su_s, before.accel_enter_su_s);
+                for pair in segs.windows(2) {
+                    assert_eq!(pair[0].speed_exit_su_s, pair[1].speed_enter_su_s);
+                    assert_eq!(pair[0].accel_exit_su_s, pair[1].accel_enter_su_s);
+                }
+                let fast = time(&segs);
+                assert!(fast < slow * 1.001, "v={v} from {done}: {fast} s, {slow} s before");
+                if done == 0 && v < 20.0 {
+                    assert!(fast < slow * 0.8, "{fast} s, {slow} s before");
+                }
+            }
+        }
+    }
+
+    /// What does not follow the feed, and the limits
+    #[cfg(feature = "dialect-rs274ngc")]
+    #[test]
+    fn test_raising_the_feed_of_a_move() {
+        let moving = |programmed: f32, planned: u8| {
+            let mut seg = create_test_segment(10.0, 20.0, 500.0, 10000.0);
+            seg.speed_target_su_s = Real::from_f32(20.0);
+            seg.speed_programmed_su_s = Real::from_f32(programmed);
+            seg.feed_override = planned;
+            seg
+        };
+        assert!(!moving(0.0, 100).raise_feed(150, |_| math::TWO, None), "a rapid");
+        assert!(!moving(20.0, 0).raise_feed(150, |_| math::TWO, None), "a jog");
+        assert!(!moving(20.0, 100).raise_feed(150, |_| math::ONE, None), "at its limit");
+        let mut seg = moving(20.0, 100);
+        assert!(seg.raise_feed(200, |_| Real::from_f32(1.2), None));
+        assert!((seg.speed_target_su_s.to_f64() - 24.0).abs() < 1e-2);
+        assert!((120..=121).contains(&seg.feed_override), "{}", seg.feed_override);
+        let mut seg = moving(20.0, 100);
+        assert!(seg.raise_feed(200, |_| math::TWO, Some(Real::from_f32(30.0))));
+        assert!((seg.constraints.v_max.to_f64() - 30.0).abs() < 1e-3 && (150..=151).contains(&seg.feed_override));
     }
 
     /// Batched chaining as the planner does it: several segments are appended per chaining, each
@@ -2447,8 +2613,8 @@ mod tests {
                     floors += f;
                     infeasible += i;
                 }
-                for k in 1..queue.len() {
-                    if queue[k].proj_prev.is_zero() && queue[k].speed_enter_su_s > rest * Real::from_f32(1.0001) {
+                for seg in queue.iter().skip(1) {
+                    if seg.proj_prev.is_zero() && seg.speed_enter_su_s > rest * Real::from_f32(1.0001) {
                         corners += 1;
                     }
                 }
@@ -2699,8 +2865,8 @@ mod tests {
         let cap = 30.0f32;
         let lens = [5.0f32, 1.0];
         let mut segs: std::vec::Vec<Segment> = std::vec::Vec::new();
-        for k in 0..lens.len() {
-            let mut seg = create_test_segment(lens[k], 117.0, 3600.0, 30000.0);
+        for (k, len) in lens.iter().enumerate() {
+            let mut seg = create_test_segment(*len, 117.0, 3600.0, 30000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.speed_target_su_s = Real::from_f32(117.0);
             seg.proj_prev = Real::from_f32(if k == 0 { 1.0 } else { cap / 117.0 });
@@ -2752,10 +2918,10 @@ mod tests {
                 seg.speed_rest_su_s = Real::from_f32(rest);
                 seg.speed_enter_su_s = seg.speed_rest_su_s;
                 seg.speed_exit_su_s = seg.speed_rest_su_s;
-                if let Some(prev) = queue.last() {
-                    if prev.speed_exit_su_s != seg.speed_enter_su_s {
-                        mixed += 1;
-                    }
+                if let Some(prev) = queue.last()
+                    && prev.speed_exit_su_s != seg.speed_enter_su_s
+                {
+                    mixed += 1;
                 }
                 queue.push(seg);
                 unchained += 1;
@@ -2952,14 +3118,14 @@ mod tests {
         );
         let v_pin = Real::from_f32(20.0);
         let a_pin = Real::from_f32(150.0);
-        for k in 1..=4usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(5).skip(1) {
             let mut seg = create_test_segment(20.0, 50.0, 500.0, 5000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.speed_target_su_s = Real::from_f32(50.0);
             seg.speed_enter_su_s = if k == 1 { v_pin } else { Real::from_f32(0.0) };
             seg.accel_enter_su_s = if k == 1 { a_pin } else { Real::from_f32(0.0) };
             seg.speed_exit_su_s = if k == 4 { Real::from_f32(0.0) } else { Real::from_f32(50.0) };
-            rb.data[k] = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
+            *entry = PlanEntry::PlannedMove(seg, Default::default(), Default::default(), false, k as u32);
         }
         rb.used = 5;
         rb.head = 0;
@@ -3580,7 +3746,7 @@ mod tests {
             0,
         );
         // Slots 1-4: 4 collinear PlannedMoves
-        for k in 1..=4usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(5).skip(1) {
             let mut seg = create_test_segment(10.0, 50.0, 500.0, 5000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.proj_prev = Real::from_f32(1.0);
@@ -3592,7 +3758,7 @@ mod tests {
             } else {
                 Real::from_f32(50.0)
             };
-            rb.data[k] = PlanEntry::PlannedMove(
+            *entry = PlanEntry::PlannedMove(
                 seg,
                 Default::default(),
                 Default::default(),
@@ -3637,7 +3803,7 @@ mod tests {
             0,
         );
         let min_speed = Real::from_f32(0.5);
-        for k in 1..=4usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(5).skip(1) {
             let mut seg = create_test_segment(50.0, 50.0, 500.0, 5000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.proj_prev = Real::from_f32(1.0);
@@ -3645,7 +3811,7 @@ mod tests {
             seg.speed_target_su_s = Real::from_f32(50.0);
             seg.speed_enter_su_s = min_speed;
             seg.speed_exit_su_s = if k == 4 { min_speed } else { Real::from_f32(50.0) };
-            rb.data[k] = PlanEntry::PlannedMove(
+            *entry = PlanEntry::PlannedMove(
                 seg,
                 Default::default(),
                 Default::default(),
@@ -3721,7 +3887,7 @@ mod tests {
             false,
             0,
         );
-        for k in 1..=4usize {
+        for (k, entry) in rb.data.iter_mut().enumerate().take(5).skip(1) {
             let mut seg = create_test_segment(50.0, 50.0, 500.0, 5000.0);
             seg.unit_vector_dir.x = Some(Real::from_f32(1.0));
             seg.proj_prev = Real::from_f32(1.0);
@@ -3729,7 +3895,7 @@ mod tests {
             seg.speed_target_su_s = Real::from_f32(50.0);
             seg.speed_enter_su_s = Real::from_f32(0.0);
             seg.speed_exit_su_s = if k == 4 { Real::from_f32(0.0) } else { Real::from_f32(50.0) };
-            rb.data[k] = PlanEntry::PlannedMove(
+            *entry = PlanEntry::PlannedMove(
                 seg,
                 Default::default(),
                 Default::default(),

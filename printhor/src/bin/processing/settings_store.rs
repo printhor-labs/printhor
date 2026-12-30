@@ -38,7 +38,9 @@ const MAGIC: [u8; 4] = *b"PTHR";
 /// 5: the steps per unit stored as the full steps of the motors (`M92` divided by the
 /// micro-steps), unlike Marlin, which stores the micro-steps: a firmware built with other
 /// micro-steps keeps the distances. A version 4 image (its micro-steps of the build that stored
-/// it) is rejected
+/// it) is rejected. The travel (GRBL's `$130`...) was added later as an optional section (see
+/// [LAYOUT_EXT_TRAVEL]): the images of the builds without `grbl-compat` did not change, and one of
+/// a build with it stored before is rejected (its layout differs)
 const VERSION: u8 = 5;
 const HEADER_LEN: usize = 12;
 /// Exact payload length of this firmware (enabled features). The image buffers are sized with
@@ -82,10 +84,15 @@ const PAYLOAD_LEN: usize = {
         // the bed mesh (M420, G29)
         #[cfg(feature = "with-mesh-leveling")]
         {
-            len += hwa::controllers::motion_control::bed_mesh::BedMesh::WORDS * 4;
+            len += hwa::controllers::motion_control::bed_mesh::Mesh::WORDS * 4;
         }
         // the laser/spindle tool offset (M218)
         #[cfg(laser_spindle_tool)]
+        {
+            len += CoordSel::num_axis() * 4;
+        }
+        // the travel, the size of the machine (GRBL's `$130`...)
+        #[cfg(feature = "grbl-compat")]
         {
             len += CoordSel::num_axis() * 4;
         }
@@ -146,13 +153,23 @@ const LAYOUT_EXT_EXTRA_HOT_ENDS_SHIFT: u8 = 2;
 /// mesh: the layout of the machines without it is unchanged
 #[allow(unused)]
 const LAYOUT_EXT_LASER_SPINDLE: u8 = 1 << 5;
+/// The bed mesh stores the lines of its grid and its probe point (see `bed_mesh::BedMesh::store`),
+/// not its first point and its spacing: an image of the evenly spaced mesh (this bit clear) is not
+/// restored, and the layout of the machines without the mesh is unchanged
+#[allow(unused)]
+const LAYOUT_EXT_MESH_GRID: u8 = 1 << 6;
+/// The travel, the size of the machine (GRBL's `$130`, `$131`...: `grbl-compat`, the only way to
+/// change it), after the laser/spindle tool offset: the layout of the machines without the GRBL
+/// protocol is unchanged
+#[allow(unused)]
+const LAYOUT_EXT_TRAVEL: u8 = 1 << 7;
 
 const fn layout_ext_flags() -> u8 {
     #[allow(unused_mut)]
     let mut flags = 0u8;
     #[cfg(feature = "with-mesh-leveling")]
     {
-        flags |= LAYOUT_EXT_MESH;
+        flags |= LAYOUT_EXT_MESH | LAYOUT_EXT_MESH_GRID;
     }
     #[cfg(feature = "with-chamber")]
     {
@@ -161,6 +178,10 @@ const fn layout_ext_flags() -> u8 {
     #[cfg(laser_spindle_tool)]
     {
         flags |= LAYOUT_EXT_LASER_SPINDLE;
+    }
+    #[cfg(all(feature = "with-motion", feature = "grbl-compat"))]
+    {
+        flags |= LAYOUT_EXT_TRAVEL;
     }
     #[cfg(all(feature = "with-hot-end", multi_extruder))]
     {
@@ -360,10 +381,13 @@ struct MotionSettings {
     motor_current: TVector<Real>,
     /// The bed mesh and its state (M420)
     #[cfg(feature = "with-mesh-leveling")]
-    mesh: hwa::controllers::motion_control::bed_mesh::BedMesh,
+    mesh: hwa::controllers::motion_control::bed_mesh::Mesh,
     /// The laser/spindle tool offset (M218)
     #[cfg(laser_spindle_tool)]
     laser_spindle_offset: TVector<Real>,
+    /// The travel, the size of the machine (GRBL's `$130`...)
+    #[cfg(feature = "grbl-compat")]
+    travel: TVector<Real>,
 }
 
 /// Encodes the current settings. Returns the payload and the length written (`PAYLOAD_LEN`)
@@ -429,6 +453,8 @@ async fn encode(processor: &processing::GCodeProcessor) -> ([u8; PAYLOAD_LEN], u
         hwa::controllers::motion_control::bed_mesh::with(|m| m.store(|v| w.real(v)));
         #[cfg(laser_spindle_tool)]
         w.vector(&cfg.get_laser_spindle_offset());
+        #[cfg(feature = "grbl-compat")]
+        w.vector(&cfg.get_machine_bounds());
     }
     #[cfg(feature = "with-hot-end")]
     {
@@ -497,9 +523,11 @@ fn decode(payload: &[u8]) -> Settings {
             #[cfg(feature = "with-trinamic")]
             motor_current: r.vector(),
             #[cfg(feature = "with-mesh-leveling")]
-            mesh: hwa::controllers::motion_control::bed_mesh::BedMesh::restore(|| r.real()),
+            mesh: hwa::controllers::motion_control::bed_mesh::Mesh::restore(|| r.real()),
             #[cfg(laser_spindle_tool)]
             laser_spindle_offset: r.vector(),
+            #[cfg(feature = "grbl-compat")]
+            travel: r.vector(),
         });
     }
     #[cfg(feature = "with-hot-end")]
@@ -604,6 +632,15 @@ async fn apply(processor: &processing::GCodeProcessor, s: Settings) {
         // GCodeProcessor::set_tool_frame)
         #[cfg(laser_spindle_tool)]
         cfg.update_laser_spindle_offset(&m.laser_spindle_offset);
+        // The travel: the soft end-stops follow it (and the homing, see `travel_changed`)
+        #[cfg(feature = "grbl-compat")]
+        {
+            let before = cfg.get_machine_bounds();
+            let mut travel = before;
+            travel.assign_if_set(CoordSel::all_axis(), &positive(&m.travel));
+            cfg.set_world_size(travel);
+            processor.travel_changed(&before);
+        }
         // The run currents: written to the drivers as M907 does, at the end (not awaited here:
         // the settings would stay alive across the wait, in the state of every task that runs it)
         #[cfg(feature = "with-trinamic")]
@@ -675,6 +712,89 @@ pub async fn store(processor: &processing::GCodeProcessor) -> Result<SettingsInf
         .await
         .map_err(SettingsError::Device)?;
     Ok((image.len(), crc))
+}
+
+/// The image of the work offsets, the stored positions and the tools (`dialect-rs274ngc`): the magic
+/// `PCNC`, its number of values and its CRC (LE), the values (`f32`, LE) and the texts (`$N0`, `$N1`, `$I=`). On its own at the end
+/// of the memory: written when they change (GRBL's `G10`, `G28.1`), and kept by a firmware whose other
+/// settings changed
+#[cfg(feature = "dialect-rs274ngc")]
+const OFFSETS_LEN: usize = 8 + 4 * super::rs274::Interpreter::PERSISTENT + 3 * super::grbl::StartupLine::CAPACITY;
+#[cfg(feature = "dialect-rs274ngc")]
+const OFFSETS_MAGIC: [u8; 4] = *b"PCNC";
+
+/// Encodes the image of the offsets (see [OFFSETS_LEN])
+#[cfg(feature = "dialect-rs274ngc")]
+pub fn encode_offsets(state: &mut super::rs274::Interpreter) -> [u8; OFFSETS_LEN] {
+    let mut image = [0u8; OFFSETS_LEN];
+    let mut at = 8;
+    state.persistent(|v| {
+        if let Some(slot) = image.get_mut(at..at + 4) {
+            slot.copy_from_slice(&(v.to_f64() as f32).to_le_bytes());
+        }
+        at += 4;
+    });
+    for line in state.startup.iter().chain([&state.info]) {
+        if let Some(slot) = image.get_mut(at..at + super::grbl::StartupLine::CAPACITY) {
+            slot.copy_from_slice(line.bytes());
+        }
+        at += super::grbl::StartupLine::CAPACITY;
+    }
+    let crc = crc16(&image[8..]);
+    image[0..4].copy_from_slice(&OFFSETS_MAGIC);
+    image[4..6].copy_from_slice(&(super::rs274::Interpreter::PERSISTENT as u16).to_le_bytes());
+    image[6..8].copy_from_slice(&crc.to_le_bytes());
+    image
+}
+
+/// Where the image of the offsets is: the end of the memory, unless the settings reach it
+#[cfg(feature = "dialect-rs274ngc")]
+fn offsets_address(capacity: usize) -> Result<usize, SettingsError> {
+    let settings_end = <Contract as HwiContract>::EEPROM_SETTINGS_OFFSET + HEADER_LEN + PAYLOAD_LEN;
+    // At the start of a page (at most 64 bytes in these memories)
+    capacity
+        .checked_sub(OFFSETS_LEN)
+        .map(|at| at & !63)
+        .filter(|at| *at >= settings_end)
+        .ok_or(SettingsError::TooBig)
+}
+
+/// Stores the image of the offsets. Unchanged EEPROM pages are not rewritten
+#[cfg(feature = "dialect-rs274ngc")]
+pub async fn store_offsets(processor: &processing::GCodeProcessor, image: &[u8; OFFSETS_LEN]) -> Result<(), SettingsError> {
+    let mut eeprom = processor.eeprom.lock().await;
+    let at = offsets_address(eeprom.capacity())?;
+    eeprom.write(at, image).await.map_err(SettingsError::Device)
+}
+
+/// Retrieves the offsets (boot). On error, they stay as they are
+#[cfg(feature = "dialect-rs274ngc")]
+pub async fn retrieve_offsets(processor: &processing::GCodeProcessor) -> Result<(), SettingsError> {
+    let mut image = [0u8; OFFSETS_LEN];
+    {
+        let mut eeprom = processor.eeprom.lock().await;
+        let at = offsets_address(eeprom.capacity())?;
+        eeprom.read(at, &mut image).await.map_err(SettingsError::Device)?;
+    }
+    if image[0..4] != OFFSETS_MAGIC {
+        return Err(SettingsError::Empty);
+    }
+    if u16::from_le_bytes([image[4], image[5]]) as usize != super::rs274::Interpreter::PERSISTENT {
+        return Err(SettingsError::LayoutMismatch);
+    }
+    if u16::from_le_bytes([image[6], image[7]]) != crc16(&image[8..]) {
+        return Err(SettingsError::CrcMismatch);
+    }
+    let mut r = Reader { buf: &image[8..] };
+    let mut state = super::rs274::state().await;
+    state.persistent(|v| *v = r.real().unwrap_or(*v));
+    let state = &mut *state;
+    let lines = image[8 + 4 * super::rs274::Interpreter::PERSISTENT..].chunks(super::grbl::StartupLine::CAPACITY);
+    for (line, stored) in state.startup.iter_mut().chain([&mut state.info]).zip(lines) {
+        *line = super::grbl::StartupLine::from_bytes(stored);
+    }
+    hwa::controllers::set_spindle_mode(!state.laser_mode);
+    Ok(())
 }
 
 /// Retrieves and applies the stored settings (M501 and boot). On error, nothing is changed.

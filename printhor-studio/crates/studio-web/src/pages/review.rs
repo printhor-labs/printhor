@@ -5,6 +5,7 @@
 use leptos::prelude::*;
 use studio_core::settings::{SettingsScope, settings_gcode};
 use studio_core::validate;
+use studio_core::BuildSpec;
 
 use crate::app::{CodeBlock, use_studio};
 use crate::footprint_ui::FootprintBreakdown;
@@ -74,19 +75,9 @@ pub fn ReviewPage() -> impl IntoView {
     // Every parameter with its value, not only the overrides (see BuildSpec::to_json_with_all_values)
     let spec_json = Signal::derive(move || {
         let catalog = studio.catalog.get();
-        studio.spec.with(|s| match (s.as_ref(), catalog.as_ref()) {
-            (Some(s), Some(catalog)) => s.to_json_with_all_values(catalog),
-            (Some(s), None) => s.to_json(),
-            _ => String::new(),
-        })
+        studio.spec.with(|s| s.as_ref().map(|s| s.export_json(catalog.as_deref())).unwrap_or_default())
     });
-    let file_stem = move || {
-        studio.spec.with(|s| {
-            s.as_ref()
-                .map(|s| if s.name.is_empty() { format!("{}-{}", s.board, s.profile) } else { s.name.replace(' ', "-") })
-                .unwrap_or_else(|| "printhor".into())
-        })
-    };
+    let file_stem = move || studio.spec.with(|s| s.as_ref().map_or_else(|| "printhor".into(), BuildSpec::file_stem));
 
     let entries = Signal::derive(|| {
         [("checks", t!("Checks")), ("footprint", t!("Flash and RAM")), ("build", t!("Build")), ("settings", t!("Runtime settings")), ("file", t!("Configuration file"))]

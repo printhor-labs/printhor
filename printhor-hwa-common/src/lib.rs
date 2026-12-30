@@ -86,6 +86,8 @@ pub use contract::{HwiContext, HwiContract};
 cfg_if::cfg_if! {
     if #[cfg(feature = "with-sd-card")] {
         pub mod sd_card;
+        #[cfg(feature = "with-sd-card-usb")]
+        pub mod sd_card_usb;
     }
 }
 
@@ -108,7 +110,7 @@ compile_error!("with-sd-card needs the bus of the SD card of the board: `sd-card
 pub use crate::math::CoordSel;
 pub use event_bus_channel::*;
 
-/// The extruders of the machine (Incubation beyond one): an E motor each, and a hot-end each with
+/// The extruders of the machine (Testing beyond one): an E motor each, and a hot-end each with
 /// `with-hot-end`, `T<n>` selecting the one that extrudes. A build-time parameter rather than a
 /// feature: more than one sets `cfg(multi_extruder)` (see `build.rs`), so that their code is not
 /// even compiled with one, the default. At most the drivers and heaters of the board
@@ -136,7 +138,7 @@ pub enum CommChannel {
     #[cfg(feature = "with-serial-port-1")]
     SerialPort1,
     /// Communication through Serial Port 2
-    #[cfg(feature = "with-serial-port-2")]
+    #[cfg(host_port_2)]
     SerialPort2,
     /// This variant is mandatory. Used by integration tests or macro/automation.
     /// It means the source communication channel comes from programmatic and/or internal routines.
@@ -149,7 +151,7 @@ pub enum CommChannel {
 impl CommChannel {
     /// The channel named `name`: the value of the `DISPLAY_CHANNEL` (M117) and `HOST_CHANNEL` (M118)
     /// build parameters of the boards. `serial-usb`, `serial-port-1`, `serial-port-2` or `internal`
-    /// (no port: only the log). A port not compiled in (its `with-serial-*` feature off) or an
+    /// (no port: only the log), which is also `serial-port-2` with `with-spindle-vfd`. A port not compiled in (its `with-serial-*` feature off) or an
     /// unknown name stops the build
     pub const fn from_name(name: &str) -> CommChannel {
         if const_str_eq(name, "serial-usb") {
@@ -163,8 +165,11 @@ impl CommChannel {
             #[cfg(not(feature = "with-serial-port-1"))]
             panic!("channel `serial-port-1` (DISPLAY_CHANNEL/HOST_CHANNEL) needs the feature `with-serial-port-1`");
         } else if const_str_eq(name, "serial-port-2") {
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             return CommChannel::SerialPort2;
+            // The inverter of the spindle is there, and it takes no text
+            #[cfg(feature = "with-spindle-vfd")]
+            return CommChannel::Internal;
             #[cfg(not(feature = "with-serial-port-2"))]
             panic!("channel `serial-port-2` (DISPLAY_CHANNEL/HOST_CHANNEL) needs the feature `with-serial-port-2`");
         } else if const_str_eq(name, "internal") {
@@ -186,7 +191,7 @@ mod comm_channel_tests {
         assert_eq!(CommChannel::from_name("serial-usb"), CommChannel::SerialUsb);
         #[cfg(feature = "with-serial-port-1")]
         assert_eq!(CommChannel::from_name("serial-port-1"), CommChannel::SerialPort1);
-        #[cfg(feature = "with-serial-port-2")]
+        #[cfg(host_port_2)]
         assert_eq!(CommChannel::from_name("serial-port-2"), CommChannel::SerialPort2);
     }
 
@@ -219,7 +224,7 @@ mod comm_channel_tests {
     }
 
     #[test]
-    #[cfg(not(feature = "with-serial-port-2"))]
+    #[cfg(not(host_port_2))]
     #[should_panic(expected = "needs the feature `with-serial-port-2`")]
     fn a_port_not_compiled_in_stops_port_2() {
         let _ = CommChannel::from_name("serial-port-2");
@@ -264,7 +269,7 @@ cfg_if::cfg_if! {
     }
 }
 cfg_if::cfg_if! {
-    if #[cfg(feature = "with-serial-port-2")] {
+    if #[cfg(host_port_2)] {
         #[allow(unused)]
         pub const SERIAL_PORT2_OFFSET: usize = SERIAL_PORT1_OFFSET + 1;
         #[allow(unused)]
@@ -328,7 +333,7 @@ impl CommChannel {
             }
         }
         cfg_if::cfg_if! {
-            if #[cfg(feature = "with-serial-port-2")] {
+            if #[cfg(host_port_2)] {
                 if _idx == SERIAL_PORT1_OFFSET {
                     return CommChannel::SerialPort2
                 }
@@ -380,7 +385,7 @@ impl CommChannel {
             CommChannel::SerialUsb => SERIAL_USB_OFFSET - 1,
             #[cfg(feature = "with-serial-port-1")]
             CommChannel::SerialPort1 => SERIAL_PORT1_OFFSET - 1,
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             CommChannel::SerialPort2 => SERIAL_PORT1_OFFSET,
             CommChannel::Internal => Self::COUNT - 2,
             CommChannel::Sink => Self::COUNT - 1,
@@ -496,7 +501,7 @@ mod test {
     #[cfg(all(
         feature = "with-serial-usb",
         feature = "with-serial-port-1",
-        feature = "with-serial-port-2"
+        host_port_2
     ))]
     #[test]
     fn test_some_objects() {

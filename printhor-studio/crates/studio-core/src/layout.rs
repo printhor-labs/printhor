@@ -32,6 +32,12 @@ pub enum Row {
     },
     /// Read-only figure computed from other rows (see [Derived])
     Derived(Derived),
+    /// The extrusion calculator of an FDM printer (see [crate::extrusion]): the E steps a step of
+    /// each motion axis lays for a line, and the micro-stepping of E that makes it one to one
+    Extrusion,
+    /// The run current calculator of the Trinamic drivers (see [crate::run_current]): the current
+    /// the load, the speed and the acceleration of each motion axis ask for
+    RunCurrent,
 }
 
 /// Figures computed from the parameters, shown in a matrix
@@ -97,7 +103,7 @@ impl Panel {
                 match row {
                     Row::Vector(name) => Box::new(std::iter::once(*name)),
                     Row::Cells { cells, .. } => Box::new(cells.iter().map(|(_, p)| *p)),
-                    Row::Derived(_) => Box::new(std::iter::empty()),
+                    Row::Derived(_) | Row::Extrusion | Row::RunCurrent => Box::new(std::iter::empty()),
                 }
             })
             .chain(self.scalars.iter().copied())
@@ -201,6 +207,7 @@ pub const PANELS: &[Panel] = &[
             Row::Vector("DEFAULT_MICRO_STEPS_PER_AXIS"),
             Row::Derived(Derived::StepsPerMm),
             Row::Derived(Derived::MmPerStep),
+            Row::Extrusion,
         ],
         scalars: &[],
     },
@@ -250,6 +257,7 @@ pub const PANELS: &[Panel] = &[
                 notes: &[],
             },
             Row::Vector("TRINAMIC_RUN_CURRENT_MA"),
+            Row::RunCurrent,
             Row::Vector("SERVO_DIRECTION"),
         ],
         scalars: &[
@@ -367,7 +375,7 @@ pub const PANELS: &[Panel] = &[
                 notes: &[],
             },
         ],
-        scalars: &["HOT_END_FAN_TEMP", "HOT_END_FAN_POWER", "FAN_LAYER_FULL_POWER_SPEED_PS"],
+        scalars: &["HEATER_PWM_FREQUENCY", "HOT_END_FAN_TEMP", "HOT_END_FAN_POWER", "FAN_LAYER_FULL_POWER_SPEED_PS"],
     },
     Panel {
         id: "extrusion",
@@ -377,6 +385,7 @@ pub const PANELS: &[Panel] = &[
         rows: &[],
         scalars: &[
             "NUM_EXTRUDERS",
+            "VOLUMETRIC_DEFAULT_ON",
             "DEFAULT_FILAMENT_DIAMETER_MM",
             "DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT",
             "VOLUMETRIC_EXTRUDER_LIMIT_MAX",
@@ -408,6 +417,14 @@ pub const PANELS: &[Panel] = &[
             },
         ],
         scalars: &["DEFAULT_INPUT_SHAPING_TYPE"],
+    },
+    Panel {
+        id: "cnc",
+        title: crate::n!("CNC"),
+        intro: crate::n!("The G-code of the CNC machines (doc/GCODE_DIALECTS.md): the dialect the machine starts in, its spindle or laser and its tool table. The maximum speed and the laser mode are also GRBL's $30 and $32, stored on the board when they change."),
+        columns: Columns::Axes,
+        rows: &[],
+        scalars: &["DIALECT_RS274NGC", "SPINDLE_MAX_RPM", "LASER_MODE", "SPINDLE_RAMP_MS", "SPINDLE_SPEED_AT_25_PERCENT", "SPINDLE_SPEED_AT_50_PERCENT", "SPINDLE_SPEED_AT_75_PERCENT", "VFD_PROTOCOL", "VFD_ADDRESS", "VFD_MAX_HZ", "VFD_UNITS_PER_HZ", "VFD_COMMAND_REGISTER", "VFD_FREQUENCY_REGISTER", "VFD_OUTPUT_REGISTER", "VFD_RUN_FORWARD", "VFD_RUN_REVERSE", "VFD_STOP", "VFD_SPEED_TIMEOUT_MS", "CNC_TOOLS", "CNC_WCS_EXTRA", "CNC_PARAMS", "CNC_PARAMS_STORED", "CNC_FLOW_DEPTH", "HARD_LIMITS", "HARD_LIMIT_Z", "HARD_LIMIT_MARGIN_MM", "CONTROL_INPUT_1_ROLE", "CONTROL_INPUT_1_INVERTED", "CONTROL_INPUT_2_ROLE", "CONTROL_INPUT_2_INVERTED", "CONTROL_INPUT_3_ROLE", "CONTROL_INPUT_3_INVERTED", "PARKING_LIFT_MM", "SAFETY_DOOR_SPINDLE_DELAY_MS", "SAFETY_DOOR_COOLANT_DELAY_MS"],
     },
     Panel {
         id: "communication",
@@ -512,7 +529,7 @@ pub fn param_choices(name: &str) -> Option<&'static [Choice]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Catalog;
+    use crate::test_support::real_catalog;
     use crate::catalog::ParamKind;
     use std::collections::BTreeSet;
 
@@ -524,11 +541,6 @@ mod tests {
         assert_eq!(Derived::MmPerStep.format(1.0 / 93.0), "0.010753");
         assert_eq!(Derived::StepsPerMm.format(80.0), "80");
         assert_eq!(Derived::StepsPerMm.format(93.5), "93.5");
-    }
-
-    fn real_catalog() -> Catalog {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog")
     }
 
     #[test]
@@ -564,7 +576,7 @@ mod tests {
                             }
                         }
                     }
-                    Row::Derived(_) => {}
+                    Row::Derived(_) | Row::Extrusion | Row::RunCurrent => {}
                 }
             }
             for name in panel.scalars {

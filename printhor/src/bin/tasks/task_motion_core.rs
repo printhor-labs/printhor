@@ -129,8 +129,13 @@ pub fn runs_on_motion_core(value: &GCodeValue) -> bool {
         GCodeValue::G5(_) => true,
         #[cfg(all(feature = "with-probe", feature = "with-z-axis"))]
         GCodeValue::G30(_) => true,
+        #[cfg(all(feature = "dialect-rs274ngc", feature = "with-homing", feature = "with-z-axis"))]
+        GCodeValue::G38(..) => true,
         #[cfg(feature = "with-mesh-leveling")]
         GCodeValue::G29 => true,
+        // A GRBL jog (`$J=`): planned as a move
+        #[cfg(feature = "grbl-compat")]
+        GCodeValue::GRBLCmd(cmd) => cmd.is_jog(),
         _ => false,
     }
 }

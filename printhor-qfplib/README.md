@@ -7,7 +7,7 @@
 [Qfplib-M0-full](https://www.quinapalus.com/qfplib-m0-full.html), by Mark Owen: IEEE 754 single and
 double precision arithmetic for the Cortex-M0 and M0+ (ARMv6-M), hand-written in assembly, with
 zero-cost Rust bindings. It is the float arithmetic of printhor's `float-point-f32-qfplib-impl` math
-backend (`printhor-hwa-common`), for the boards with a Cortex-M0+ (SKR Mini E3 V3, RP2040).
+backend (`printhor-hwa-common`), for the boards without FPU (SKR Mini E3 V3, RP2040, MKS Robin Nano V1.2).
 
 On an MCU without FPU every float operation is a call to a software routine. The compiler's
 (compiler-builtins) are portable Rust; Qfplib's are written for the Thumb-1 instruction set. Its
@@ -48,9 +48,10 @@ The other math backends do not link it.
 
 ## Targets
 
-`thumbv6m-none-eabi` (Cortex-M0, M0+) and `thumbv8m.base-none-eabi` (Cortex-M23). The crate does not
-build for the other Arm targets (with an FPU, or on a Cortex-M3/M4/M7, the compiler's float operations
-are the ones to use) and is empty elsewhere (the host).
+`thumbv6m-none-eabi` (Cortex-M0, M0+), and those that have its instructions: `thumbv7m-none-eabi`
+(Cortex-M3) and `thumbv8m.base-none-eabi` (Cortex-M23). The crate does not build for the other Arm
+targets (with an FPU, the compiler's float operations are the ones to use) and is empty elsewhere (the
+host).
 
 ## Deviations from IEEE 754
 
@@ -86,7 +87,8 @@ passes). From this directory:
 
 ```shell
 cd qemu-check
-cargo run --release
+cargo run --release                               # an emulated Cortex-M0
+cargo run --release --target thumbv7m-none-eabi   # an emulated Cortex-M3
 ```
 
 - Bit for bit: the four operations and the square roots in single and double precision, the

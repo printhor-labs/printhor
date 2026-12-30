@@ -1,6 +1,6 @@
 [package]
 name = "printhor-hwa-common"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Carlos Barrales Ruiz <cbruiz@gmail.com>"]
 description = "Printhor hardware abstraction layer: common contract and machinery"
@@ -31,6 +31,8 @@ with-defmt = ["defmt", "printhor-hwa-utils/with-defmt", "embedded-sdmmc/defmt-lo
 with-serial-usb = ["async-gcode", "embedded-io-async"]
 with-serial-port-1 = ["async-gcode", "embedded-io-async"]
 with-serial-port-2 = ["async-gcode", "embedded-io-async"]
+# The second serial port is of the inverter of the spindle: not of a host
+with-spindle-vfd = ["with-serial-port-2"]
 with-spi = ["embedded-hal-0"]
 with-i2c = ["embedded-hal-0"]
 with-ps-on = []
@@ -52,6 +54,9 @@ step-engine-train = ["with-motion"]
 # The step streams (srk_timer_engine_opt.md): a stream of step times per motor, on timers that run
 # free; the boards provide a `HwiContract::StepStreams`
 step-engine-streams = ["with-motion"]
+# Set by a board (never on its own): its `step-engine-train` stands for `step-engine-streams`. For a
+# crate of several boards whose engines differ (the MKS Robin Nano V1.2)
+step-engine-plays-streams = []
 # The motion planning and the stepping run on a dedicated core (RP2040: core 1), with its own
 # executor: the board provides it (HwiContract::launch_motion_core)
 with-motion-core = ["with-motion"]
@@ -65,9 +70,11 @@ with-arcs = []
 with-beziers = []
 with-hot-end = ["embedded-hal-0"]
 with-hot-bed = ["embedded-hal-0"]
-# A heated chamber: its heater and thermistor (Incubation)
+# A heated chamber: its heater and thermistor (Testing)
 with-chamber = ["embedded-hal-0"]
 with-sd-card = ["async-gcode", "embedded-sdmmc", "heapless"]
+# The SD card is a USB disk of the host too (`sd_card_usb`): on the boards that implement it
+with-sd-card-usb = ["with-sd-card", "dep:embassy-usb", "dep:embassy-futures", "dep:printhor-labs-usb-msc"]
 with-print-job = []
 with-trinamic = []
 with-eeprom = ["dep:embedded-hal-async"]
@@ -80,7 +87,7 @@ sd-card-sdio = []
 # fixed-point-i64-impl, then float-point-f32-qfplib-impl, take precedence over float-point-f32-impl).
 # None selected: f32, as with float-point-f32-impl
 float-point-f32-impl = ["printhor-hwa-common-macros/float-point-f32-impl"]
-# The f32 backend with the float routines of Qfplib-M0 (printhor-qfplib) on a Cortex-M0/M0+ (ARMv6-M)
+# The f32 backend with the float routines of Qfplib-M0 (printhor-qfplib) on a Cortex-M0/M0+ or M3 (ARMv6-M, v7-M)
 # instead of the compiler's: several times faster, more accurate transcendental functions; no NaN
 # (an infinity) and no denormals (zero). The compiler's operations elsewhere (the host). Qfplib is
 # licensed under the GNU GPL v2 only: a firmware built with this backend is GPL v2 as a whole
@@ -114,7 +121,7 @@ with-w-axis = []
 
 [dependencies]
 printhor-hwa-common-macros = { version = "0.1.0", default-features = false, path = "../printhor-hwa-common-macros" }
-printhor-hwa-utils = { version = "0.1.0",  default-features = false, path = "../printhor-hwa-utils", features = [] }
+printhor-hwa-utils = { version = "0.2.0",  default-features = false, path = "../printhor-hwa-utils", features = [] }
 const_env = { version = "0.1.5"}
 
 fixed = { version = "1.31", optional = true, default-features = false }
@@ -122,12 +129,15 @@ fixed = { version = "1.31", optional = true, default-features = false }
 embassy-sync = { version = "0.8.0", features = [] }
 embassy-executor = { version = "0.10.0", default-features = false, features = [] }
 embassy-time = { version = "0.5.1", features = [] }
+embassy-usb = { version = "0.6.0", default-features = false, optional = true }
+printhor-labs-usb-msc = { version = "0.0.1", optional = true }
+embassy-futures = { version = "0.1.2", optional = true }
 
 embedded-hal-0 = { package = "embedded-hal", version = "0.2.7", features = ["unproven"], optional = true }
 embedded-sdmmc = { version = "0.10.0", default-features = false, features = [], optional = true }
 embedded-io-async = { version = "0.7.0", default-features = false, features = [], optional = true }
 embedded-hal-async = { version = "1.0.0", default-features = false, features = [], optional = true }
-async-gcode = { package = "printhor-async-gcode", version = "0.5.0", path = "../libs/async-gcode", default-features = false, features = [], optional = true}
+async-gcode = { package = "printhor-async-gcode", version = "0.6.1", path = "../libs/async-gcode", default-features = false, features = [], optional = true}
 
 heapless = { version = "0.9.3", default-features = false, features = [], optional = true }
 

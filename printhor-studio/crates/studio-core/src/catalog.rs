@@ -99,6 +99,13 @@ pub struct StepEngineClock {
     /// The counts of a tick (its time unit: 64 on the SKR Mini E3, 2⁻⁶ of a tick). 1 when not given
     #[serde(default = "one_count", skip_serializing_if = "is_one_count")]
     pub counts_per_tick: u64,
+    /// The fastest step clock the engine was measured at on the board, Hz: its timing margins are
+    /// counted in ticks, so a faster clock shortens them. `None`: not checked
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_clock_hz: Option<u64>,
+    /// Not run on the board yet: built, and tested on the host only
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub experimental: bool,
 }
 
 fn one_count() -> u64 {
@@ -469,6 +476,10 @@ pub struct Board {
     /// The timers of its hardware step engine (`step-engine-dma`), when it has one
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_engine: Option<StepEngineClock>,
+    /// The fastest step clock its step ticker (no step engine) was measured at, Hz: every tick
+    /// takes CPU time, so a faster one starves the rest. `None`: not checked
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_step_clock_hz: Option<u64>,
     #[serde(default)]
     pub notes: Vec<String>,
 }
@@ -493,6 +504,12 @@ impl Board {
     pub fn is_multicore(&self) -> bool {
         let core = self.core.to_ascii_lowercase();
         ["dual", "quad", "multi"].iter().any(|w| core.starts_with(w) || core.contains(&format!(" {w}")))
+    }
+
+    /// The browser simulator: a WebAssembly module run by Printhor Studio, no hardware (no flash
+    /// to fill: its footprint is not measured)
+    pub fn is_simulator(&self) -> bool {
+        self.flash.iter().any(|m| matches!(m, FlashMethod::Simulator))
     }
 
     /// A Raspberry Pi microcontroller (RP2040)
@@ -551,7 +568,16 @@ pub struct Memory {
     pub ram_size: u32,
 }
 
+/// Where the external RAM of the microprocessors starts (the DDR of the STM32MP13)
+const DDR_START: u32 = 0xC000_0000;
+
 impl Memory {
+    /// Whether the firmware runs from the RAM, where a boot loader puts it (the Odyssey): the
+    /// "flash" is then what the boot loader stores it in, and the whole firmware takes RAM too
+    pub fn runs_from_ram(&self) -> bool {
+        self.flash_base >= DDR_START
+    }
+
     pub fn app_base(&self) -> u32 {
         self.flash_base + self.app_offset
     }
@@ -633,8 +659,27 @@ pub enum FlashMethod {
         /// Command line to run on a computer with probe-rs
         command: String,
     },
+    /// The board installs a package that a tool of its own makes from the ELF, on a computer (the
+    /// Odyssey: `odyssey.py`, the boot loader and the firmware in a `PRINTHOR.IMG`)
+    HostTool {
+        /// The tool (e.g. `odyssey.py`)
+        tool: String,
+        /// Where the tool comes from
+        url: String,
+        /// Command line to try the firmware from the RAM, without installing it
+        run_command: String,
+        /// Command line to make the package from the ELF (`printhor`)
+        package_command: String,
+        /// The package the board installs from its SD card
+        file_name: String,
+        /// Renamed to this once installed (informative)
+        renamed_to: String,
+    },
     /// Espressif serial bootloader (esptool over Web Serial)
     Esptool { chip: String },
+    /// No hardware: the firmware is a WebAssembly module that Printhor Studio runs in the browser
+    /// (the `wasm` board, `printhor-hwi_wasm`), with its simulator panel
+    Simulator,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

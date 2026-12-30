@@ -643,6 +643,8 @@ impl HwiContract for Contract {
                 };
 
                 let motion_pins = device::StepActuator {
+                    #[cfg(not(feature = "with-e-axis"))]
+                    control_pin: Input::new(p.PIN_16, Pull::Up),
                     #[cfg(feature = "with-x-axis")]
                     x_enable_pin: Output::new(p.PIN_12, Level::High),
                     #[cfg(feature = "with-y-axis")]

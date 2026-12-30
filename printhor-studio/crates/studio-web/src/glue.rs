@@ -4,6 +4,21 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(module = "/js/glue.js")]
 extern "C" {
+    // The browser simulator (see the end of `glue.js`)
+    #[wasm_bindgen(js_name = sim_listen)]
+    fn sim_listen_js(on_event: &Closure<dyn Fn(String, String, f64)>);
+    #[wasm_bindgen(js_name = sim_start)]
+    fn sim_start_js(bytes: &[u8], eeprom_key: &str, log_level: u32);
+    pub fn sim_stop();
+    pub fn sim_restart();
+    pub fn sim_send_text(port: u32, text: &str);
+    pub fn sim_set_log_level(level: u32);
+    pub fn sim_forget_eeprom(eeprom_key: &str);
+    pub fn sim_eeprom_size(eeprom_key: &str) -> f64;
+    /// Makes the USB port of the simulator the console's port: its description
+    pub fn sim_use_as_serial_port() -> String;
+    pub fn sim_relay_attach(url: &str);
+    pub fn sim_relay_detach();
     #[wasm_bindgen(catch)]
     async fn fetch_text(url: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = fetch_bytes)]
@@ -24,7 +39,6 @@ extern "C" {
     fn watch_install(on_available: &Closure<dyn Fn(bool)>);
     #[wasm_bindgen(catch)]
     async fn prompt_install() -> Result<JsValue, JsValue>;
-    pub fn is_standalone() -> bool;
     #[wasm_bindgen(catch)]
     async fn persist_storage() -> Result<JsValue, JsValue>;
     fn watch_online(on_change: &Closure<dyn Fn(bool)>) -> bool;
@@ -39,7 +53,6 @@ extern "C" {
     pub fn capture_pointer(element: &web_sys::Element, pointer_id: i32);
     pub fn local_flag(key: &str, fallback: bool) -> bool;
     pub fn set_local_flag(key: &str, value: bool);
-    pub fn is_narrow() -> bool;
     /// The page runs on a phone (see `glue.js`): the phone layout
     pub fn is_phone() -> bool;
     fn watch_swipe(on_swipe: &Closure<dyn Fn(i32)>);
@@ -99,6 +112,8 @@ extern "C" {
     async fn serial_close_js();
     #[wasm_bindgen(catch, js_name = serial_urgent)]
     async fn serial_urgent_js(text: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = serial_real_time)]
+    async fn serial_real_time_js(text: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = serial_sync)]
     async fn serial_sync_js(quiet_ms: u32, timeout_ms: u32) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = usb_reboot_bootsel)]
@@ -388,6 +403,11 @@ pub async fn serial_urgent(text: &str) -> Result<(), String> {
     serial_urgent_js(text).await.map(|_| ()).map_err(message)
 }
 
+/// Writes a real-time character: past the queue of commands, which go on
+pub async fn serial_real_time(text: &str) -> Result<(), String> {
+    serial_real_time_js(text).await.map(|_| ()).map_err(message)
+}
+
 /// Realigns the replies after [serial_urgent]: waits until the board is quiet for `quiet_ms` (its
 /// late replies are not taken as replies of later commands), `timeout_ms` at most
 pub async fn serial_sync(quiet_ms: u32, timeout_ms: u32) -> Result<(), String> {
@@ -406,4 +426,17 @@ pub async fn usb_reboot_bootsel(vendor_id: u16, product_id: u16) -> Result<bool,
         Err(error) if cancelled(&error) => Ok(false),
         Err(error) => Err(message(error)),
     }
+}
+
+/// The events of the browser simulator, for good: (kind, text, number), see `sim_listen` in
+/// `glue.js`
+pub fn sim_listen(on_event: impl Fn(String, String, f64) + 'static) {
+    let closure = Closure::<dyn Fn(String, String, f64)>::new(on_event);
+    sim_listen_js(&closure);
+    closure.forget();
+}
+
+/// Starts a firmware module of the `wasm` board in the simulator (replacing the one running)
+pub fn sim_start(bytes: &[u8], eeprom_key: &str, log_level: u32) {
+    sim_start_js(bytes, eeprom_key, log_level);
 }

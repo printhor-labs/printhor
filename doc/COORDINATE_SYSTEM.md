@@ -370,7 +370,8 @@ kinematics clamps the target to the reachable workspace.
 **`DEFAULT_WORLD_CENTER_FU` on Cartesian and Core-XY machines**: every board defines it and the
 firmware logs it at boot ("World center (reference zero)"), but **the kinematics computes no
 position from it**. It only places the bed for the bed mesh (`G29`, `with-mesh-leveling`): the world
-size box around it, within which the probed area is ([MESH_LEVELING.md](MESH_LEVELING.md)). It is
+size box around it, within which the probed area is, through the Z probe point
+(`DEFAULT_Z_PROBE_POINT_FU`, always a point of the grid: [MESH_LEVELING.md](MESH_LEVELING.md)). It is
 the center of the world size box, `S/2 − O`: printhor-studio computes it (read-only) from the world
 size and the home offset.
 

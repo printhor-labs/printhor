@@ -106,7 +106,13 @@ cfg_if::cfg_if! {
 cfg_if::cfg_if! {
     if #[cfg(feature = "with-sd-card")] {
         //pub type Spi1MutexType = hwa::AsyncNoopMutexType;
+        #[cfg(not(feature = "with-sd-card-usb"))]
         pub type SDCardBlockDevice = hwa::sd_card_spi::SPIAdapter<
+            Spi1MutexStrategyType,
+            super::device::SpiCardCSPin,
+        >;
+        #[cfg(feature = "with-sd-card-usb")]
+        pub type SDCardBlockDevice = hwa::sd_card_spi::SharedAdapter<
             Spi1MutexStrategyType,
             super::device::SpiCardCSPin,
         >;
@@ -151,6 +157,7 @@ cfg_if::cfg_if! {
         /// TIM3 is shared by the fans and the heaters
         pub type Tim3PwmMutexType = hwa::SyncCsMutexType;
         pub type Tim3PwmMutexStrategy = hwa::SyncStandardStrategy<Tim3PwmMutexType, crate::board::device::PwmFan0Fan1HotendHotbed>;
+        #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed"))]
         pub type HotEndHotBedPwmMutexStrategy = Tim3PwmMutexStrategy;
     }
 }

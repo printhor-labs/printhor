@@ -20,6 +20,9 @@ pub struct RingBuffer {
     /// `MotionPlanner::schedule_tool_action`). Kept apart from the entries: they never take a
     /// slot, so they neither shorten the look-ahead nor break the motion chaining
     pub post_tools: [hwa::controllers::ToolActions; hwa::Contract::SEGMENT_QUEUE_SIZE as usize],
+    /// The line number (`N`) of the block of each entry, `0` without one: `Ln:` of the status report
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub lines: [u32; hwa::Contract::SEGMENT_QUEUE_SIZE as usize],
     /// An index pointing to the start of the buffer.
     pub head: u8,
     /// The number of elements currently stored in the buffer
@@ -61,6 +64,8 @@ impl RingBuffer {
             data: [PlanEntry::Empty; hwa::Contract::SEGMENT_QUEUE_SIZE as usize],
             post_tools: [hwa::controllers::ToolActions::NONE;
                 hwa::Contract::SEGMENT_QUEUE_SIZE as usize],
+            #[cfg(feature = "dialect-rs274ngc")]
+            lines: [0; hwa::Contract::SEGMENT_QUEUE_SIZE as usize],
             head: 0,
             used: 0,
             #[cfg(feature = "with-motion-chaining")]
@@ -321,10 +326,8 @@ mod tests {
         let t = rb.planned_segment_from_tail(1);
         assert!(t.is_err(), "No planned entry");
 
-        let t = rb.mut_entry_from_tail(1);
-        drop(t);
-        let t = rb.mut_entry_from_tail(1);
-        drop(t);
+        let _ = rb.mut_entry_from_tail(1);
+        let _ = rb.mut_entry_from_tail(1);
         let _t = rb.entries_from_tail(0, 1);
         let _t = rb.planned_segment_from_tail(0);
         /*

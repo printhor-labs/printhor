@@ -9,7 +9,10 @@
 //!   travel (the end of the frame), whatever the firmware believes (e.g. after a G92): the
 //!   carriage is against the frame, steps are lost. The end-stop of an axis is at step 0, or at
 //!   the end of its travel for the axes homed towards their maximum (`HOMING_TO_MAX` of the board
-//!   contract): its pin is active there. The end-stops are head axes, also on Core-XY.
+//!   contract): its pin is active there. The end-stops are head axes, also on Core-XY. With a
+//!   probe that triggers below the nozzle tip (a negative Z probe offset), Z step 0 is where the
+//!   probe triggers on the bed and the nozzle goes on down to the bed ([configure_probe_below]):
+//!   the probe stops nothing.
 //! - **Motors**: the steps of the motors pulsed at the same time (the same tick of the step
 //!   executor) are applied together ([step_motors]): on Core-XY a move of the head along X or Y
 //!   pulses both motors, and stepping them one after the other would pass through a diagonal
@@ -25,6 +28,10 @@
 #![allow(dead_code)]
 
 use std::sync::Mutex;
+
+/// The inverter of the spindle (`with-spindle-vfd`)
+#[cfg(feature = "with-spindle-vfd")]
+pub use crate::board::mocked_peripherals::mocked_vfd as spindle_drive;
 
 /// The axes with a simulated end-stop
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,33 +114,41 @@ pub struct ThermalProfile {
 }
 
 impl ThermalProfile {
-    /// A hot-end that heats at full power at 10ºC/s from 25ºC, reaching 200ºC in ~25 seconds
-    /// (it would settle at ~358ºC, beyond MAXTEMP, as real cartridges do)
+    /// A hot-end that heats at full power at 30ºC/s from 25ºC, reaching 200ºC in ~8 seconds, and
+    /// cools down with a time constant of ~11 s (it would settle at ~358ºC, beyond MAXTEMP, as
+    /// real cartridges do).
+    ///
+    /// About three times faster than a real hot-end, so that the tests do not wait for it: as
+    /// fast as the temperature control (a reading every 500 ms, full power up to 10ºC from the
+    /// target) still holds it, with the PID of the simulator (see its board contract)
     pub const HOT_END: Self = Self {
         ambient_c: 25.0,
         initial_c: 25.0,
-        heating_rate_c_per_s: 10.0,
-        cooling_coefficient: 0.03,
+        heating_rate_c_per_s: 30.0,
+        cooling_coefficient: 0.09,
         sensor_lag_s: 0.0,
     };
-    /// A hot-bed that heats at full power from 25ºC to 60ºC in ~13 seconds
+    /// A hot-bed that heats at full power from 25ºC to 60ºC in ~4.5 seconds, and cools down with
+    /// a time constant of ~17 s (it would settle at 175ºC). As [Self::HOT_END], about three times
+    /// faster than a real one
     pub const HOT_BED: Self = Self {
         ambient_c: 25.0,
         initial_c: 25.0,
-        heating_rate_c_per_s: 3.0,
-        cooling_coefficient: 0.02,
+        heating_rate_c_per_s: 9.0,
+        cooling_coefficient: 0.06,
         sensor_lag_s: 0.0,
     };
 
     /// A heated chamber: a big volume of air, slow (at full power it would settle at 75ºC, with a
-    /// time constant of almost 3 minutes: about a minute from 25ºC to 40ºC), and its thermistor
-    /// in the air, away from the heater (a lag of 20 s)
+    /// time constant of ~1 minute: ~20 s from 25ºC to 40ºC), and its thermistor in the air, away
+    /// from the heater (a lag of ~7 s). As [Self::HOT_END], about three times faster than a real
+    /// one
     pub const CHAMBER: Self = Self {
         ambient_c: 25.0,
         initial_c: 25.0,
-        heating_rate_c_per_s: 0.3,
-        cooling_coefficient: 0.006,
-        sensor_lag_s: 20.0,
+        heating_rate_c_per_s: 0.9,
+        cooling_coefficient: 0.018,
+        sensor_lag_s: 20.0 / 3.0,
     };
 
     /// The temperature reached after `dt_s` seconds at constant `power`, from `temp`.
@@ -248,6 +263,13 @@ struct Machine {
     extruders: [i64; MAX_EXTRUDERS],
     /// The surface of the bed (see [configure_bed]); `None`: flat, at Z 0
     bed: Option<BedSurface>,
+    /// The end-stops pressed wherever the head is (see [configure_stuck_end_stop])
+    stuck: [bool; NUM_AXES],
+    /// How far below the trigger of the probe the bed is (Z steps, see [configure_probe_below]).
+    /// `None`: the probe offset of the board contract
+    probe_below: Option<i64>,
+    /// An object the probe touches (see [configure_probe_object])
+    probe_object: Option<[[i64; 2]; 3]>,
 }
 
 /// The height of the bed (Z steps) under the head at X, Y (steps from the end-stops)
@@ -278,6 +300,9 @@ impl Machine {
             ],
             extruders: [0; MAX_EXTRUDERS],
             bed: None,
+            stuck: [false; NUM_AXES],
+            probe_below: None,
+            probe_object: None,
         }
     }
 
@@ -367,6 +392,35 @@ fn default_travel() -> [i64; NUM_AXES] {
     }
 }
 
+/// How far below the trigger of the probe the bed is (Z steps): the probe of the board triggers
+/// that far below the nozzle tip (`-DEFAULT_PROBE_OFFSET_FU` Z). 0 without a probe, or with one
+/// that triggers at the nozzle tip or above it (the bed is where it triggers)
+fn default_probe_below() -> i64 {
+    cfg_if::cfg_if! {
+        if #[cfg(all(feature = "with-probe", feature = "with-motion", feature = "with-z-axis", not(any(
+            feature = "with-motion-delta-kinematics",
+            feature = "with-motion-anthropomorphic-kinematics"))))] {
+            use printhor_hwa_common::HwiContract;
+            use printhor_hwa_common::math::CoordSel;
+            type C = crate::board::Contract;
+            let below = C::DEFAULT_PROBE_OFFSET_FU.get_coord(CoordSel::Z).map_or(0.0, |z| -z.to_f64());
+            let units = C::DEFAULT_UNITS_PER_WU.get_coord(CoordSel::Z).map_or(0.0, |v| v.to_f64());
+            let micro_steps = C::DEFAULT_MICRO_STEPS_PER_AXIS.get_coord(CoordSel::Z).map_or(0.0, f64::from);
+            (below.max(0.0) * units * micro_steps).round() as i64
+        }
+        else {
+            0
+        }
+    }
+}
+
+/// The lowest position of each axis of the head, in the units of [motors_to_head]: step 0 (the
+/// end-stop), but Z with a probe that triggers below the nozzle tip: the bed, that far below
+/// where the probe triggers
+fn head_minimums(m: &Machine) -> [i64; NUM_AXES] {
+    [0, 0, -m.probe_below.unwrap_or_else(default_probe_below)]
+}
+
 /// The limits of the head, in the units of [motors_to_head]
 fn head_limits(m: &Machine) -> [i64; NUM_AXES] {
     let travel = m.travel.unwrap_or_else(default_travel);
@@ -432,6 +486,13 @@ fn end_stop_at_max(axis: Axis) -> bool {
     }
 }
 
+/// Sets how far below the trigger of the probe the bed is (Z steps): the nozzle goes down to it,
+/// the probe (stowed, or pushed up) stops nothing. Its end-stop stays at Z step 0, where the probe
+/// triggers on the bed. `None` restores the probe offset of the board contract
+pub fn configure_probe_below(steps: Option<i64>) {
+    machine().probe_below = steps;
+}
+
 /// Sets the surface of the bed (a bed that is not flat, for the bed leveling): the Z end-stop (the
 /// probe) triggers where the head is at it or below, under the head (the probe offset is part of
 /// the surface). It must be at Z 0 or above (the end of the Z travel). `None`: flat, at Z 0
@@ -439,14 +500,70 @@ pub fn configure_bed(surface: Option<BedSurface>) {
     machine().bed = surface;
 }
 
+/// Puts an object in the machine, its corners in head steps (`[min, max]` of X, Y, Z): the probe input
+/// (the Z end-stop) is active with the head in it. It stops nothing. `None`: none
+pub fn configure_probe_object(corners: Option<[[i64; 2]; 3]>) {
+    machine().probe_object = corners;
+}
+
+/// The enable (bit 0) and direction (bit 1, counter-clockwise) outputs of the spindle
+static SPINDLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_spindle(on: bool, reversed: bool) {
+    let direction = match on {
+        true => (reversed as u8) << 1,
+        false => SPINDLE.load(std::sync::atomic::Ordering::Relaxed) & 0b10,
+    };
+    SPINDLE.store(on as u8 | direction, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the spindle is enabled, and whether it turns counter-clockwise
+pub fn spindle() -> (bool, bool) {
+    let outputs = SPINDLE.load(std::sync::atomic::Ordering::Relaxed);
+    (outputs & 0b01 != 0, outputs & 0b10 != 0)
+}
+
+static CONTROL_INPUTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Closes (or opens) the switch of a control input, from 1
+pub fn configure_control_input(input: u8, closed: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let bit = 1 << (input - 1);
+    match closed {
+        true => CONTROL_INPUTS.fetch_or(bit, Relaxed),
+        false => CONTROL_INPUTS.fetch_and(!bit, Relaxed),
+    };
+}
+
+pub fn control_inputs() -> u8 {
+    CONTROL_INPUTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Keeps the end-stop of `axis` pressed wherever the head is (`stuck`): a switch stuck, or the head
+/// on another switch of its pin (e.g. the one at the other end of the axis). Until released
+pub fn configure_stuck_end_stop(axis: Axis, stuck: bool) {
+    machine().stuck[axis as usize] = stuck;
+}
+
 /// The height of the bed (Z steps) under the head at X, Y (steps): 0 on a flat bed
 pub fn bed_height(x: i64, y: i64) -> i64 {
     machine().bed.map_or(0, |surface| surface(x, y))
 }
 
-/// Whether the end-stop of the axis is active (the head is at it)
+/// Whether the end-stop of the axis is active (the head is at it, or it is stuck)
 pub fn end_stop_active(axis: Axis) -> bool {
     let m = machine();
+    if m.stuck[axis as usize] {
+        return true;
+    }
+    if let (2, Some(object)) = (axis as usize, m.probe_object) {
+        let at = motors_to_head(m.motors);
+        #[cfg(feature = "with-motion-core-xy-kinematics")]
+        let at = [at[0] / 2, at[1] / 2, at[2]];
+        if at.iter().zip(object).all(|(at, [min, max])| (min..=max).contains(at)) {
+            return true;
+        }
+    }
     let head = motors_to_head(m.motors)[axis as usize];
     // The Z end-stop (the probe) touches the bed under the head
     let floor = match (axis as usize, m.bed) {
@@ -481,11 +598,12 @@ pub(crate) fn step(motor: Axis) {
 pub(crate) fn step_motors(motors: &[Axis]) {
     let mut m = machine();
     let limits = head_limits(&m);
+    let minimums = head_minimums(&m);
     let within = |motors: &[i64; NUM_AXES]| {
         motors_to_head(*motors)
             .iter()
-            .zip(limits.iter())
-            .all(|(v, max)| *v >= 0 && v <= max)
+            .zip(limits.iter().zip(minimums.iter()))
+            .all(|(v, (max, min))| v >= min && v <= max)
     };
     let delta = |m: &Machine, motor: Axis| if m.forward[motor as usize] { 1 } else { -1 };
     let mut next = m.motors;
@@ -635,6 +753,33 @@ mod tests {
         reset_to_defaults();
     }
 
+    /// A probe that triggers below the nozzle tip: the nozzle goes on down to the bed, below where
+    /// the probe triggers (its end-stop, at step 0, active there), and stops at the bed
+    #[test]
+    #[cfg(feature = "with-z-axis")]
+    fn the_nozzle_goes_below_the_trigger_of_the_probe_down_to_the_bed() {
+        let _guard = SIM_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        configure_travel(Some([10, 10, 10]));
+        configure_head([5, 5, 1]);
+        configure_probe_below(Some(3));
+        set_direction(Axis::Z, false);
+        step(Axis::Z);
+        assert_eq!(head_position()[2], 0);
+        assert!(end_stop_active(Axis::Z));
+        for _ in 0..5 {
+            step(Axis::Z);
+        }
+        assert_eq!(head_position()[2], -3, "the nozzle stops at the bed, 3 steps below the trigger");
+        assert!(end_stop_active(Axis::Z));
+        set_direction(Axis::Z, true);
+        for _ in 0..4 {
+            step(Axis::Z);
+        }
+        assert_eq!(head_position()[2], 1);
+        assert!(!end_stop_active(Axis::Z));
+        reset_to_defaults();
+    }
+
     #[test]
     fn thermal_model_is_exact_whatever_the_sampling() {
         let p = ThermalProfile::HOT_END;
@@ -653,7 +798,7 @@ mod tests {
         for p in [
             ThermalProfile { sensor_lag_s: 8.0, ..ThermalProfile::HOT_END },
             // The lag equal to the cooling time constant
-            ThermalProfile { sensor_lag_s: 1.0 / 0.03, ..ThermalProfile::HOT_END },
+            ThermalProfile { sensor_lag_s: 1.0 / ThermalProfile::HOT_END.cooling_coefficient, ..ThermalProfile::HOT_END },
             // Without losses
             ThermalProfile { sensor_lag_s: 8.0, cooling_coefficient: 0.0, ..ThermalProfile::HOT_END },
         ] {

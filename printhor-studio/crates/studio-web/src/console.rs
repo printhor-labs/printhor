@@ -3,21 +3,29 @@
 //! configuration and saves them (`M500`), checks them against what the board reports (`M503`), and
 //! offers a free G-code console.
 //!
+//! One console for every page: in a sidebar at the right of the page on a computer, shown or hidden
+//! with its button in the header ([ConsoleToggle]); in a tab of its own on a phone, beside the page
+//! and the 3D schematic (see `crate::app::PhoneTab`).
+//!
 //! The protocol helpers are in `studio_core::console`; the port itself in `js/glue.js` (one
 //! command at a time, each waiting for its `ok`). Chromium browsers only: the others get the
-//! settings script and the baud rate for a terminal program.
+//! settings script and the baud rate for a terminal program. With the browser simulator (the `wasm`
+//! board) the port is the USB port of the module running in the page (`crate::sim`), in any browser.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use studio_core::console::{
-    Check, CheckStatus, ConsolePort, FirmwareInfo, Fit, Reply, classify, console_ports, failure, fit, parse_m115, parse_report,
-    script_commands, verify,
+    Check, CheckStatus, ConsolePort, FirmwareInfo, Fit, Reply, Report, classify, console_ports, failure, fit, parse_m115,
+    parse_report, script_commands, verify,
 };
 use studio_core::catalog::UsbDevice;
+use studio_core::sd_job::SdJob;
 use studio_core::settings::{SettingsScope, gcode_number, settings_gcode};
+use studio_core::verify::{HOMED_REPORT, LevelingLine};
 
 use crate::app::{Studio, use_studio};
 use crate::glue;
+use crate::log::{CommandLine, LogBuffer, LogLine, LogView};
 
 /// Lines kept in the console view
 const MAX_LINES: usize = 5_000;
@@ -27,8 +35,8 @@ const SETTING_TIMEOUT_MS: u32 = 30_000;
 const CONSOLE_TIMEOUT_MS: u32 = 120_000;
 /// A line of a print: a heating (`M190`, `M109`) or a bed probing (`G29`) takes minutes
 const STREAM_TIMEOUT_MS: u32 = 600_000;
-/// The commands after a cancelled print
-const SHORT_TIMEOUT_MS: u32 = 10_000;
+/// A command that answers at once (a query, a setting), the commands after a cancelled print
+pub(crate) const SHORT_TIMEOUT_MS: u32 = 10_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Link {
@@ -48,21 +56,19 @@ pub enum LineKind {
     Error,
     /// A note of the app (not from the board)
     Note,
+    /// A comment of the app on the commands that follow it (see [comment]): shown as a G-code
+    /// comment (`; …`), never sent to the board
+    Comment,
 }
 
-#[derive(Clone, Debug)]
-pub struct Line {
-    /// Increasing: the key of the line in the view (the oldest lines go at the cap)
-    pub id: u64,
-    pub kind: LineKind,
-    pub text: String,
-}
+/// A line of the console
+pub type Line = LogLine<LineKind>;
 
 /// The console's state, part of [Studio] (signals: cheap to copy)
 #[derive(Clone, Copy)]
 pub struct Console {
     pub link: RwSignal<Link>,
-    pub log: RwSignal<Vec<Line>>,
+    pub log: LogBuffer<LineKind>,
     pub firmware: RwSignal<Option<FirmwareInfo>>,
     /// What a sequence is doing now (`Applying 3/7: M201 …`)
     pub task: RwSignal<Option<String>>,
@@ -80,7 +86,6 @@ pub struct Console {
     history: StoredValue<Vec<String>>,
     /// Where the up/down keys are in the history
     history_at: StoredValue<usize>,
-    next_id: StoredValue<u64>,
     /// A print is streamed: its lines and their `ok` are not logged (thousands of them)
     quiet: StoredValue<bool>,
     /// The print being streamed (it goes on while other pages are shown)
@@ -90,6 +95,22 @@ pub struct Console {
     /// A stop (STOP, Cancel) realigns the replies: the commands wait meanwhile (one sent would get
     /// the late reply of another, or none)
     stopping: StoredValue<bool>,
+    /// The bed mesh applied or not, as the board last reported it (`M420`, `G29`: from any
+    /// command, the free console's too). `None`: not reported since connecting
+    pub leveling: RwSignal<Option<bool>>,
+    /// The fade height of the bed mesh (mm), as the board last reported it
+    pub fade: RwSignal<Option<f64>>,
+    /// Whether the board is homed, as it last reported it (`M114 H`, `G28 O`; printhor): set at
+    /// every report, also the same, for who follows it to take it again. `None`: not reported
+    /// since connecting
+    pub homed: RwSignal<Option<bool>>,
+    /// The board is halted (alarm mode: after a STOP, `M112`, a failed probing or homing, a heater
+    /// fault), as its lines say (see [studio_core::verify::halted_line]): from any command or page,
+    /// also reported by `M114 H` when connecting. Only `M999` leaves it (see [resume]); every page
+    /// with a STOP offers it
+    pub halted: RwSignal<bool>,
+    /// The job of the SD card, as the lines of the board tell it
+    pub sd_job: RwSignal<SdJob>,
 }
 
 /// A print streamed to the board
@@ -115,7 +136,7 @@ impl Console {
     pub fn new() -> Self {
         Console {
             link: RwSignal::new(Link::Closed),
-            log: RwSignal::new(Vec::new()),
+            log: LogBuffer::rolling(MAX_LINES),
             firmware: RwSignal::new(None),
             task: RwSignal::new(None),
             checks: RwSignal::new(None),
@@ -126,12 +147,48 @@ impl Console {
             only_changed: RwSignal::new(false),
             history: StoredValue::new(Vec::new()),
             history_at: StoredValue::new(0),
-            next_id: StoredValue::new(0),
             quiet: StoredValue::new(false),
             printing: RwSignal::new(None),
             cancel: StoredValue::new(Halt::No),
             stopping: StoredValue::new(false),
+            leveling: RwSignal::new(None),
+            fade: RwSignal::new(None),
+            homed: RwSignal::new(None),
+            halted: RwSignal::new(false),
+            sd_job: RwSignal::new(SdJob::default()),
         }
+    }
+
+    /// Keeps what a line of the board reports about the machine (see [Console::leveling]); a
+    /// signal changes only when its value does, but [Console::homed]
+    fn track(&self, line: &str) {
+        match studio_core::verify::leveling_line(line) {
+            Some(LevelingLine::Applied(on)) if self.leveling.get_untracked() != Some(on) => self.leveling.set(Some(on)),
+            Some(LevelingLine::Fade(mm)) if self.fade.get_untracked() != Some(mm) => self.fade.set(Some(mm)),
+            _ => {}
+        }
+        let job = self.sd_job.get_untracked();
+        let now = job.after(line);
+        if now != job {
+            self.sd_job.set(now);
+        }
+        if let Some(homed) = studio_core::verify::homed_line(line) {
+            self.homed.set(Some(homed));
+        }
+        if studio_core::verify::halted_line(line) && !self.halted.get_untracked() {
+            self.halted.set(true);
+            // The position may be lost: the resume asks the board again (`M114 H`)
+            self.homed.set(Some(false));
+        }
+    }
+
+    /// Forgets what the board reported (another connection, maybe another board)
+    fn forget_machine(&self) {
+        self.leveling.set(None);
+        self.fade.set(None);
+        self.homed.set(None);
+        self.halted.set(false);
+        self.sd_job.set(SdJob::default());
     }
 
     pub fn is_open(&self) -> bool {
@@ -145,12 +202,17 @@ impl Console {
     /// Why the board cannot take another command now, if it cannot: what runs (the tooltip of a
     /// control that waits for it)
     pub fn busy_reason(&self) -> Option<String> {
-        self.printing_reason().or_else(|| self.task.get().map(|task| t!("Busy: {task}. Wait until it ends.", task = task)))
+        self.printing_reason().or_else(|| self.sd_job_reason()).or_else(|| self.task.get().map(|task| t!("Busy: {task}. Wait until it ends.", task = task)))
     }
 
     /// Why a print, or another command, cannot start now, if it cannot: a print runs
     pub fn printing_reason(&self) -> Option<String> {
         self.printing.with(|p| p.as_ref().map(|p| t!("Printing {name}: wait until it ends, or cancel it.", name = p.name.clone())))
+    }
+
+    /// Why another command cannot start now, if it cannot: a job of the SD card runs
+    pub fn sd_job_reason(&self) -> Option<String> {
+        self.sd_job.with(|j| j.is_active()).then(|| t!("A job of the SD card runs: wait until it ends, or cancel it (Verify and adjust)."))
     }
 
     /// Why the connection cannot be opened or closed now, if it cannot: it is opening
@@ -163,16 +225,13 @@ impl Console {
         (!self.is_open()).then(|| t!("Not connected: connect to the board first."))
     }
 
+    /// Why the machine cannot move nor heat, if it cannot: it is halted (see [Console::halted])
+    pub fn halted_reason(&self) -> Option<String> {
+        self.halted.get().then(|| t!("Stopped (alarm): press Resume (M999) first."))
+    }
+
     fn push(&self, kind: LineKind, text: impl Into<String>) {
-        let text = text.into();
-        let id = self.next_id.get_value();
-        self.next_id.set_value(id + 1);
-        self.log.update(|log| {
-            if log.len() >= MAX_LINES {
-                log.drain(..MAX_LINES / 10);
-            }
-            log.push(Line { id, kind, text });
-        });
+        self.log.push(kind, text);
     }
 
     /// Sends a command (logged) and waits for its reply
@@ -182,7 +241,32 @@ impl Console {
         if let Err(error) = &result {
             self.push(LineKind::Note, format!("{text}: {error}"));
         }
+        // Out of the alarm mode once `M999` is answered, whoever sent it (the free console too)
+        if let Ok(lines) = &result
+            && is_resume(text)
+            && studio_core::console::failure(lines).is_none()
+        {
+            self.halted.set(false);
+        }
+        // Homed once a homing of every axis is answered, whoever sent it (the board reports it only
+        // when asked: `M114 H`)
+        if let Ok(lines) = &result
+            && studio_core::verify::homes_every_axis(text)
+            && studio_core::console::failure(lines).is_none()
+        {
+            self.homed.set(Some(true));
+        }
         result
+    }
+}
+
+/// A comment on the commands that follow it in the console log (the guided tests of Verify and
+/// adjust: which test, which step and what for), shown as a G-code comment (`; …`) so that a copied
+/// log reads as a commented G-code script. Only logged: never sent to the board (a comment-only line
+/// gets no `ok` from some firmwares, and a long one would not fit their line buffer)
+pub fn comment(studio: Studio, text: impl Into<String>) {
+    if studio.console.is_open() {
+        studio.console.push(LineKind::Comment, text);
     }
 }
 
@@ -203,10 +287,22 @@ pub async fn request(studio: Studio, text: &str, timeout_ms: u32) -> Result<Vec<
     studio.console.command(text, timeout_ms).await
 }
 
+/// The cycle start (`~`): the machine goes on after a hold. It has no reply
+pub async fn cycle_start(studio: Studio) -> Result<(), String> {
+    studio.console.push(LineKind::Sent, "~");
+    glue::serial_real_time("~").await
+}
+
+/// The settings of the board (`M503`)
+pub async fn read_report(studio: Studio) -> Result<Report, String> {
+    Ok(parse_report(&request(studio, "M503", SHORT_TIMEOUT_MS).await?))
+}
+
 /// Several commands in a row; stops at the first that fails (an `Error`/`!!` reply, or a value it
 /// refused: `echo:?…`, followed by `ok`)
 pub async fn send_all(studio: Studio, commands: &[String], timeout_ms: u32) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
+    speak_reprap(studio).await;
     for command in commands {
         let lines = request(studio, command, timeout_ms).await?;
         if let Some(error) = failure(&lines) {
@@ -231,6 +327,7 @@ pub async fn stream(studio: Studio, name: String, tag: &str, lines: Vec<String>,
         return Err(t!("A print is running"));
     }
     let total = lines.len();
+    speak_reprap(studio).await;
     console.push(LineKind::Note, t!("Printing {name}: {n} lines", name = name.clone(), n = total));
     console.cancel.set_value(Halt::No);
     console.quiet.set_value(true);
@@ -239,6 +336,12 @@ pub async fn stream(studio: Studio, name: String, tag: &str, lines: Vec<String>,
     for (i, line) in lines.iter().enumerate() {
         if console.cancel.get_value() != Halt::No {
             result = Err("cancelled".to_string());
+            break;
+        }
+        // Halted (an alarm: a heater fault, a STOP...), as the board said at any line: it refuses
+        // the rest (without an error each)
+        if console.halted.get_untracked() {
+            result = Err(t!("Line {n} ({line}): the board halted (alarm). Resume (M999) to go on.", n = i + 1, line = line.clone()));
             break;
         }
         // The heating and the homing take minutes: every line received restarts the wait
@@ -280,7 +383,8 @@ pub async fn stream(studio: Studio, name: String, tag: &str, lines: Vec<String>,
             if error != "cancelled" {
                 console.push(LineKind::Error, error.as_str());
             }
-            if console.cancel.get_value() != Halt::Stopped && console.is_open() {
+            // Halted, the board refuses them (and it stopped everything already)
+            if console.cancel.get_value() != Halt::Stopped && console.is_open() && !console.halted.get_untracked() {
                 console.push(LineKind::Note, t!("Print stopped: motion, heaters and fan off"));
                 // The late replies of what the quick stop cut must not answer the cancel commands
                 // (nor another command meanwhile)
@@ -328,12 +432,28 @@ pub async fn quick_stop(studio: Studio, undo: &[String]) -> Result<(), String> {
 /// the tool off and releases the motors
 pub async fn emergency_stop(studio: Studio) -> Result<(), String> {
     let console = studio.console;
+    console.halted.set(true);
+    // The motors released: the position is lost
+    console.homed.set(Some(false));
     console.push(LineKind::Sent, studio_core::verify::STOP);
     console.task.set(None);
     if console.printing.with_untracked(Option::is_some) {
         console.cancel.set_value(Halt::Stopped);
     }
     urgent(studio, studio_core::verify::STOP, t!("Emergency stop sent"), &[]).await
+}
+
+/// Whether a command is the resume of the alarm mode (`M999`, its words or comment aside)
+fn is_resume(text: &str) -> bool {
+    text.split([';', ' ']).next().is_some_and(|word| word.eq_ignore_ascii_case(studio_core::verify::RESUME))
+}
+
+/// Leaves the alarm mode (`M999`, see [Console::halted]), then asks whether the board is still
+/// homed (`M114 H`: the stop may have lost the position)
+pub async fn resume(studio: Studio) -> Result<(), String> {
+    send_all(studio, &[studio_core::verify::RESUME.to_string()], SHORT_TIMEOUT_MS).await?;
+    let _ = request(studio, studio_core::verify::HOMED_REPORT, SHORT_TIMEOUT_MS).await;
+    Ok(())
 }
 
 /// A stop past the queue of commands (`line`, then `sent` noted), and the replies realigned: the
@@ -395,24 +515,36 @@ pub fn connect(studio: Studio, choose: bool) {
         0 => ports.first().map(ConsolePort::baud).unwrap_or(115_200),
         b => b,
     };
+    let simulator = studio.is_simulator_board();
+    if simulator && !studio.sim.is_running() {
+        console.link.set(Link::Lost(t!("The simulator is not running: run its module first (the Flash step).")));
+        return;
+    }
     spawn_local(async move {
-        let reused = match choose {
-            true => None,
-            false => glue::serial_reuse().await,
+        let description = if simulator {
+            // The USB port of the simulator running in the page
+            glue::sim_use_as_serial_port()
+        } else {
+            let reused = match choose {
+                true => None,
+                false => glue::serial_reuse().await,
+            };
+            let description = match reused {
+                Some(d) => d,
+                None => match glue::serial_pick(filter).await {
+                    Ok(Some(d)) => d,
+                    Ok(None) => return,
+                    Err(error) => {
+                        console.link.set(Link::Lost(t!("No port: {error}", error = error)));
+                        return;
+                    }
+                },
+            };
+            console.remembered.set(Some(description.clone()));
+            description
         };
-        let description = match reused {
-            Some(d) => d,
-            None => match glue::serial_pick(filter).await {
-                Ok(Some(d)) => d,
-                Ok(None) => return,
-                Err(error) => {
-                    console.link.set(Link::Lost(t!("No port: {error}", error = error)));
-                    return;
-                }
-            },
-        };
-        console.remembered.set(Some(description.clone()));
         console.link.set(Link::Opening);
+        console.forget_machine();
         let opened = glue::serial_open(
             baud,
             move |line| {
@@ -422,6 +554,7 @@ pub fn connect(studio: Studio, choose: bool) {
                     Reply::Error(_) | Reply::Rejected(_) => LineKind::Error,
                     _ => LineKind::Received,
                 };
+                console.track(&line);
                 console.push(kind, line);
             },
             move |error| {
@@ -456,6 +589,16 @@ pub fn disconnect(studio: Studio) {
     });
 }
 
+/// What the studio sends next is read as it means it ([REPRAP_DIALECT]), also after the board restarted
+/// or the user changed the dialect by hand. Only a board with the CNC dialect is asked
+async fn speak_reprap(studio: Studio) {
+    let console = studio.console;
+    if console.firmware.with_untracked(|f| f.as_ref().is_some_and(|f| f.has_cnc_dialect())) {
+        // Its reply does not matter: applied as it is read, also by a halted board (which refuses it)
+        let _ = console.command(studio_core::console::REPRAP_DIALECT, SHORT_TIMEOUT_MS).await;
+    }
+}
+
 /// `M115`: what runs on the board
 async fn identify(studio: Studio) {
     let console = studio.console;
@@ -464,7 +607,22 @@ async fn identify(studio: Studio) {
     console.task.set(None);
     match reply {
         Ok(lines) => match parse_m115(&lines) {
-            Some(info) => console.firmware.set(Some(info)),
+            Some(info) => {
+                let printhor = info.is_printhor();
+                let cnc = info.has_cnc_dialect();
+                console.firmware.set(Some(info));
+                speak_reprap(studio).await;
+                if cnc {
+                    console.push(LineKind::Note, t!("This board reads the G-code of the CNC machines. The studio writes the RepRap one: M803 S0 sent, for this port only. To send CNC G-code by hand, send M803 S1 first."));
+                }
+                // Whether it is homed (printhor reports it after the position, asked: `M114 H`):
+                // what needs a homing does not ask for one then
+                if printhor {
+                    console.task.set(Some(t!("Reading the position and the homed axes (M114 H)")));
+                    let _ = console.command(HOMED_REPORT, IDENTIFY_TIMEOUT_MS).await;
+                    console.task.set(None);
+                }
+            }
             None => console.push(LineKind::Note, t!("M115 gave no FIRMWARE_NAME: is this printhor?")),
         },
         Err(_) => console.push(
@@ -601,7 +759,18 @@ fn line_class(kind: LineKind) -> &'static str {
         LineKind::Ok => "log-faint",
         LineKind::Error => "log-error",
         LineKind::Note => "log-warn",
+        LineKind::Comment => "log-comment",
     }
+}
+
+/// A line of the console as shown: what was sent after `> `, a comment after `; `
+fn show_line(line: &Line) -> (&'static str, String) {
+    let text = match line.kind {
+        LineKind::Sent => format!("> {}", line.text),
+        LineKind::Comment => format!("; {}", line.text),
+        _ => line.text.clone(),
+    };
+    (line_class(line.kind), text)
 }
 
 #[component]
@@ -647,13 +816,83 @@ fn ChecksTable(checks: Vec<Check>) -> impl IntoView {
     }
 }
 
-/// The "Board console" panel of the Flash step
+/// Shows or hides the console sidebar (computers), with a dot when a board is connected
 #[component]
-pub fn ConsolePanel() -> impl IntoView {
+pub fn ConsoleToggle() -> impl IntoView {
+    let studio = use_studio();
+    let shown = studio.console_shown;
+    let connected = move || studio.console.is_open();
+    let title = move || match (shown.get(), connected()) {
+        (true, _) => t!("Hide the board console"),
+        (false, true) => t!("Show the board console (connected)"),
+        (false, false) => t!("Show the board console"),
+    };
+    view! {
+        <button
+            type="button"
+            class="btn btn-small header-toggle console-toggle"
+            id="console-toggle"
+            class:active=move || shown.get()
+            aria-pressed=move || shown.get().to_string()
+            aria-controls=move || shown.get().then_some("console-sidebar")
+            title=title
+            on:click=move |_| shown.update(|s| *s = !*s)
+        >
+            <svg class="header-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3.5 5h17v14h-17Z M7 9.5l3 2.5-3 2.5 M12.5 15h4.5" />
+            </svg>
+            {t!("Console")}
+            <span class="console-dot" class:console-dot-on=connected aria-hidden="true"></span>
+        </button>
+    }
+}
+
+/// The board console: its connection, the settings of the configuration and the G-code console.
+/// `closable`: with a button that hides it (the sidebar of a computer)
+#[component]
+pub fn ConsolePanel(#[prop(optional)] closable: bool) -> impl IntoView {
     let studio = use_studio();
     let console = studio.console;
-    let supported = glue::serial_supported();
-    if supported {
+    let badge = move || match console.link.get() {
+        Link::Open(_) => view! { <span class="badge badge-ok">{t!("connected")}</span> }.into_any(),
+        Link::Opening => view! { <span class="badge">{t!("opening\u{2026}")}</span> }.into_any(),
+        _ => view! { <span class="badge">{t!("not connected")}</span> }.into_any(),
+    };
+    let close = closable.then(|| {
+        view! {
+            <button
+                type="button"
+                class="btn btn-small"
+                id="console-close"
+                title=t!("Hide the board console")
+                aria-label=t!("Hide the board console")
+                on:click=move |_| studio.console_shown.set(false)
+            >
+                "\u{2715}"
+            </button>
+        }
+    });
+    // The simulator's port needs no Web Serial: the body follows the board picked
+    let simulator = Memo::new(move |_| studio.is_simulator_board());
+    view! {
+        <section class="panel console-panel" id="console-panel">
+            <header class="panel-head">
+                <h2>{t!("Board console")}</h2>
+                <div class="panel-actions">
+                    {badge}
+                    {close}
+                </div>
+            </header>
+            {move || console_body(studio, simulator.get())}
+        </section>
+    }
+}
+
+/// The body of [ConsolePanel], for a board or the simulator
+fn console_body(studio: Studio, simulator: bool) -> impl IntoView {
+    let console = studio.console;
+    let supported = glue::serial_supported() || simulator;
+    if supported && !simulator {
         find_remembered(studio);
     }
     let ports_text = move || {
@@ -685,17 +924,6 @@ pub fn ConsolePanel() -> impl IntoView {
         })
     };
     let default_baud = move || ports(studio).first().map(ConsolePort::baud).unwrap_or(115_200);
-    let badge = move || match console.link.get() {
-        Link::Open(_) => view! { <span class="badge badge-ok">{t!("connected")}</span> }.into_any(),
-        Link::Opening => view! { <span class="badge">{t!("opening\u{2026}")}</span> }.into_any(),
-        _ => view! { <span class="badge">{t!("not connected")}</span> }.into_any(),
-    };
-    let log_ref = NodeRef::<leptos::html::Div>::new();
-    Effect::new(move |_| {
-        if let Some(element) = log_ref.get() {
-            glue::follow_tail(&element);
-        }
-    });
     let input = RwSignal::new(String::new());
     let on_key = move |ev: leptos::ev::KeyboardEvent| {
         let step = match ev.key().as_str() {
@@ -715,6 +943,28 @@ pub fn ConsolePanel() -> impl IntoView {
             Link::Lost(m) => Some(m.clone()),
             _ => None,
         });
+        if simulator {
+            let sim = studio.sim;
+            return view! {
+                <p class="muted small">
+                    {t!("Talk to the printhor running in the simulator: check what it runs, apply the runtime settings of this \
+                     configuration and save them (kept in this browser), or send G-code. The console takes its USB port.")}
+                </p>
+                <div class="row-actions console-connect">
+                    <button
+                        class="btn btn-primary"
+                        id="console-connect"
+                        disabled=move || !sim.is_running()
+                        title=move || sim.stopped_reason()
+                        on:click=move |_| connect(studio, false)
+                    >
+                        {t!("Connect to the simulator")}
+                    </button>
+                </div>
+                {message.map(|m| view! { <p class="small field-error console-message">{m}</p> })}
+            }
+            .into_any();
+        }
         view! {
             <p class="muted small">
                 {t!("Talk to the printhor running on the board: check what it runs, apply the runtime settings of this \
@@ -804,7 +1054,7 @@ pub fn ConsolePanel() -> impl IntoView {
                 }
             })
         };
-        let eeprom = move || studio.with_resolved(|r| r.has_feature("with-eeprom")).unwrap_or(false);
+        let eeprom = move || studio.has_feature("with-eeprom");
         view! {
             <dl class="facts">
                 <dt>{t!("Port")}</dt><dd>{description}</dd>
@@ -862,56 +1112,26 @@ pub fn ConsolePanel() -> impl IntoView {
     };
 
     view! {
-        <section class="panel" id="section-console" data-spy>
-            <header class="panel-head">
-                <h2>{t!("Board console")}</h2>
-                {badge}
-            </header>
             <div class="panel-body">
                 {if supported {
                     view! {
-                        {move || if console.is_open() { open() } else { closed() }}
-                        <div class="console-log build-log" id="console-log" node_ref=log_ref role="log">
-                            <For
-                                each=move || console.log.with(|l| l.iter().map(|line| line.id).collect::<Vec<_>>())
-                                key=|id| *id
-                                children=move |id| {
-                                    let (kind, text) = console.log.with_untracked(|l| {
-                                        l.binary_search_by_key(&id, |line| line.id)
-                                            .ok()
-                                            .map(|n| (l[n].kind, l[n].text.clone()))
-                                            .unwrap_or((LineKind::Note, String::new()))
-                                    });
-                                    let text = if kind == LineKind::Sent { format!("> {text}") } else { text };
-                                    view! { <div class=line_class(kind)>{text}</div> }
-                                }
-                            />
+                        <div class="console-controls">
+                            {move || if console.is_open() { open() } else { closed() }}
                         </div>
-                        <form
-                            class="inline-form console-input"
-                            on:submit=move |ev| {
-                                ev.prevent_default();
+                        <LogView id="console-log" class="console-log build-log" label=t!("Board console") log=console.log show=show_line />
+                        <CommandLine
+                            id="console-command"
+                            placeholder=t!("G-code, e.g. M114 (\u{2191}\u{2193} history)")
+                            label=t!("G-code command")
+                            button="console-send"
+                            input=input
+                            blocked=Signal::derive(move || console.closed_reason())
+                            on_send=move |_| {
                                 send(studio, input.get_untracked());
                                 input.set(String::new());
                             }
-                        >
-                            <input
-                                type="text"
-                                id="console-command"
-                                placeholder=t!("G-code, e.g. M114 (\u{2191}\u{2193} history)")
-                                aria-label=t!("G-code command")
-                                spellcheck="false"
-                                autocomplete="off"
-                                disabled=move || !console.is_open()
-                                title=move || console.closed_reason()
-                                prop:value=move || input.get()
-                                on:input=move |ev| input.set(event_target_value(&ev))
-                                on:keydown=on_key
-                            />
-                            <button class="btn" type="submit" id="console-send" disabled=move || !console.is_open() title=move || console.closed_reason()>
-                                {t!("Send")}
-                            </button>
-                        </form>
+                            on_key=Callback::new(on_key)
+                        />
                         {bootsel}
                     }
                     .into_any()
@@ -926,6 +1146,5 @@ pub fn ConsolePanel() -> impl IntoView {
                     .into_any()
                 }}
             </div>
-        </section>
     }
 }

@@ -429,9 +429,12 @@ pub trait HwiContract: Sized {
             /// The Z probe point in Frame Units: the X, Y where the probe touches the bed to home Z, as
             /// Marlin's `Z_SAFE_HOMING_X_POINT` / `Z_SAFE_HOMING_Y_POINT`: the head goes to this point
             /// minus the probe offset ([hwa::HwiContract::DEFAULT_PROBE_OFFSET_FU]), within the travel
-            /// (`G28` then parks it at the start of the X/Y travel). An axis without a
-            /// value: the center of its travel (none by default). Overridable at build time with
-            /// `DEFAULT_Z_PROBE_POINT_FU_X` / `_Y` on every board.
+            /// (`G28` then parks it at the start of the X/Y travel). With the bed mesh
+            /// (`with-mesh-leveling`) it is always a point of the grid `G29` probes, and the
+            /// correction is relative to the height measured there: zero at this point, where the
+            /// homing found Z0. An axis without a value: the center of its travel (none by
+            /// default). Overridable at build time with `DEFAULT_Z_PROBE_POINT_FU_X` / `_Y` on
+            /// every board.
             #[cfg(feature = "with-probe")]
             const DEFAULT_Z_PROBE_POINT_FU: hwa::math::TVector<hwa::math::Real> = const {
                 hwa::make_vector_real!(env = "DEFAULT_Z_PROBE_POINT_FU")
@@ -454,7 +457,8 @@ pub trait HwiContract: Sized {
             };
 
             /// Speed-up of the step clock of the homing moves (1: the step frequencies of the homing
-            /// sequence as they are).
+            /// sequence as they are), and of the speed of the Z raises of the probing (`G30`), the
+            /// one the homing raises Z at.
             ///
             /// Only meant for simulators, where the time of the homing moves is wall time spent by
             /// tests: the very same steps and end-stop checks are run, faster. Real boards must keep
@@ -678,8 +682,10 @@ pub trait HwiContract: Sized {
             /// Heating watch: while heating, the temperature must increase at least this amount (ºC)...
             const HOT_END_WATCH_TEMP_INCREASE: f32 = 2.0;
 
-            /// ...every period (seconds). Otherwise, heating is considered failed.
-            const HOT_END_WATCH_TEMP_PERIOD_S: u32 = 20;
+            /// ...every period (seconds). Otherwise, heating is considered failed. Marlin's
+            /// `WATCH_TEMP_PERIOD` (40 s since Marlin 2.0.9): 20 s failed a hot-end near its full
+            /// power that heated slowly (a target raised from 250 to 270 ºC while printing PETG)
+            const HOT_END_WATCH_TEMP_PERIOD_S: u32 = 40;
 
             /// The temperature is considered reached (M109) when within this window (ºC)
             const HOT_END_TEMP_WINDOW: f32 = 3.0;
@@ -1133,7 +1139,7 @@ pub trait HwiContract: Sized {
     /// [crate::step_engine::Ccr::Event], at the highest priority) calls the firmware's
     /// `step_engine_irq(event)` (`event`: the compare fired, not a pend). The step ticker ([Self::setup_ticker]) still runs the plans the engine
     /// does not: the watched ones (homing, probing), whose end-stops are read at every tick
-    #[cfg(feature = "step-engine-train")]
+    #[cfg(all(feature = "step-engine-train", not(feature = "step-engine-plays-streams")))]
     type StepEngine: crate::step_engine::StepEngineHw;
 
     /// The step streams of the board (`step-engine-streams`, see [crate::step_streams]): a stream
@@ -1142,7 +1148,7 @@ pub trait HwiContract: Sized {
     /// interrupt ([crate::step_streams::StreamHw::set_event]) calls the firmware's
     /// `step_streams_irq()`. The step ticker ([Self::setup_ticker]) still runs the watched plans
     /// (homing, probing), whose end-stops are read at every tick
-    #[cfg(feature = "step-engine-streams")]
+    #[cfg(any(feature = "step-engine-streams", all(feature = "step-engine-train", feature = "step-engine-plays-streams")))]
     type StepStreams: crate::step_streams::StreamHw;
 
     /// Whether the step executor stops the step ticker when it has nothing to step (its queue ran

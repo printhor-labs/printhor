@@ -42,7 +42,6 @@ use hwa::math::{CoordSel, Real, TVector};
 ///     hwa::controllers::MotionConfig::new()
 ///  );
 /// ```
-
 pub struct MotionConfig {
     cfg: hwa::StaticSyncController<hwa::types::MotionConfigMutexStrategy>,
 }
@@ -154,10 +153,11 @@ impl MotionConfig {
             size,
             Contract::WORLD_UNIT_MAGNITUDE,
         );
+        // The travel (the soft end-stops): from the homing point, as G-code coordinates
         hwa::info!(
             "[MotionConfig:MachineConf] World bounds updated to: [ [{:?}], [{:?}] ] {}",
-            -(size / hwa::math::TWO),
-            (size / hwa::math::TWO),
+            self.get_logical_travel().0,
+            self.get_logical_travel().1,
             Contract::WORLD_UNIT_MAGNITUDE,
         );
     }
@@ -392,6 +392,21 @@ impl MotionConfig {
         self.logical_from_native(&self.get_native_safe_homing_point())
     }
 
+    /// The probe point: the logical X, Y of the probe (not of the nozzle) where it touches the bed
+    /// when the homing samples Z, the place that defines Z0. The nozzle at the safe homing point
+    /// ([Self::get_safe_homing_point]) plus the probe offset (`M851`): the Z probe point
+    /// ([Contract::DEFAULT_Z_PROBE_POINT_FU], or the center of the travel), unless the nozzle can
+    /// not take the probe there (then as near as it can). The bed mesh is always probed there, and
+    /// its correction is zero there (see [super::bed_mesh::grid])
+    #[cfg(feature = "with-mesh-leveling")]
+    pub fn get_logical_z_probe_point(&self) -> [Real; 2] {
+        let (safe, offset) = (self.get_safe_homing_point(), self.get_probe_offset());
+        let at = |coord: CoordSel| {
+            safe.get_coord(coord).unwrap_or(hwa::math::ZERO) + offset.get_coord(coord).unwrap_or(hwa::math::ZERO)
+        };
+        [at(CoordSel::X), at(CoordSel::Y)]
+    }
+
     /// The logical Z the nozzle is at when the probe (or the Z end-stop) triggers on the bed plane
     /// of the homing: `-probe_offset.z` above it
     pub fn get_logical_trigger_z(&self) -> Real {
@@ -549,6 +564,26 @@ impl MotionConfig {
     #[cfg(feature = "with-pressure-advance")]
     pub fn get_pressure_advance(&self) -> Real {
         self.cfg.apply(|m| m.pressure_advance_k)
+    }
+
+    /// The limits of the extruder motor (space units/s and /s²): its speed, the lowest of its
+    /// maximum speed (`M203 E`) and its max feed rate, and its maximum acceleration (`M201 E`).
+    /// `None`: not set (unlimited). The pressure advance releases the lead of an extrusion within
+    /// them along the travel after it (see `motion::PressureAdvance::begin`)
+    #[cfg(feature = "with-pressure-advance")]
+    pub fn get_extruder_limits(&self) -> (Option<Real>, Option<Real>) {
+        self.cfg.apply(|m| {
+            let positive = |v: Option<Real>| v.filter(|v| v.is_defined_positive());
+            let (speed, feed) = (
+                positive(m.max_speed_su.get_coord(hwa::CoordSel::E)),
+                positive(m.max_feed_rate_su.get_coord(hwa::CoordSel::E)),
+            );
+            let speed = match (speed, feed) {
+                (Some(s), Some(f)) => Some(s.min(f)),
+                (s, f) => s.or(f),
+            };
+            (speed, positive(m.max_accel_su.get_coord(hwa::CoordSel::E)))
+        })
     }
 
     #[cfg(feature = "with-pressure-advance")]
@@ -944,11 +979,27 @@ impl RetractionConfig {
     }
 }
 
+#[cfg(feature = "with-firmware-retraction")]
+impl Default for RetractionConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Nominal filament diameter (world units) of the volumetric extrusion until `M200 D` sets it
 /// (Marlin's `DEFAULT_NOMINAL_FILAMENT_DIA`). Overridable at build time
 #[cfg(feature = "with-volumetric-extrusion")]
 #[const_env::env_item("DEFAULT_FILAMENT_DIAMETER_MM")]
 const DEFAULT_FILAMENT_DIAMETER_MM: f32 = 1.75;
+
+/// Whether the volumetric extrusion is on at boot and after `M502` (Marlin's
+/// `VOLUMETRIC_DEFAULT_ON`): the E words are then volumes (mm³) without an `M200`, as PrusaSlicer
+/// writes them with `use_volumetric_e`. Off by default: the E words are filament lengths, as most
+/// slicers write them (Cura, OrcaSlicer, PrusaSlicer by default), until `M200 S1` or `M200 D`.
+/// Overridable at build time; a setting stored with `M500` prevails at boot
+#[cfg(feature = "with-volumetric-extrusion")]
+#[const_env::env_item("VOLUMETRIC_DEFAULT_ON")]
+const VOLUMETRIC_DEFAULT_ON: bool = false;
 
 // A literal (`0`: computed, see [VOLUMETRIC_LIMIT_MAX]): `const_env` replaces only a literal, and
 // a build that sets the variable would not compile with an expression as the initializer
@@ -1084,10 +1135,12 @@ fn default_shaper(frequency: f32, damping: f32) -> crate::motion::ShaperConfig {
 }
 
 /// Volumetric extrusion settings (M200, feature `with-volumetric-extrusion`), as Marlin's
-/// `VOLUMETRIC_EXTRUSION` with `VOLUMETRIC_DEFAULT_ON`: enabled at boot and by `M502`, with the
-/// nominal diameter ([DEFAULT_FILAMENT_DIAMETER_MM]). The slicers that write volumetric `E`
-/// (PrusaSlicer's `use_volumetric_e`) do not write `M200`. Disabled (`M200 D0` or `M200 S0`), the
-/// E words are filament lengths. A setting stored with `M500` prevails at boot.
+/// `VOLUMETRIC_EXTRUSION`: disabled at boot and by `M502` unless built with
+/// [VOLUMETRIC_DEFAULT_ON] (Marlin's), with the nominal diameter ([DEFAULT_FILAMENT_DIAMETER_MM]).
+/// The slicers that write volumetric `E` (PrusaSlicer's `use_volumetric_e`) do not write `M200`:
+/// their start G-code needs `M200 S1` (or `M200 D<diameter>`), or the build that default. Disabled
+/// (`M200 D0` or `M200 S0`), the E words are filament lengths. A setting stored with `M500`
+/// prevails at boot.
 ///
 /// Enabled, the E words are volumes (world units³) and the extruder feeds `E / A` of filament,
 /// `A` being the cross-section of the filament (the M221 flow percentage still applies). The
@@ -1116,12 +1169,12 @@ impl VolumetricConfig {
         }
     }
 
-    /// The defaults (`M502`, Marlin's with `VOLUMETRIC_DEFAULT_ON`): enabled, the nominal diameter
-    /// and the default flow limit ([DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT], unlimited unless built
-    /// with one)
+    /// The defaults (`M502`, as Marlin's): enabled only when built with [VOLUMETRIC_DEFAULT_ON],
+    /// the nominal diameter and the default flow limit ([DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT],
+    /// unlimited unless built with one)
     pub fn defaults() -> Self {
         Self {
-            enabled: true,
+            enabled: VOLUMETRIC_DEFAULT_ON,
             diameter: Real::from_f32(DEFAULT_FILAMENT_DIAMETER_MM),
             limit: Real::from_f32(DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT),
         }
@@ -1164,6 +1217,13 @@ impl VolumetricConfig {
             (true, Some(area)) => Some(self.limit / area),
             _ => None,
         }
+    }
+}
+
+#[cfg(feature = "with-volumetric-extrusion")]
+impl Default for VolumetricConfig {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1213,6 +1273,12 @@ impl MotionConfigContent {
             #[cfg(feature = "with-input-shaping")]
             input_shaping: [crate::motion::ShaperConfig::disabled(); 2],
         }
+    }
+}
+
+impl Default for MotionConfigContent {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -584,7 +584,7 @@ impl HwiContract for Contract {
     type StepStreams = step_engine::SkrStreams;
 
     /// What the step engine keeps up with, all the motors together (see
-    /// [step_engine::MAX_STEP_RATE]): X alone at 350 mm/s at 80 steps/mm in edge mode
+    /// [step_engine::MAX_STEP_RATE]): X alone at 450 mm/s at 80 steps/mm in edge mode
     #[cfg(all(feature = "with-motion", feature = "step-engine-dma"))]
     const MAX_STEP_RATE: u32 = step_engine::MAX_STEP_RATE;
 
@@ -906,6 +906,10 @@ impl HwiContract for Contract {
                     embassy_stm32::usb::Driver::new(p.USB, UsbIrqs, p.PA12, p.PA11)
                 );
                 hwa::info!("Spawning USB Driver Task");
+                // With the SD card as a disk, once the card is set up
+                #[cfg(feature = "with-sd-card-usb")]
+                let usb_builder = usb_serial_device.builder.take();
+                #[cfg(not(feature = "with-sd-card-usb"))]
                 usb_serial_device.spawn(_spawner);
 
                 let (usb_serial_rx_device, sender) = usb_serial_device.split();
@@ -1002,6 +1006,8 @@ impl HwiContract for Contract {
         cfg_if::cfg_if! {
             if #[cfg(feature = "with-motion")] {
                 let motion_pins = device::StepActuator {
+                    #[cfg(not(feature = "with-e-axis"))]
+                    control_pin: embassy_stm32::gpio::Input::new(p.PC15, embassy_stm32::gpio::Pull::Up),
                     #[cfg(feature = "with-x-axis")]
                     x_enable_pin: embassy_stm32::gpio::Output::new(p.PB14, embassy_stm32::gpio::Level::High, embassy_stm32::gpio::Speed::VeryHigh),
                     #[cfg(feature = "with-y-axis")]
@@ -1085,6 +1091,14 @@ impl HwiContract for Contract {
                     },
                     Self::SPI_FREQUENCY,
                 );
+                #[cfg(feature = "with-sd-card-usb")]
+                let sd_card_block_device = {
+                    type SdCardAdapterType = io::usb_disk::Adapter;
+                    let adapter: &'static SdCardAdapterType =
+                        hwa::make_static_ref!("SdCardAdapter", SdCardAdapterType, sd_card_block_device);
+                    io::serial_usb::SerialUsbDevice::spawn_with_disk(usb_builder, _spawner, io::usb_disk::card(adapter));
+                    hwa::sd_card_spi::SharedAdapter(adapter)
+                };
             }
         }
 

@@ -636,8 +636,13 @@ fn solve_cubic_finds_the_roots_of_the_jerk_ramps_at_every_scale() {
         let (c3, c2, c1, c0) = (r(j / 6.0), r(a_i / 2.0), r(v_i), r(-s));
         let poly = |t: f64| ((c3.to_f64() * t + c2.to_f64()) * t + c1.to_f64()) * t + c0.to_f64();
         let (mut lo, mut hi) = (0.0f64, t_j);
+        // Below the root (or not a number) at the sample k of 4096
+        let below = |k: i32| {
+            let p = poly(t_j * k as f64 / 4096.0);
+            p.is_nan() || p < 0.0
+        };
         let mut k = 1;
-        while k < 4096 && !(poly(t_j * k as f64 / 4096.0) >= 0.0) {
+        while k < 4096 && below(k) {
             k += 1;
         }
         hi = hi.min(t_j * k as f64 / 4096.0);

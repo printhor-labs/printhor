@@ -311,10 +311,10 @@ fn laser_job(source: &str, mode: LaserMode, power: u32) -> (String, bool) {
             // controller (GRBL) would take them as the power. With the F of the pen moves before
             // it, when it has none
             let mut w: Vec<(char, String)> = w.into_iter().filter(|(l, _)| *l != 'S').collect();
-            if let Some(f) = pending_f.take() {
-                if !w.iter().any(|(l, _)| *l == 'F') {
-                    w.push(('F', f));
-                }
+            if let Some(f) = pending_f.take()
+                && !w.iter().any(|(l, _)| *l == 'F')
+            {
+                w.push(('F', f));
             }
             job.push_str(&line_of(&w));
         } else {
@@ -326,11 +326,11 @@ fn laser_job(source: &str, mode: LaserMode, power: u32) -> (String, bool) {
     (job, true)
 }
 
-/// A power word (`S` of M3, M4) in [0, 255], full power by default, as a percentage [0, 100]
-/// (as `GCodeProcessor::power_percent`)
-fn power_percent(s: Option<Real>) -> u8 {
-    let s = s.and_then(|v| v.to_i32()).unwrap_or(255).clamp(0, 255);
-    ((s * 100 + 127) / 255) as u8
+/// A power word (`S` of M3, M4) in [0, 255], full power by default, in thousandths [0, 1000]
+/// (as `GCodeProcessor::power_thousandths`)
+fn power_thousandths(s: Option<Real>) -> u16 {
+    let s = s.map_or(255.0, |v| v.to_f64()).clamp(0.0, 255.0);
+    (s * 1000.0 / 255.0).round() as u16
 }
 
 // ── The simulation ───────────────────────────────────────────────────────────────────────────
@@ -399,7 +399,7 @@ impl Laser {
     fn apply(&mut self, cutter: CutterState) {
         self.cutter = Some(cutter);
         self.thousandths = match cutter {
-            CutterState::Clockwise(power) => u16::from(power) * 10,
+            CutterState::Clockwise(power) => power,
             _ => 0,
         };
     }
@@ -412,7 +412,7 @@ impl Laser {
                 controllers::dynamic_power_thousandths(power, speed_ratio)
             }
             (Some(CutterState::Clockwise(power)), false) => match speed_ratio {
-                Some(_) => u16::from(power) * 10,
+                Some(_) => power,
                 None => 0,
             },
             _ => return,
@@ -422,7 +422,7 @@ impl Laser {
     /// The programmed power (%) while on
     fn programmed(&self) -> Option<f64> {
         match self.cutter {
-            Some(CutterState::Clockwise(p) | CutterState::CounterClockwise(p)) if p > 0 => Some(p as f64),
+            Some(CutterState::Clockwise(p) | CutterState::CounterClockwise(p)) if p > 0 => Some(p as f64 / 10.0),
             _ => None,
         }
     }
@@ -459,8 +459,8 @@ async fn run_job(c: &instrumentation::machinery::SplotContext, gcode: &str, spot
             match parser.next_gcode(CommChannel::Internal).await {
                 Ok(gcode) => {
                     let cutter = match &gcode.value {
-                        processing::GCodeValue::M3(p) => Some(CutterState::Clockwise(power_percent(p.s))),
-                        processing::GCodeValue::M4(p) => Some(CutterState::CounterClockwise(power_percent(p.s))),
+                        processing::GCodeValue::M3(p) => Some(CutterState::Clockwise(power_thousandths(p.s))),
+                        processing::GCodeValue::M4(p) => Some(CutterState::CounterClockwise(power_thousandths(p.s))),
                         processing::GCodeValue::M5 => Some(CutterState::Off),
                         _ => None,
                     };
@@ -616,7 +616,7 @@ async fn run_job(c: &instrumentation::machinery::SplotContext, gcode: &str, spot
                                 t = t_window_start + dt;
                                 v_window_start = v_window_end;
                             }
-                            let mut pos = current.clone();
+                            let mut pos = current;
                             pos.update_from_space_coordinates(&segment.dest_pos);
                             motion_planner.motion_status().update_current_position(order_num, &pos);
                         }
@@ -715,22 +715,22 @@ fn spots(samples: &[Sample], spot: f64) -> Vec<Spot> {
     type Measure = ((f64, f64), f64, f64, f64, f64, f64, f64);
     let mut current: Option<Measure> = None;
     let flush = |current: &mut Option<Measure>, spots: &mut Vec<Spot>, s: f64, stroke: u32| {
-        if let Some((from, length, energy, nominal, t, x, y)) = current.take() {
-            if energy > 0.0 || nominal > 0.0 {
-                spots.push(Spot {
-                    s,
-                    length,
-                    t,
-                    x,
-                    y,
-                    from,
-                    stroke,
-                    relative: match nominal > 0.0 {
-                        true => 100.0 * energy / nominal,
-                        false => f64::INFINITY,
-                    },
-                });
-            }
+        if let Some((from, length, energy, nominal, t, x, y)) = current.take()
+            && (energy > 0.0 || nominal > 0.0)
+        {
+            spots.push(Spot {
+                s,
+                length,
+                t,
+                x,
+                y,
+                from,
+                stroke,
+                relative: match nominal > 0.0 {
+                    true => 100.0 * energy / nominal,
+                    false => f64::INFINITY,
+                },
+            });
         }
     };
     for sample in samples {
@@ -1184,8 +1184,8 @@ mod tests {
             vec![('G', "1".to_string()), ('X', "1.5".to_string()), ('Y', "-2".to_string())]
         );
         assert_eq!(value_of(&w, 'Y'), Some(-2.0));
-        assert_eq!(power_percent(Some(Real::from_f32(128.0))), 50);
-        assert_eq!(power_percent(None), 100);
+        assert_eq!(power_thousandths(Some(Real::from_f32(128.0))), 502);
+        assert_eq!(power_thousandths(None), 1000);
     }
 
     /// The laser power as the step executor sets it
@@ -1195,10 +1195,10 @@ mod tests {
         laser.window(Some(500), false);
         assert_eq!(laser.thousandths, 0, "no cutter state: nothing");
         // M4: off until a window sets it, then the power times the speed ratio, off when stopped
-        laser.apply(CutterState::CounterClockwise(80));
+        laser.apply(CutterState::CounterClockwise(800));
         assert_eq!(laser.thousandths, 0);
         laser.window(Some(500), false);
-        assert_eq!(laser.thousandths, controllers::dynamic_power_thousandths(80, Some(500)));
+        assert_eq!(laser.thousandths, controllers::dynamic_power_thousandths(800, Some(500)));
         assert_eq!(laser.thousandths, 400);
         laser.window(None, false);
         assert_eq!(laser.thousandths, 0, "M4: off over a rapid");
@@ -1206,7 +1206,7 @@ mod tests {
         laser.window(None, true);
         assert_eq!(laser.thousandths, 0, "M4: off when the motion stops");
         // M3: the power over the cutting moves, off over the rapids, kept while stopped
-        laser.apply(CutterState::Clockwise(60));
+        laser.apply(CutterState::Clockwise(600));
         assert_eq!(laser.thousandths, 600);
         laser.window(Some(100), false);
         assert_eq!(laser.thousandths, 600, "M3: whatever the speed");

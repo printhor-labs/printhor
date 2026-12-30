@@ -69,10 +69,10 @@ Every task is an Embassy task on the thread-mode executor. The step ticker is an
 |---|---|---|
 | `task_control` | always | Reads the G-code lines of every channel (USB, UARTs) through a multiplexed input stream, parses and executes them, and answers `ok` / `Error:` |
 | `task_print_job` | `with-print-job` | Streams a G-code file from the SD card (`M23`/`M24`) into the same processor, as a blocking issuer |
-| `task_stepper` | `with-motion` | Executes the planned moves: samples their motion profiles into step windows and feeds the step executor. Disables the steppers and parks the ticker after 10 s without motion |
+| `task_stepper` | `with-motion` | Executes the planned moves: samples their motion profiles into step windows and feeds the step executor. Parks the ticker after 10 s without motion, the motors at rest (see below) |
 | `task_defer` | `with-motion` or a heater | Writes the late `ok` of the commands whose answer was deferred (see [Deferred commands](#deferred-commands)) |
 | `task_temperature` | `with-hot-end` / `with-hot-bed` | Every 500 ms: samples each heater, checks the protections, runs the PID and reports `M303`. Also the hot-end auto fan (FAN1 above 50 °C, `with-fan-extra-1`) |
-| `task_trinamic` | `with-trinamic` | Configures the TMC drivers once powered and checks their health while the machine is idle; owns `TMC_OK` |
+| `task_trinamic` | `with-trinamic` | Configures the TMC drivers once powered and checks their health while the machine is idle; owns `TMC_OK`. A driver found reset when configured (`GSTAT`: after a reset seen by the health check, or a driver lost and back) forgets the homing of its axes and discards the moves queued from it |
 | `task_motion_core` | `with-motion-core` | Runs the motion commands and queues the moves on the motion core (see [Dual core](#dual-core-with-motion-core)) |
 | `task_motion_broadcast` | `with-motion-broadcast` | Sends the motion samples to external devices (e.g. the I2C servo drivers of a robot) |
 | `task_integration` | tests, `integration-test` | Scripted scenarios on the native simulator |
@@ -173,14 +173,17 @@ updated every 500 ms by `task_temperature`:
 
 A fault (`MaxTemp`, `MinTemp`, `SensorError`, `HeatingFailed`, `ThermalRunaway`) is latched, shuts
 the heater down and raises `SYS_ALARM`: the processor then halts the machine (every heater off,
-motion discarded, steppers disabled) and reports `Error:<reason>` / `Error:Printer halted. kill() called!`.
+motion discarded, steppers disabled) and reports `//action:cancel`, `Error:<reason>` / `Error:Printer
+halted. kill() called!` (`processing::halt` keeps the reason until `M999`).
 See [thermal_sensors.md](thermal_sensors.md).
 
 ### Machine
 
-- **Halted** (`SYS_ALARM`): only a few commands are accepted (`M105`, `M115`, `M503`, `M112`,
-  `M999`...); the others are rejected with `echo: Printer halted. Send M999 to resume`. `M999` clears
-  the heater faults and the alarm. The position is lost, so homing is required before moving.
+- **Halted** (`SYS_ALARM`): only the reports and the settings that neither move nor heat are accepted
+  (`M105`, `M114`, `M115`, `M220`, `M221`, `M503`, `M112`, `M999`...); the others are refused with
+  `echo: Printer halted: <reason>. Send M999 to resume` (at most once every 2 s per channel, no
+  `Error:` line after it), and a print job is aborted. `M999` clears the heater faults and the alarm.
+  The position is lost, so homing is required before moving.
 - **Not homed**: moves are rejected (`HomingRequired`) until `G28` (or until `G92` sets a position).
 - **Not ready for motion**: without `TMC_OK` (or `ATX_ON` with `with-ps-on`) the motion waits, for a
   bounded time; on timeout the alarm is raised.
@@ -226,14 +229,20 @@ See [thermal_sensors.md](thermal_sensors.md).
 4. **Completion**. When a move ends the planner frees its slot, publishes the flags and sends the
    deferred `Completed` events.
 
-After 10 s without motion the stepper task disables the steppers and parks the ticker; the next move
-resumes it. The frequencies are a trade-off between the step timing precision and the CPU load:
-each board documents its measurements (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md` in the board
-directories).
+After 10 s without motion the stepper task parks the ticker; the next move resumes it. The motors
+rest so that none loses its position: TMC drivers (`with-trinamic`) keep every one powered at their
+standstill current (`IHOLD`, after `TPOWERDOWN`). Other drivers can not lower it: there the idle
+motors are released (to save power and keep them cool), but never while the machine is in use (a
+print job open, printing or paused; a heater on, as while waiting to heat) and never Z while homed:
+a released motor turns freely and, powered again, snaps to a position in phase with its driver, a
+multiple of 4 full steps away if it was turned (a gantry on two Z motors tilts so). `M84`/`M18`
+release every motor and forget the homing. The frequencies are a trade-off between the step timing precision and the CPU load:
+each board documents its measurements (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md`, `Odyssey_perf.md`
+in the board directories).
 
 ## Dual core (`with-motion-core`)
 
-Only on the BTT SKR Pico V1.0 (RP2040), where it is the default of the profiles. The motion runs on
+On the BTT SKR Pico V1.0 (RP2040; the Odyssey, below, has a single core), where it is the default of the profiles. The motion runs on
 core 1 and the rest on core 0 (`tasks/task_motion_core.rs`):
 
 - **Core 1**: the motion queue (throughput slowdown, corner projections, look-ahead chaining), the
@@ -253,3 +262,7 @@ core 1 and the rest on core 0 (`tasks/task_motion_core.rs`):
 
 The measurements and the trade-offs are in the
 [SKR Pico README](../hwi-boards/printhor-hwi_rp_2040/README.md#dual-core-with-motion-core).
+
+The Odyssey has a single core and uses the same split: its "motion core" is an executor of a higher
+priority, run by a software interrupt, that preempts the main one. There is no heartbeat: stuck, it would
+leave no time to the main executor, which feeds the watchdog.

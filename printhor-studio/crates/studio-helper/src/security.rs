@@ -11,7 +11,8 @@
 //! that follows is refused here when its origin is not allowed, with CORS headers: the page can
 //! then tell the user how to allow it instead of finding nothing. Nothing runs for such a request.
 //!
-//! Requests without an `Origin` (curl, scripts) need the token only.
+//! Requests without an `Origin` (curl, scripts) need the token only. The WebSocket of the browser
+//! simulator ([SIM_DEVICE_PATH]) may carry the token in its `token` query parameter instead.
 
 use std::path::Path;
 
@@ -19,7 +20,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use studio_core::helper::{ApiError, TOKEN_HEADER};
+use studio_core::helper::{ApiError, SIM_DEVICE_PATH, TOKEN_HEADER};
 
 use crate::{Failure, Shared};
 
@@ -112,7 +113,12 @@ pub async fn guard(State(state): State<Shared>, request: Request, next: Next) ->
         return response;
     }
 
-    let given = header_str(headers, TOKEN_HEADER).unwrap_or_default();
+    // A WebSocket of a browser sends no custom header: the simulator's takes it in the query
+    let query_token = (request.uri().path() == SIM_DEVICE_PATH)
+        .then(|| request.uri().query())
+        .flatten()
+        .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("token=")));
+    let given = header_str(headers, TOKEN_HEADER).or(query_token).unwrap_or_default();
     let mut response = if let Some(origin) = origin.as_ref().filter(|o| !config.allowed_origins.contains(o)) {
         Failure::new(
             StatusCode::FORBIDDEN,

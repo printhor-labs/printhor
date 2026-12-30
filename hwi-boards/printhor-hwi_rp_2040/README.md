@@ -64,7 +64,7 @@ the only free signal: it excludes the laser, which uses the same header.
 |------------------------|-------------------------------------------------------------------------------------------------|
 | Motion                 | X, Y, Z, E. Cartesian (Ender-3 defaults) or Core-XY (`with-motion-core-xy-kinematics`, Voron V0.2 defaults) |
 | TMC2209 (`with-trinamic`) | UART1 at 115200 baud (`TRINAMIC_UART_BAUD_RATE`), addresses X 0, Y 2, Z 1, E 3, Rsense 0.11 Ω; currents 580/580/580/650 mA (M907) |
-| End-stops              | X-STOP, Y-STOP, Z-STOP or the probe signal, E0-STOP (filament). Pulled up, triggered when high  |
+| End-stops              | X-STOP, Y-STOP, Z-STOP or the probe signal, E0-STOP (filament; without an extruder, the [control input](../../doc/GCODE_DIALECTS.md#control-inputs) of the CNC dialect). Pulled up, triggered when high  |
 | Probe (`with-probe`)   | BLTouch on the probe header: servo PWM at 50 Hz. Its signal is the Z end-stop (see below)       |
 | Heaters                | Hot-end (HE, TH0) and bed (HB, THB): 100 Hz PWM, NTC 100K B3950 with 4.7K pull-ups, 16× averaged ADC |
 | Fans                   | FAN1: layer fan (`with-fan-layer`, M106). FAN2: extra fan 1 (`with-fan-extra-1`, M106 P1)        |
@@ -133,8 +133,8 @@ stopped answering any command until a RESET. To clear the settings, store the de
 ## Profiles
 
 * `skr_pico_v1`: the motion stack (X, Y, Z and E, cartesian, chaining, arcs, Bézier curves) on
-  core 1 (`with-motion-core`), the TMC2209 drivers, the BLTouch, the settings, USB and the Raspberry
-  Pi UART.
+  core 1 (`with-motion-core`), the TMC2209 drivers, the BLTouch with the bed mesh
+  (`with-mesh-leveling`, `G29`), the settings, USB and the Raspberry Pi UART.
 * `skr_pico_v1_fdm`: `skr_pico_v1` plus the hot-end, the bed, the layer fan, the extra fan and the
   Marlin host protocol (`marlin-compat`).
 

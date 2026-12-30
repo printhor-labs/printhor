@@ -445,11 +445,7 @@ pub fn spec_from_info(catalog: &Catalog, info: &BuildInfo) -> Result<Imported, P
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn real_catalog() -> Catalog {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog")
-    }
+    use crate::test_support::real_catalog;
 
     /// The description of a build, as `tools/cicd_build_firmware.sh` writes it
     const TXT: &str = "\

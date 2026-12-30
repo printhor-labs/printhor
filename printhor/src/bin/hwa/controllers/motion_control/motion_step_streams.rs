@@ -334,7 +334,7 @@ fn run<W: Slot>(
             }
         }
     }
-    // After them: what is pending, one per tick (where the phase carries, at its start otherwise)
+    // After them: what is pending, one per tick (where the phase carries, or see [uncrossed])
     if tick >= carry {
         while remaining > 0 && tick < end && written + per_step <= cap {
             tick += 1;
@@ -344,7 +344,7 @@ fn run<W: Slot>(
             phase = p;
             let q = match carried {
                 true => fraction(p, r),
-                false => COUNTS_PER_TICK - 1,
+                false => uncrossed(tick, carry, remaining),
             };
             emit!((tick << COUNT_BITS).wrapping_sub(q));
         }
@@ -354,6 +354,15 @@ fn run<W: Slot>(
     lane.dda.remaining = remaining;
     lane.tick = tick;
     (written, first, last, nudged)
+}
+
+/// Where in `tick`, past the `carry` ones, a step whose phase did not cross is played (counts before
+/// its end), `remaining` pending with it. As [super::motion_step_plan::StepPlan::next_timed]: the
+/// last one, in the last tick of the window, is due as it ends (the rounding of the DDA left it
+/// short); those the window is behind with, at the start of the tick
+#[inline(always)]
+const fn uncrossed(tick: u32, carry: u32, remaining: u32) -> u32 {
+    if remaining == 1 && tick == carry + 1 { 0 } else { COUNTS_PER_TICK - 1 }
 }
 
 /// Runs a lane up to its first step, [PRIME_TICKS] ticks at most: the time of that step from the
@@ -367,7 +376,7 @@ fn prime(lane: &mut Lane, carry: u32) -> Option<u32> {
         lane.dda.phase = p;
         let q = match (carried, lane.tick > carry) {
             (true, _) => fraction(p, r),
-            (false, true) => COUNTS_PER_TICK - 1,
+            (false, true) => uncrossed(lane.tick, carry, lane.dda.remaining),
             (false, false) => continue,
         };
         let rel = (lane.tick << COUNT_BITS).wrapping_sub(q);
@@ -1202,7 +1211,7 @@ cfg_if::cfg_if! {
             "step-engine-dma: the step ticker only runs the watched plans (TICKER_STOPS_WHEN_IDLE)"
         );
         const _: () = assert!(
-            hwa::CoordSel::all_axis().bits() as u16 & !hwa::step_engine::MOTOR_BITS == 0,
+            hwa::CoordSel::all_axis().bits_u16() & !hwa::step_engine::MOTOR_BITS == 0,
             "step-engine-dma: the step streams drive the motors of E, X, Y and Z only"
         );
         const _: () = assert!(

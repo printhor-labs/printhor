@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::laser_tests::{APPROACH, LIFT, LaserMachine, LaserOffsets, NOZZLE_CLEARANCE, Z_SPEED, nozzle_too_low, s_word};
 use crate::print_tests::{
-    BED_RATE, CHAMBER_RATE, Common, Feature, HOT_END_RATE, Machine, Outcome, Part, Plan, Restore, Series, Writer, end, grid, off_commands,
-    park_commands, results, start, tab,
+    Common, Feature, Machine, Outcome, Part, Plan, Restore, Series, Writer, end, grid, off_commands, park_commands, results, start,
+    start_heat_s, tab,
 };
 use crate::settings::gcode_number;
 
@@ -243,6 +243,8 @@ fn build(
     // positions are those of its tip from then on), its focus on the top of the print
     w.comment("laser");
     w.retract();
+    // The end retraction while the hot-end is hot: nothing else is extruded
+    w.end_retract();
     w.z(top + APPROACH);
     w.cmd(off_commands(m, c)[0].clone());
     w.fan(0.0);
@@ -279,20 +281,18 @@ fn build(
     // The laser off with the heaters; a cancel selects the nozzle again before the head goes away
     let mut off = off_commands(m, c);
     off.push("M5".to_string());
-    let mut park = park_commands(m, c, height.max(top));
+    let mut park = park_commands(m, c, height.max(top), w.end_retraction());
     park.insert(park.len() - 1, format!("T{}", c.extruder));
     end(&mut w, None, restore, &off);
-    let bed = if m.hot_bed { (c.bed - 25.0).max(0.0) / BED_RATE } else { 0.0 };
-    let chamber = if m.chamber { (c.chamber - 25.0).max(0.0) / CHAMBER_RATE } else { 0.0 };
-    let heat_s = w.heat_s + bed.max(chamber) + (c.hot_end - 150.0).max(0.0) / HOT_END_RATE;
+    let heat_s = w.heat_s + start_heat_s(m, c, c.hot_end);
     // What it makes: the purge, the tab and the rectangles, then the cuts on them
     let mut drawn = std::mem::take(&mut w.parts);
     drawn.extend(corners.iter().enumerate().map(|(i, lo)| Part::Block { min: [lo[0], lo[1], 0.0], max: [lo[0] + RECT[0], lo[1] + RECT[1], top], result: Some(i) }));
     drawn.extend(parts);
     Ok(Plan {
-        gcode: w.gcode,
-        commands: w.commands,
-        print_s: w.time_s,
+        gcode: w.out.gcode,
+        commands: w.out.commands,
+        print_s: w.out.time_s,
         heat_s,
         filament_mm: w.filament,
         height: top,
@@ -328,8 +328,7 @@ mod tests {
     /// A printer of 220 × 220 × 220 mm with the laser as `T1`: its focus 30 mm right of the nozzle
     /// and 3 mm below it, a probe at the nozzle
     fn printer() -> (Machine, LaserMachine, LaserOffsets) {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../catalog/catalog.json");
-        let catalog = crate::Catalog::from_json(&std::fs::read_to_string(path).expect("catalog.json")).expect("a valid catalog");
+        let catalog = crate::test_support::real_catalog();
         let mut spec = crate::spec::BuildSpec::new("skr_pico_v1", "skr_pico_v1_fdm");
         spec.extra_features.push("with-laser-or-spindle".into());
         let r = spec.resolve(&catalog).unwrap();

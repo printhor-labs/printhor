@@ -5,7 +5,6 @@
 //! saved yet goes above the list, with the name to save it under. Each one tells its board and its
 //! purpose
 
-use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use studio_core::catalog::Catalog;
@@ -14,6 +13,7 @@ use wasm_bindgen::JsCast;
 
 use crate::app::use_studio;
 use crate::glue;
+use crate::ui::{HeaderDialogButton, Modal};
 
 /// What waits for a second click (a click elsewhere forgets it)
 #[derive(Clone, PartialEq)]
@@ -36,14 +36,9 @@ fn detail(catalog: Option<&Catalog>, spec: &BuildSpec) -> String {
     }
 }
 
-/// Downloads a configuration as a file (`<name>.printhor.json`), every value in it
+/// Downloads a configuration as a file (`<stem>.printhor.json`), every value in it
 fn export(catalog: Option<&Catalog>, spec: &BuildSpec) {
-    let json = match catalog {
-        Some(catalog) => spec.to_json_with_all_values(catalog),
-        None => spec.to_json(),
-    };
-    let name = if spec.name.is_empty() { &spec.board } else { &spec.name };
-    glue::download_text(&format!("{}.printhor.json", name.replace(' ', "-")), &json)
+    glue::download_text(&format!("{}.printhor.json", spec.file_stem()), &spec.export_json(catalog))
 }
 
 /// Focuses a text field once the page shows it (it may be rebuilt), its text selected or not
@@ -61,77 +56,26 @@ fn focus_field(id: String, select: bool) {
 /// The header button: the configurations, in a dialog
 #[component]
 pub fn ConfigsButton() -> impl IntoView {
-    let open = RwSignal::new(false);
-    let opener = NodeRef::<leptos::html::Button>::new();
     view! {
-        <button
-            class="btn btn-small configs-open"
+        <HeaderDialogButton
             id="configs-open"
-            node_ref=opener
-            aria-haspopup="dialog"
+            class="btn btn-small configs-open"
             title=t!(
                 "Your configurations, saved in this browser: pick the one to edit, rename it, save or discard its changes, duplicate, export or delete it"
             )
-            on:click=move |_| open.set(true)
-        >
-            // A narrow header shows the short label, to keep the buttons on one line
-            <span class="label-long">{t!("\u{2630} Configurations")}</span>
-            <span class="label-short">{t!("\u{2630} Saved")}</span>
-        </button>
-        // In the body, not in the header (see the import dialog)
-        <Show when=move || open.get()>
-            <Portal>
-                <ConfigsDialog open=open opener=opener />
-            </Portal>
-        </Show>
+            long=t!("\u{2630} Configurations")
+            short=t!("\u{2630} Saved")
+            dialog=|open| view! { <ConfigsDialog open=open /> }
+        />
     }
 }
 
 #[component]
-fn ConfigsDialog(open: RwSignal<bool>, opener: NodeRef<leptos::html::Button>) -> impl IntoView {
-    let dialog = NodeRef::<leptos::html::Div>::new();
-    // The focus goes into the dialog, and back to its button when it closes
-    Effect::new(move |_| {
-        if let Some(dialog) = dialog.get() {
-            let _ = dialog.focus();
-        }
-    });
-    let close = move || {
-        // A field being edited (the name, the description) is taken first: it loses the focus
-        if let Some(dialog) = dialog.get_untracked() {
-            let _ = dialog.focus();
-        }
-        open.set(false);
-        if let Some(button) = opener.get_untracked() {
-            let _ = button.focus();
-        }
-    };
+fn ConfigsDialog(open: RwSignal<bool>) -> impl IntoView {
     view! {
-        <div class="modal-backdrop" on:click=move |_| close()>
-            <div
-                class="modal panel configs-modal"
-                id="configs-dialog"
-                node_ref=dialog
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="configs-title"
-                tabindex="-1"
-                on:click=|ev| ev.stop_propagation()
-                on:keydown=move |ev| {
-                    if ev.key() == "Escape" {
-                        close();
-                    }
-                }
-            >
-                <div class="panel-head modal-head">
-                    <h2 id="configs-title">{t!("Configurations")}</h2>
-                    <button class="btn btn-small" aria-label=t!("Close") on:click=move |_| close()>"\u{2715}"</button>
-                </div>
-                <div class="panel-body configs-body">
-                    <Configs prefix="configs-dialog" />
-                </div>
-            </div>
-        </div>
+        <Modal name="configs" title=t!("Configurations") class="modal panel configs-modal" body="panel-body configs-body" on_close=move |_| open.set(false)>
+            <Configs prefix="configs-dialog" />
+        </Modal>
     }
 }
 

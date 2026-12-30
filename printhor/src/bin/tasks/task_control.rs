@@ -4,7 +4,7 @@ use crate::{hwa, processing};
 #[cfg(feature = "with-sd-card")]
 use crate::hwa::controllers::sd_card_controller::SDEntryType;
 // The timeout of a host channel reads the state of its parser
-#[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", feature = "with-serial-port-2"))]
+#[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2))]
 use async_gcode::AsyncParserState;
 use embassy_time::{Duration, TimeoutError};
 
@@ -24,16 +24,54 @@ cfg_if::cfg_if! {
 // Marlin hosts/displays only recognise `Error:` (capitalised, colon) as an error marker
 #[cfg(feature = "marlin-compat")]
 const ERR_PREFIX: &str = "Error:";
-#[cfg(not(feature = "marlin-compat"))]
+// With the GRBL replies, only the SD card writes use it (see `write_error`)
+#[cfg(all(not(feature = "marlin-compat"), any(not(grbl_replies), feature = "with-sd-card")))]
 const ERR_PREFIX: &str = "error;";
 #[cfg(feature = "marlin-compat")]
 const ERR_PARSER: &str = "Error:ParserError\n";
-#[cfg(not(feature = "marlin-compat"))]
+#[cfg(not(any(feature = "marlin-compat", grbl_replies)))]
 const ERR_PARSER: &str = "error; (ParserError)\n";
+#[cfg(grbl_replies)]
+const ERR_PARSER: &str = "[MSG:ParserError]\n";
 #[cfg(feature = "marlin-compat")]
 const ERR_INTERNAL: &str = "Error:Internal error\n";
-#[cfg(not(feature = "marlin-compat"))]
+#[cfg(not(any(feature = "marlin-compat", grbl_replies)))]
 const ERR_INTERNAL: &str = "error; Internal error\n";
+#[cfg(grbl_replies)]
+const ERR_INTERNAL: &str = "[MSG:Internal error]\n";
+
+/// A line with more than one command
+#[cfg(feature = "marlin-compat")]
+const ERR_MULTIPLE_COMMANDS: &str = "Error:Several commands in a line (not implemented): none executed\n";
+#[cfg(not(any(feature = "marlin-compat", grbl_replies)))]
+const ERR_MULTIPLE_COMMANDS: &str = "error; Several commands in a line (NotImplemented): none executed\n";
+#[cfg(grbl_replies)]
+const ERR_MULTIPLE_COMMANDS: &str = "[MSG:Several commands in a line: none executed]\n";
+
+/// The answer of a failed command, after the lines that say why: `ok`, so that the hosts
+/// (OctoPrint, Pronterface...) do not stall. With the GRBL replies (`cfg(grbl_replies)`), the GRBL
+/// answer `error:<code>` instead (`$code`, a GRBL error code, see `processing::grbl::error`): a
+/// GRBL host would take an `ok` for the answer of the next line. A macro: without the GRBL replies,
+/// the `write_ok` alone (no future of its own, no flash)
+macro_rules! answer_failure {
+    ($processor:expr, $channel:expr, $code:expr) => {{
+        #[cfg(not(grbl_replies))]
+        $processor.write_ok($channel).await;
+        #[cfg(grbl_replies)]
+        write_grbl_error(&$processor, $channel, $code).await;
+    }};
+}
+
+/// The GRBL answer of a failed command, `error:<code>` (see [answer_failure])
+#[cfg(grbl_replies)]
+async fn write_grbl_error(processor: &processing::GCodeProcessor, channel: hwa::CommChannel, code: u8) {
+    // `error:<code>\n` (GRBL codes are below 100)
+    let mut s = processing::LineBuf::<9>::new();
+    s.push_str("error:");
+    s.push_u32(code as u32);
+    s.push_str("\n");
+    processor.write(channel, s.as_str()).await;
+}
 
 /// Answers a line that could not be parsed: the host resends it when it numbers its lines
 async fn report_parse_error(
@@ -46,7 +84,7 @@ async fn report_parse_error(
         let s = processing::LineBuf::<32>::from_fmt(format_args!("Resend: {}\n", last_line.wrapping_add(1)));
         processor.write(channel, s.as_str()).await;
     }
-    processor.write_ok(channel).await;
+    answer_failure!(processor, channel, processing::grbl::error::EXPECTED_COMMAND_LETTER);
 }
 
 /// Answers a line with a wrong checksum as Marlin: the host resends the line after the last one
@@ -87,7 +125,7 @@ impl StreamStartFilter {
             hwa::CommChannel::SerialUsb => 1 << 0,
             #[cfg(feature = "with-serial-port-1")]
             hwa::CommChannel::SerialPort1 => 1 << 1,
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             hwa::CommChannel::SerialPort2 => 1 << 2,
             hwa::CommChannel::Internal => 1 << 3,
             hwa::CommChannel::Sink => 1 << 4,
@@ -232,7 +270,7 @@ pub async fn task_control(
     #[cfg(any(
         feature = "with-serial-usb",
         feature = "with-serial-port-1",
-        feature = "with-serial-port-2"
+        host_port_2
     ))]
     let mut subscriber = processor.event_bus.clone().subscriber().await;
 
@@ -250,12 +288,34 @@ pub async fn task_control(
     let mut stash = Stash::new();
     let mut read_ahead = None;
 
+    #[cfg(feature = "dialect-rs274ngc")]
+    processing::grbl::STARTUP.signal(());
+
     // The task loop
     loop {
+        #[cfg(feature = "dialect-rs274ngc")]
+        if processing::grbl::STARTUP.try_take().is_some() {
+            processor.run_startup_lines().await;
+        }
         let next = match (stash.take(), read_ahead.take()) {
             (Some(next), _) => Ok(next),
             (None, Some(next)) => next,
+            #[cfg(not(feature = "dialect-rs274ngc"))]
             (None, None) => do_with_timeout(Duration::from_secs(30), gcode_input_stream.next_gcode()).await,
+            // A reset out of the lines (its input) brings the startup lines
+            #[cfg(feature = "dialect-rs274ngc")]
+            (None, None) => {
+                use embassy_futures::select::{Either, select};
+                let next = select(gcode_input_stream.next_gcode(), processing::grbl::STARTUP.wait());
+                match do_with_timeout(Duration::from_secs(30), next).await {
+                    Ok(Either::First(next)) => Ok(next),
+                    Ok(Either::Second(())) => {
+                        processing::grbl::STARTUP.signal(());
+                        continue;
+                    }
+                    Err(e) => Err(e),
+                }
+            }
         };
         let input = match next {
             Err(e) => Err(e),
@@ -292,7 +352,7 @@ pub async fn task_control(
                     }
                 }
                 cfg_if::cfg_if! {
-                    if #[cfg(feature = "with-serial-port-2")] {
+                    if #[cfg(host_port_2)] {
                         manage_timeout(&mut processor, &mut subscriber, &mut gcode_input_stream,
                             hwa::CommChannel::SerialPort2).await;
                     }
@@ -300,7 +360,7 @@ pub async fn task_control(
                 #[cfg(test)]
                 if crate::tasks::task_integration::INTEGRATION_STATUS.signaled() {
                     hwa::info!("[task_control] Ending gracefully");
-                    return ();
+                    return ;
                 }
             }
             Ok((Err(processing::GCodeLineParserError::ParseError(_ln, _why)), channel))
@@ -336,16 +396,31 @@ pub async fn task_control(
                 hwa::error!("GCode {} (NotImplemented)", _gcode_name.as_str());
                 #[cfg(feature = "marlin-compat")]
                 let s = crate::processing::LineBuf::<192>::from_fmt(format_args!("echo:Unknown command: \"{}\"\n", _gcode_name));
-                #[cfg(not(feature = "marlin-compat"))]
+                #[cfg(not(any(feature = "marlin-compat", grbl_replies)))]
                 let s = crate::processing::LineBuf::<192>::from_fmt(format_args!("error; {} (NotImplemented)\n", _gcode_name));
+                #[cfg(grbl_replies)]
+                let s = crate::processing::LineBuf::<192>::from_fmt(format_args!("[MSG:Unknown command: {}]\n", _gcode_name));
                 processor.write(channel, s.as_str()).await;
-                processor.write_ok(channel).await;
+                answer_failure!(processor, channel, processing::grbl::error::UNSUPPORTED_GCODE);
+            }
+            // Several commands in a line: none runs (see `GCodeLineParserError::MultipleCommands`)
+            Ok((Err(processing::GCodeLineParserError::MultipleCommands(_ln)), channel)) => {
+                stream_start.start(channel);
+                hwa::warn!("[{:?}] Several commands in a line: refused", channel);
+                processor.write(channel, ERR_MULTIPLE_COMMANDS).await;
+                answer_failure!(processor, channel, processing::grbl::error::UNSUPPORTED_GCODE);
+            }
+            // Only the programs of the SD card can be gone back in
+            #[cfg(feature = "with-gcode-params")]
+            Ok((Err(processing::GCodeLineParserError::Flow(_ln, _code)), channel)) => {
+                stream_start.start(channel);
+                answer_failure!(processor, channel, _code);
             }
             Ok((Err(processing::GCodeLineParserError::FatalError), channel)) => {
                 hwa::error!("[{:?}] GCode N/A (Internal error)", channel);
                 let s = ERR_INTERNAL;
                 processor.write(channel, s).await;
-                processor.write_ok(channel).await;
+                answer_failure!(processor, channel, processing::grbl::error::UNSUPPORTED_GCODE);
             }
             Ok((Err(processing::GCodeLineParserError::EOF), _channel)) => {
                 hwa::warn!("{:?} Got EOF", _channel);
@@ -372,6 +447,10 @@ pub async fn task_control(
             }
             Ok((Ok(gc), channel)) => {
                 stream_start.start(channel);
+                #[cfg(feature = "with-gcode-params")]
+                if let Some(message) = gcode_input_stream.take_message(channel).await {
+                    processor.write(channel, message.as_str()).await;
+                }
                 hwa::debug!("{:?} got {:?}", channel, gc);
                 // Pinned here, in place: moved into [execute_reading] it would be kept twice in its
                 // future (its argument and its pinned copy, ~2 KB each on the SKR)
@@ -388,7 +467,7 @@ pub async fn task_control(
                     .await;
                     report(response, &gc, channel, &mut processor).await;
                 });
-                read_ahead = execute_reading(work, &mut stopper, &mut gcode_input_stream, &mut stash).await;
+                read_ahead = execute_reading(work, &mut stopper, &mut gcode_input_stream, &mut stash, channel).await;
             }
         }
     }
@@ -397,11 +476,11 @@ pub async fn task_control(
 /// The host channels (with a port)
 const HOST_CHANNELS: usize = cfg!(feature = "with-serial-usb") as usize
     + cfg!(feature = "with-serial-port-1") as usize
-    + cfg!(feature = "with-serial-port-2") as usize;
+    + cfg!(host_port_2) as usize;
 
-/// The lines read while a command ran (see [execute_reading]), one per host channel at most: its
-/// host sends the next one after the `ok`. Executed after it, in turn; meanwhile, their channel is
-/// read no further
+/// The lines read while a command ran (see [execute_reading]), one per host channel at most.
+/// Executed after it, in turn; meanwhile, of their channel only the real-time commands are read, with
+/// the CNC dialect (see `processing::GCodeMultiplexedInputStream::next_gcode_except`)
 struct Stash {
     lines: [Option<(processing::InputEvent, hwa::CommChannel)>; HOST_CHANNELS],
 }
@@ -420,7 +499,7 @@ impl Stash {
             hwa::CommChannel::SerialUsb => Some(0),
             #[cfg(feature = "with-serial-port-1")]
             hwa::CommChannel::SerialPort1 => Some(cfg!(feature = "with-serial-usb") as usize),
-            #[cfg(feature = "with-serial-port-2")]
+            #[cfg(host_port_2)]
             hwa::CommChannel::SerialPort2 => {
                 Some(cfg!(feature = "with-serial-usb") as usize + cfg!(feature = "with-serial-port-1") as usize)
             }
@@ -447,6 +526,13 @@ impl Stash {
         }
     }
 
+    #[cfg(feature = "dialect-rs274ngc")]
+    fn drop_line(&mut self, channel: hwa::CommChannel) {
+        if let Some(slot) = Self::slot(channel).and_then(|k| self.lines.get_mut(k)) {
+            *slot = None;
+        }
+    }
+
     /// The next line waiting, if any
     fn take(&mut self) -> Option<(processing::InputEvent, hwa::CommChannel)> {
         self.lines.iter_mut().find_map(Option::take)
@@ -468,22 +554,51 @@ async fn execute_reading(
     stopper: &mut processing::GCodeProcessor,
     input: &mut processing::GCodeMultiplexedInputStream,
     stash: &mut Stash,
+    channel: hwa::CommChannel,
 ) -> Option<Result<(processing::InputEvent, hwa::CommChannel), TimeoutError>> {
     use embassy_futures::select::{Either, select};
+    let busy = processing::GCodeMultiplexedInputStream::channel_bit(channel);
+    #[cfg(feature = "dialect-rs274ngc")]
+    processing::TURN.reset();
     loop {
-        let mut reader = core::pin::pin!(input.next_gcode_except(stash.held()));
+        let mut reader = core::pin::pin!(input.next_gcode_except(stash.held(), busy));
         match select(work.as_mut(), reader.as_mut()).await {
             Either::First(()) => {
                 if !stash.is_empty() {
                     return None;
                 }
+                #[cfg(feature = "dialect-rs274ngc")]
+                processing::TURN.signal(());
                 return Some(do_with_timeout(Duration::from_secs(30), reader).await);
             }
             Either::Second((processing::InputEvent::GCode(Ok(gc)), channel)) => {
                 match &gc.value {
-                    processing::GCodeValue::M112 => stopper.emergency_stop("Emergency stop (M112)").await,
+                    processing::GCodeValue::M112 => {
+                        stopper.emergency_stop(processing::HaltReason::EmergencyStop).await;
+                        // The replies held behind a deferred one go out: halted, it may never
+                        // be answered (a heating wait)
+                        #[cfg(grbl_replies)]
+                        processing::grbl::replies::release(stopper).await;
+                    }
                     #[cfg(feature = "with-motion")]
                     processing::GCodeValue::M410 => stopper.quick_stop().await,
+                    // The GRBL status report, at once (as GRBL answers it), without `ok`
+                    #[cfg(feature = "grbl-compat")]
+                    processing::GCodeValue::Status => {
+                        stopper.grbl_status(channel).await;
+                        continue;
+                    }
+                    // The other GRBL real-time commands: at once, never answered
+                    #[cfg(feature = "grbl-compat")]
+                    processing::GCodeValue::RealTime(byte) => {
+                        // The soft reset drops the lines not run yet, as GRBL
+                        #[cfg(feature = "dialect-rs274ngc")]
+                        if *byte == 0x18 && processing::rs274::enabled(channel) {
+                            stash.drop_line(channel);
+                        }
+                        stopper.grbl_real_time(channel, *byte).await;
+                        continue;
+                    }
                     _ => {
                         stash.put((processing::InputEvent::GCode(Ok(gc)), channel));
                         continue;
@@ -499,7 +614,7 @@ async fn execute_reading(
 /// The parser state as its derived `Debug` writes it (`Start(true)`, `Segment`...), without it: the
 /// generic tuple formatting it needs (`debug_tuple` and its pad adapter) is ~0.8 KB on the
 /// Cortex-M0+, only for this message
-#[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", feature = "with-serial-port-2"))]
+#[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2))]
 fn parser_state_name(state: AsyncParserState) -> &'static str {
     match state {
         AsyncParserState::Start(true) => "Start(true)",
@@ -515,7 +630,7 @@ fn parser_state_name(state: AsyncParserState) -> &'static str {
 
 /// A host channel silent for too long: a parser left halfway (a line cut short) is reset, and the
 /// host told (`err`)
-#[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", feature = "with-serial-port-2"))]
+#[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2))]
 async fn manage_timeout<M>(
     processor: &mut processing::GCodeProcessor,
     subscriber: &mut hwa::EventBusSubscriber<'static, M>,
@@ -551,15 +666,15 @@ async fn manage_timeout<M>(
             // Heap-free (truncated when too long)
             use core::fmt::Write;
             let mut z3 = processing::LineBuf::<192>::new();
-            let _ = write!(z3, "echo: EventBus status: {:?}\n", subscriber.get_status().await);
+            let _ = writeln!(z3, "echo: EventBus status: {:?}", subscriber.get_status().await);
             processor
                 .write(hwa::CommChannel::Internal, z3.as_str())
                 .await;
 
             let mut z = processing::LineBuf::<192>::new();
-            let _ = write!(
+            let _ = writeln!(
                 z,
-                "echo: Will reset channel: {:?} state was: {}\n",
+                "echo: Will reset channel: {:?} state was: {}",
                 comm_channel,
                 parser_state_name(current_parser_state)
             );
@@ -590,21 +705,27 @@ pub async fn execute(
     #[cfg(feature = "with-print-job")]
     _printer_controller: &mut hwa::controllers::PrinterController,
 ) -> processing::CodeExecutionResult {
+    #[cfg(all(feature = "with-print-job", feature = "with-gcode-params"))]
+    if let Some(done) =
+        crate::tasks::task_print_job::macros::execute(processor, channel, gc, _card_controller, _printer_controller).await
+    {
+        return done;
+    }
     match &gc.value {
         processing::GCodeValue::Nop => {
             hwa::error!("Go Nop");
             // Should not happen
             Err(processing::CodeExecutionFailure::ERR)
         }
+        // The GRBL status report: answered without `ok`
         #[cfg(feature = "grbl-compat")]
         processing::GCodeValue::Status => {
-            // TODO provide GRBL compatibility status
-            processor
-                .write(
-                    channel,
-                    "<Idle|MPos:0.000,0.000,0.000|Pn:XP|FS:0,0|WCO:0.000,0.000,0.000>\n",
-                )
-                .await;
+            processor.grbl_status(channel).await;
+            Ok(processing::CodeExecutionSuccess::CONSUMED)
+        }
+        #[cfg(feature = "grbl-compat")]
+        processing::GCodeValue::RealTime(byte) => {
+            processor.grbl_real_time(channel, *byte).await;
             Ok(processing::CodeExecutionSuccess::CONSUMED)
         }
         #[cfg(all(feature = "with-sd-card", feature = "with-print-job"))]
@@ -702,11 +823,7 @@ pub async fn execute(
                     // Not printing any more from now on (M27/M73 reports), even before the print
                     // job task closes the file
                     hwa::controllers::JOB_PROGRESS.clear();
-                    #[cfg(feature = "with-motion")]
-                    processor.quick_stop().await;
-                    processor.shutdown_heaters().await;
-                    #[cfg(feature = "with-fan-layer")]
-                    processor.fan_layer.lock().await.set_power(0);
+                    processor.stop_print().await;
                     processor.write(channel, "echo: Print job aborted\n").await;
                     Ok(processing::CodeExecutionSuccess::OK)
                 }
@@ -782,6 +899,23 @@ pub async fn execute(
             }
             Ok(processing::CodeExecutionSuccess::OK)
         }
+        #[cfg(all(feature = "with-print-job", feature = "dialect-rs274ngc"))]
+        processing::GCodeValue::GRBLCmd(processing::grbl::GrblCmd::StartLine(Some(line))) => {
+            let status = _printer_controller.status().await;
+            let selected = matches!(status, hwa::controllers::PrinterControllerStatus::Paused(_));
+            if !processing::cnc_dialect()
+                || !selected
+                || !crate::tasks::task_print_job::from_line::set(_printer_controller.selection(), *line)
+            {
+                return Err(processing::CodeExecutionFailure::Grbl(processing::grbl::error::NOT_IDLE));
+            }
+            Ok(processing::CodeExecutionSuccess::OK)
+        }
+        // Halted: refused, as any job of a host (it would start at M999)
+        #[cfg(feature = "with-print-job")]
+        processing::GCodeValue::M24 if processor.event_bus.has_flags(hwa::EventFlags::SYS_ALARM).await => {
+            Err(processor.refuse_halted(channel).await)
+        }
         #[cfg(feature = "with-print-job")]
         processing::GCodeValue::M24 => {
             match _printer_controller
@@ -828,8 +962,15 @@ pub async fn execute(
                 }
             }
         }
+        // A print of a host cancelled (`M118 A1 action:cancel`): a BTT TFT that aborts a print of
+        // its own media sends it, and only stops sending the file. Stopped here too, as `M524`,
+        // then echoed as any `M118`
+        processing::GCodeValue::M118(Some(msg)) if processing::EchoWords::parse(msg).is_cancel() => {
+            processor.stop_print().await;
+            processor.execute(channel, gc, false).await
+        }
         // Otherwise... delegate
-        _ => processor.execute(channel, &gc, false).await,
+        _ => processor.execute(channel, gc, false).await,
     }
 }
 
@@ -979,6 +1120,9 @@ async fn report(
             }
         }
         Ok(processing::CodeExecutionSuccess::DEFERRED(_)) => {
+            // Its answer comes later: the answers of the next lines are held behind it
+            #[cfg(grbl_replies)]
+            processing::grbl::replies::deferred(channel, gc.order_num);
             #[cfg(feature = "trace-commands")]
             {
                 hwa::debug!("Control not sending (deferred)");
@@ -994,9 +1138,12 @@ async fn report(
             }
         }
         Err(_e) => {
-            write_error(processor, channel, gc, &_e).await;
-            // Every command gets an `ok`, so that hosts (OctoPrint, Pronterface...) do not stall
-            processor.write_ok(channel).await;
+            // A refusal of the alarm mode said why already (with the reason of the halt): no
+            // `Error:` line for each (a BTT TFT pops each one up with an error beep)
+            if _e != processing::CodeExecutionFailure::Halted {
+                write_error(processor, channel, gc, &_e).await;
+            }
+            answer_failure!(processor, channel, processing::grbl::error_code(&_e));
         }
     }
 }
@@ -1022,9 +1169,12 @@ async fn refuse_after_init_failure(
     report(Err(processing::CodeExecutionFailure::InitFailure), gc, channel, processor).await;
 }
 
-/// Reports the failure of a command (without its `ok`), as a single write: the line is never
-/// interleaved with the writes of another task (with `with-motion-core`, a pipelined move fails on
-/// the motion core, after its `ok`, see `tasks::task_motion_core`)
+/// Reports the failure of a command (without its answer, see [answer_failure]), as a single write:
+/// the line is never interleaved with the writes of another task (with `with-motion-core`, a
+/// pipelined move fails on the motion core, after its `ok`, see `tasks::task_motion_core`).
+///
+/// With the GRBL replies (`cfg(grbl_replies)`), a message (`[MSG:...]`), none for a GRBL refusal:
+/// its code says why
 pub(crate) async fn write_error(
     processor: &mut processing::GCodeProcessor,
     channel: hwa::CommChannel,
@@ -1036,7 +1186,16 @@ pub(crate) async fn write_error(
     // heap. The report is truncated when too long (but always ends the line)
     use core::fmt::Write;
     let mut s = processing::LineBuf::<192>::new();
+    #[cfg(not(grbl_replies))]
     let _ = write!(s, "{} {} ({:?})", ERR_PREFIX, gc, _e);
+    #[cfg(grbl_replies)]
+    if !matches!(_e, processing::CodeExecutionFailure::Grbl(_)) {
+        let _ = write!(s, "[MSG:{} ({:?})]", gc.value.as_ref(), _e);
+    }
+    #[cfg(grbl_replies)]
+    if s.as_str().is_empty() {
+        return;
+    }
     let mut line = processing::LineBuf::<193>::new();
     line.push_str(s.as_str());
     line.push_str("\n");

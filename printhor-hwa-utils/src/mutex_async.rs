@@ -158,7 +158,7 @@ where
 {
     type Target = AsyncMutex<M, D>;
     fn deref(&self) -> &Self::Target {
-        &self.mutex
+        self.mutex
     }
 }
 
@@ -224,7 +224,7 @@ where
 {
     type Target = AsyncMutex<M, D>;
     fn deref(&self) -> &Self::Target {
-        &self.mutex
+        self.mutex
     }
 }
 
@@ -237,11 +237,9 @@ where
     type AsyncMutexType = M;
     type Resource = D;
 
-    fn retain(&self) -> impl core::future::Future<Output = Result<(), ()>> {
-        async {
-            self.holder.set(self.mutex.lock().await);
-            Ok(())
-        }
+    async fn retain(&self) -> Result<(), ()> {
+        self.holder.set(self.mutex.lock().await);
+        Ok(())
     }
 
     fn release(&self) -> Result<(), ()> {
@@ -416,9 +414,15 @@ mod test {
 
         let other_controller = controller.clone();
 
-        let _c = other_controller.apply_or_error(|_d| Ok(_d.do_nothing()), ());
+        let _c = other_controller.apply_or_error(|_d| {
+            let _: () = _d.do_nothing();
+            Ok(())
+        }, ());
 
-        let _c2 = controller.apply_or_error(|_d| Ok(_d.do_nothing()), ());
+        let _c2 = controller.apply_or_error(|_d| {
+            let _: () = _d.do_nothing();
+            Ok(())
+        }, ());
 
         let strategy = other_controller.deref();
         let _other_strategy = strategy.clone();

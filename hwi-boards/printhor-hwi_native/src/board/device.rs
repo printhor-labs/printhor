@@ -27,7 +27,11 @@ cfg_if::cfg_if! {
     }
 }
 cfg_if::cfg_if! {
-    if #[cfg(feature = "with-serial-port-2")] {
+    if #[cfg(feature = "with-spindle-vfd")] {
+        pub type SerialPort2Device = board::mocked_peripherals::mocked_vfd::MockedVfd;
+        pub type SerialPort2Rx = board::mocked_peripherals::mocked_vfd::MockedVfdRx;
+        pub type SerialPort2Tx = board::mocked_peripherals::mocked_vfd::MockedVfdTx;
+    } else if #[cfg(feature = "with-serial-port-2")] {
         pub type SerialPort2Device = board::mocked_peripherals::MockedUartSink;
         pub type SerialPort2Rx = board::mocked_peripherals::MockedUartSinkRxInputStream;
         pub type SerialPort2Tx = board::mocked_peripherals::MockedUartSinkTx;
@@ -326,6 +330,18 @@ impl hwa::traits::StepActuatorTrait for StepActuator {
         if _channels.contains(hwa::CoordSel::E) {
             self.e_step_pin.set_low();
         }
+    }
+
+    fn set_spindle(&mut self, on: bool, reversed: bool) {
+        simulation::set_spindle(on, reversed);
+    }
+
+    fn spindle_reversible(&self) -> bool {
+        true
+    }
+
+    fn control_inputs(&mut self) -> hwa::traits::ControlInputs {
+        hwa::traits::ControlInputs { wired: 0b111111, active: simulation::control_inputs() }
     }
 
     #[cfg(feature = "with-endstops")]

@@ -271,6 +271,9 @@ pub struct TrinamicController {
     /// unknown or taken from its `VREF` pin. [TrinamicController::apply_currents] writes only what
     /// changes
     applied: [Option<CurrentScale>; 4],
+    /// The drivers a configuration found reset since they were configured before (`GSTAT.reset`
+    /// or `uv_cp`, read before it clears them): see [TrinamicController::take_resets]
+    resets: CoordSel,
 }
 impl TrinamicController {
     pub const fn new(
@@ -281,6 +284,7 @@ impl TrinamicController {
             uart,
             motion_config,
             applied: [None; 4],
+            resets: CoordSel::empty(),
         }
     }
 
@@ -310,7 +314,7 @@ impl TrinamicController {
             let micro_steps = micro_steps_setting
                 .get_coord(axis)
                 .ok_or(TrinamicError::BadSettings)?;
-            if Self::init_channel(&mut self.uart, axis, address, micro_steps, currents.get_coord(axis))
+            if Self::init_channel(&mut self.uart, axis, address, micro_steps, currents.get_coord(axis), &mut self.resets)
                 .await
                 .is_err()
             {
@@ -325,7 +329,7 @@ impl TrinamicController {
             let micro_steps = micro_steps_setting.get_coord(CoordSel::E).ok_or(TrinamicError::BadSettings)?;
             for index in 1..hwa::NUM_EXTRUDERS as u8 {
                 let configured = self.uart.select_extruder_driver(index).is_ok()
-                    && Self::init_channel(&mut self.uart, CoordSel::E, address, micro_steps, currents.get_coord(CoordSel::E))
+                    && Self::init_channel(&mut self.uart, CoordSel::E, address, micro_steps, currents.get_coord(CoordSel::E), &mut self.resets)
                         .await
                         .is_ok();
                 if !configured {
@@ -349,6 +353,17 @@ impl TrinamicController {
             hwa::debug!("[TrinamicController] returning OK");
             Ok(())
         }
+    }
+
+    /// The drivers the configurations ([TrinamicController::init]) found reset since they were
+    /// configured before, and forgets them: a supply dip, the supply off and on (the driver stops
+    /// answering meanwhile), or a reset the health check found ([TrinamicController::check]).
+    /// Unpowered meanwhile, their motors turned freely, so where they are is not known any more.
+    /// At power-on every driver is found reset. Kept also when a configuration fails or is
+    /// interrupted (its future dropped): the flags it read are cleared already. Only when
+    /// [TrinamicController::can_read]
+    pub fn take_resets(&mut self) -> CoordSel {
+        core::mem::replace(&mut self.resets, CoordSel::empty())
     }
 
     /// Whether the drivers can be read ([TrinamicController::check] is possible). Not when the
@@ -535,6 +550,7 @@ impl TrinamicController {
         address: u8,
         configured_micro_steps: u16,
         current_ma: Option<u16>,
+        resets: &mut CoordSel,
     ) -> Result<(), ()> {
         use hwa::traits::TrinamicUartTrait;
         uart.select_stepper_of_axis(channel)?;
@@ -553,7 +569,8 @@ impl TrinamicController {
             let intpol = interpolates(channel);
             let mut result = Err(TrinamicError::Timeout);
             for _attempt in 1..=INIT_ATTEMPTS {
-                result = Self::init_stepper(uart, address, micro_steps_tmc_power_of_two, intpol, current).await;
+                result =
+                    Self::init_stepper(uart, address, micro_steps_tmc_power_of_two, intpol, current, (channel, &mut *resets)).await;
                 if result.is_ok() {
                     break;
                 }
@@ -601,9 +618,19 @@ impl TrinamicController {
         micro_steps_pow_of_2: u32,
         intpol: bool,
         current: Option<CurrentScale>,
+        (axis, resets): (CoordSel, &mut CoordSel),
     ) -> Result<(), TrinamicError> {
         #[cfg(feature = "trace-commands")]
         hwa::info!("[TrinamicController] configuring the driver on addr {}", addr);
+        // Reset since it was configured (see [TrinamicController::take_resets]): read before the
+        // configuration clears it, and kept at once (a later failure of this attempt, or its
+        // future dropped, would lose it: the next attempt reads it cleared)
+        if TMC_INIT_VERIFY {
+            let gstat = tmc2209::reg::GSTAT::from(Self::read_raw(uart, addr, tmc2209::reg::Address::GSTAT).await?);
+            if gstat.reset() || gstat.uv_cp() {
+                resets.set(axis, true);
+            }
+        }
         // In a block of its own: the writes do not take room in the future (RAM) beyond them
         // (e.g. along the read below)
         {
@@ -650,6 +677,7 @@ impl TrinamicController {
     ///
     /// An `async move` block rather than an `async fn`: the arguments are kept once in the future
     /// (an `async fn` keeps them twice), which is kept along the writes (RAM, in the task)
+    #[allow(clippy::manual_async_fn, reason = "an async fn keeps its arguments twice")]
     fn write_registers<'a>(
         uart: &'a mut hwa::types::TrinamicUart,
         slave_addr: u8,
@@ -741,6 +769,7 @@ impl TrinamicController {
     }
 
     /// Writes the datagram `bytes`. An `async move` block (see [Self::write_registers])
+    #[allow(clippy::manual_async_fn, reason = "an async fn keeps its arguments twice")]
     pub fn raw_write<'a>(
         uart: &'a mut hwa::types::TrinamicUart,
         bytes: &'a [u8],
@@ -752,7 +781,7 @@ impl TrinamicController {
             uart.write(bytes)
                 .await
                 .map_err(|_| TrinamicError::WriteError)?;
-            let _ = uart.flush().await.map_err(|_| TrinamicError::WriteError)?;
+            uart.flush().await.map_err(|_| TrinamicError::WriteError)?;
             Ok(())
         }
     }
@@ -805,8 +834,8 @@ mod tests {
         cfg.apply_defaults();
         let mut tmc = TrinamicController::new(hwa::types::TrinamicUart::new(), cfg.clone());
         tmc.init().await.expect("the simulated drivers are configured");
-        let mut expected = [(580u16, 4u8), (580, 0), (600, 1), (1200, 2), (580, 2), (430, 1)].into_iter();
-        while let Some((ma, writes)) = expected.next() {
+        let expected = [(580u16, 4u8), (580, 0), (600, 1), (1200, 2), (580, 2), (430, 1)].into_iter();
+        for (ma, writes) in expected {
             cfg.update_motor_current_ma(&hwa::math::TVector::new().with_coord(CoordSel::X, Some(ma)));
             let before = x_writes(&mut tmc).await;
             tmc.apply_currents(CoordSel::X).await.expect("applied");

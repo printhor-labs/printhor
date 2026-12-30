@@ -168,7 +168,7 @@ impl PlotLayout {
         let max_ticks = ((self.plot_height_pt() / 18.0) as usize).max(2);
         let span = (hi - lo).abs();
         panel.set_y_range(Fix(lo), Fix(hi));
-        if !(span > 0.0) {
+        if span.is_nan() || span <= 0.0 {
             return;
         }
         let magnitude = 10f64.powf((span / max_ticks as f64).log10().floor());

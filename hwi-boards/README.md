@@ -19,11 +19,13 @@ One HWI (hardware interface) crate per supported board, each implementing the co
 | Crate                                                                                | Board                                   | Status            |
 |--------------------------------------------------------------------------------------|-----------------------------------------|-------------------|
 | [printhor-hwi_native](printhor-hwi_native/README.md)                                 | Native simulator                        | Functional        |
+| [printhor-hwi_wasm](printhor-hwi_wasm/README.md)                                     | Browser simulator (WebAssembly)         | Functional        |
 | [printhor-hwi_skr_mini_e3](printhor-hwi_skr_mini_e3/README.md)                       | SKR Mini E3 V3.0                        | Functional        |
 | [printhor-hwi_mks_robin_nano](printhor-hwi_mks_robin_nano/README.md)                 | MKS Robin Nano v3.1                     | Testing           |
 | [printhor-hwi_mks_robin_nano](printhor-hwi_mks_robin_nano/README.md#mks-robin-nano-v12) | MKS Robin Nano v1.2                   | Incubation        |
 | [printhor-hwi_nucleo_64_arduino_cnc_hat](printhor-hwi_nucleo_64_arduino_cnc_hat/README.md) | Nucleo-f410rb/l476rg + Arduino CNC Hat v3 | Functional        |
 | [printhor-hwi_rp_2040](printhor-hwi_rp_2040/README.md)                               | Raspberry Pi RP2040                     | Draft             |
+| [printhor-hwi_odyssey](printhor-hwi_odyssey/README.md)                               | Seeed ODYSSEY-STM32MP135D (bare metal)  | Incubation        |
 | [printhor-hwi_esp32](printhor-hwi_esp32/README.md)                                   | ESP32-S3-WROOM                          | Naïve Skeleton    |
 
 `printhor-hwi_boilerplate` is a starting point for new boards.

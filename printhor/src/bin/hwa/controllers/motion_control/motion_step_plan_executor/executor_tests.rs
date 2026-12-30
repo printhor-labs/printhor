@@ -322,7 +322,7 @@ fn tool_actions_are_applied_in_queue_order() {
         StepPlan::marker(
             1,
             ToolActions {
-                cutter: Some(CutterState::Clockwise(40)),
+                cutter: Some(CutterState::Clockwise(400)),
                 coolant_mist: Some(hwa::controllers::Switch::On),
                 ..ToolActions::NONE
             },
@@ -397,7 +397,7 @@ fn the_rest_of_a_watched_move_is_dropped_once_its_endstop_triggered() {
 #[test]
 fn pushed_tool_actions_are_queued_as_a_marker() {
     let timer = SoftTimer::new();
-    let laser = ToolActions { cutter: Some(CutterState::Clockwise(100)), ..ToolActions::NONE };
+    let laser = ToolActions { cutter: Some(CutterState::Clockwise(1000)), ..ToolActions::NONE };
     let (_, waker) = counting_waker();
     let mut cx = Context::from_waker(&waker);
     let mut push = core::pin::pin!(timer.push_tools(7, laser));
@@ -419,7 +419,7 @@ fn pushed_tool_actions_are_queued_as_a_marker() {
 #[test]
 fn the_constant_laser_power_is_off_only_during_the_rapids() {
     let timer = SoftTimer::new();
-    timer.apply_tools_now(&ToolActions { cutter: Some(CutterState::Clockwise(80)), ..ToolActions::NONE });
+    timer.apply_tools_now(&ToolActions { cutter: Some(CutterState::Clockwise(800)), ..ToolActions::NONE });
     with_executor(&timer, |ex| {
         assert_eq!(ex.laser_thousandths, 800, "M3: on at once");
         ex.apply_laser_power(Some(500), false);
@@ -442,7 +442,7 @@ fn the_constant_laser_power_is_off_only_during_the_rapids() {
 fn the_dynamic_laser_power_follows_the_windows_and_stops_with_the_motion() {
     let timer = SoftTimer::new();
     timer.apply_tools_now(&ToolActions {
-        cutter: Some(CutterState::CounterClockwise(80)),
+        cutter: Some(CutterState::CounterClockwise(800)),
         ..ToolActions::NONE
     });
     with_executor(&timer, |ex| {
@@ -535,7 +535,7 @@ fn ticks_of(delay_us: u32) -> u32 {
 #[test]
 fn delayed_tool_changes_follow_the_head() {
     let timer = SoftTimer::new();
-    timer.apply_tools_now(&ToolActions { cutter: Some(CutterState::CounterClockwise(80)), ..ToolActions::NONE });
+    timer.apply_tools_now(&ToolActions { cutter: Some(CutterState::CounterClockwise(800)), ..ToolActions::NONE });
     with_executor(&timer, |ex| {
         let lag = 12_500u16;
         ex.schedule(ToolChange::Window(Some(1000)), lag);
@@ -613,7 +613,7 @@ fn the_lag_of_the_head_is_stamped_on_the_queued_plans() {
 /// that finds nothing to step stops the ticker, and the next plan queued starts it again
 #[test]
 fn the_ticker_stops_when_the_queue_runs_dry_and_starts_with_the_next_plan() {
-    assert!(<hwa::Contract as hwa::HwiContract>::TICKER_STOPS_WHEN_IDLE, "the simulator stops it");
+    const { assert!(<hwa::Contract as hwa::HwiContract>::TICKER_STOPS_WHEN_IDLE, "the simulator stops it") };
     let timer = SoftTimer::new();
     with_executor(&timer, |ex| {
         assert_eq!(ex.ticker, TickerState::Off, "a new executor: paused");

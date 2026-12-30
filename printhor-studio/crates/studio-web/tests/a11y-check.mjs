@@ -21,7 +21,10 @@
 // (configs), opens the dialog of the configurations over the board step.
 // WIDTH (px, 1440 by default) checks a narrow window too, STEPS (board,purpose,...) some steps only,
 // LASER=1 adds the laser (with-laser-or-spindle: the laser calibration tests) and presses the eyes
-// of the calibration tests (what they make, drawn in the 3D schematic), and INJECT=1 adds a field
+// of the calibration tests (what they make, drawn in the 3D schematic), SIM_WASM=<printhor.wasm>
+// audits the browser simulator instead of the SKR (the module loaded on the Flash step and run: the
+// simulator step with its state; a build of the `wasm_fdm` firmware, see
+// hwi-boards/printhor-hwi_wasm), and INJECT=1 adds a field
 // without id or name and a disabled button without a tooltip to each step: the checks must report
 // them.
 import { spawn, execFileSync } from "node:child_process";
@@ -40,12 +43,12 @@ const contrastSource = readFileSync(new URL("./a11y-contrast.js", import.meta.ur
 const contrast = {};
 const unexplained = {};
 const chromeBin = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-// Beside pwa-check.mjs (9333), one port per language: both can run at once
-const port = 9334 + (lang === "es" ? 1 : 0);
 const profile = mkdtempSync(join(tmpdir(), "a11y-check-"));
+const simWasm = process.env.SIM_WASM;
 const width = Number(process.env.WIDTH || 1440);
 const chrome = spawn(chromeBin, [
-  "--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run",
+  // A free port, Chrome's choice (told in DevToolsActivePort of the profile): several checks at once
+  "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
   "--disable-gpu", "--no-default-browser-check", `--window-size=${width},900`,
   `--lang=${lang}`, `--accept-lang=${lang}`, "about:blank",
 ], { stdio: "ignore" });
@@ -58,8 +61,9 @@ const exceptions = [];
 let findings = 0;
 
 async function connect() {
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 150; i++) {
     try {
+      const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim();
       const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page");
       if (page) {
         ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -109,7 +113,7 @@ async function waitFor(expression, timeout = 15000) {
 }
 let currentStep = "start";
 
-const STEPS = (process.env.STEPS || "board,purpose,kinematics,features,parameters,review,flash,verify,tests,configs").split(",");
+const STEPS = (process.env.STEPS || `board,purpose,kinematics,features,parameters,review,flash,verify,tests,${simWasm ? "simulator," : ""}configs`).split(",");
 const TAGS = ["wcag2a", "wcag2aa", "wcag2aaa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"];
 
 try {
@@ -121,8 +125,10 @@ try {
   await waitFor("document.querySelectorAll('.card.board').length > 0");
   // The page is rebuilt once with the language of the browser
   await sleep(1500);
-  // A configuration: the SKR Mini E3 as an FDM printer, the advanced view (every field)
-  await evaluate(`(() => { const c = [...document.querySelectorAll('.card.board')].find(c => c.textContent.includes('SKR Mini E3')); c?.click(); })()`);
+  // A configuration: the SKR Mini E3 (or the browser simulator) as an FDM printer, the advanced view
+  // (every field)
+  const boardName = simWasm ? "Browser simulator" : "SKR Mini E3";
+  await evaluate(`(() => { const c = [...document.querySelectorAll('.card.board')].find(c => c.textContent.includes(${JSON.stringify(boardName)})); c?.click(); })()`);
   await sleep(500);
   if (process.env.ADVANCED !== "0") await evaluate(`(() => { const a = document.getElementById('advanced-toggle'); if (a && !a.checked) a.click(); })()`);
   await evaluate(`location.hash = '#/purpose'`);
@@ -146,6 +152,22 @@ try {
   await sleep(300);
   await evaluate(`document.getElementById('workspace-name').closest('.configs-current').querySelector('.btn-primary').click()`);
   await sleep(500);
+  // The simulator: its module loaded on the Flash step (as a file) and run, with some traffic on
+  // serial port 1
+  if (simWasm) {
+    await evaluate(`location.hash = '#/flash'`);
+    await waitFor("document.querySelector('input[name=firmware-file]')");
+    const { root } = await send("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "input[name=firmware-file]" });
+    await send("DOM.setFileInputFiles", { nodeId, files: [simWasm] });
+    await waitFor("document.getElementById('sim-run')");
+    await evaluate(`document.getElementById('sim-run').click()`);
+    if (!(await waitFor("document.getElementById('sim-state-badge')?.textContent.trim() !== '' && !!document.getElementById('sim-flags')?.textContent", 20000))) {
+      console.log("! the simulator did not start");
+    }
+    await evaluate(`(() => { const c = document.getElementById('sim-port1-command'); c.value = 'M105'; c.dispatchEvent(new Event('input', { bubbles: true })); c.form.requestSubmit(); })()`);
+    await sleep(800);
+  }
   const report = {};
   for (const step of STEPS) {
     currentStep = step;

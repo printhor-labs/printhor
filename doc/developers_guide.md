@@ -23,14 +23,19 @@ printhor-hwa-common-macros/  procedural macros (static controllers, vectors)
 printhor-hwa-utils/          mutex strategies and controller wrappers
 hwi-boards/                  one crate per board family (excluded from the workspace)
   printhor-hwi_native/         the native simulator
+  printhor-hwi_wasm/           the browser simulator (WebAssembly, run by Printhor Studio)
   printhor-hwi_skr_mini_e3/    BTT SKR Mini E3 V3.0 (STM32G0B1)
   printhor-hwi_mks_robin_nano/ MKS Robin Nano V3.1 (STM32F407)
   printhor-hwi_nucleo_64_arduino_cnc_hat/  Nucleo-64 F410RB / L476RG + Arduino CNC Shield
   printhor-hwi_rp_2040/        Raspberry Pi Pico and BTT SKR Pico V1.0 (RP2040)
+  printhor-hwi_odyssey/        Seeed ODYSSEY-STM32MP135D (bare metal, on embassy-stm32mp13)
   printhor-hwi_esp32/          ESP32-S3 (skeleton)
   printhor-hwi_boilerplate/    template for a new board
 libs/                        submodules: async-gcode (fork), embassy
 ```
+
+The Embassy HAL of the STM32MP13, its boot loader and examples, and the USB mass storage class are in
+[a repository of their own](https://github.com/printhor-labs/embassy-stm32mp13), and on crates.io (`printhor-labs-*`).
 
 The board crates are path dependencies (`[patch.crates-io]` of the root `Cargo.toml`) and each one
 is its own workspace, so they are built through `printhor` with a board feature.
@@ -41,13 +46,14 @@ Everything is selected with cargo features of `printhor/Cargo.toml`; most of the
 the board crate (`printhor-hwi_xxx?/with-...`).
 
 - **Board** (exactly one): `native` (default), `skr_mini_e3_v3`, `mks_robin_nano_v3_1`,
-  `mks_robin_nano_v1_2`, `nucleo64-f410rb`, `nucleo64-l476rg`, `rp-2040`, `skr_pico_v1`: the board
-  alone, its hardware and nothing else.
+  `mks_robin_nano_v1_2`, `nucleo64-f410rb`, `nucleo64-l476rg`, `rp-2040`, `skr_pico_v1`,
+  `odyssey_stm32mp135d`: the board alone, its hardware and nothing else.
 - **Board profiles**: `<board>_base`, the board with the options it usually runs
   (`skr_mini_e3_v3_base`, `mks_robin_nano_base`, `mks_robin_nano_v1_2_base`,
-  `nucleo64-l476rg_base`, `nucleo64-f410rb_base`, `rp-2040_base`, `skr_pico_v1_base`), and
+  `nucleo64-l476rg_base`, `nucleo64-f410rb_base`, `rp-2040_base`, `skr_pico_v1_base`,
+  `odyssey_stm32mp135d_base`), and
   `<board>_fdm`, the board as an FDM printer (`mks_robin_nano_fdm`, `mks_robin_nano_v1_2_fdm`,
-  `skr_pico_v1_fdm`). The SKR Mini E3 V3 has no `_fdm` profile: its base plus `cartessian-fdm` and
+  `skr_pico_v1_fdm`, `odyssey_stm32mp135d_fdm`). The SKR Mini E3 V3 has no `_fdm` profile: its base plus `cartessian-fdm` and
   the options (see its README), or the published build `firmwares/P3Steel-skr_mini_e3_v3.conf`.
   An entry marked `# default` in a profile is on by default in Printhor Studio, which builds with
   the board and explicit features, never with a profile.
@@ -59,12 +65,12 @@ the board crate (`printhor-hwi_xxx?/with-...`).
   `with-motion-core-xy-kinematics`, `with-motion-anthropomorphic-kinematics`;
   `with-motion-delta-kinematics` is a stub (TODO).
 - **Motion**: `with-motion`, `with-motion-chaining` (look-ahead), `with-arcs`, `with-beziers`,
-  `with-pressure-advance`, `with-input-shaping`, `with-motion-core` (SKR Pico dual core, in its
+  `with-pressure-advance`, `with-input-shaping`, `with-motion-core` (Odyssey, and SKR Pico dual core, in its
   profiles), `with-mesh-leveling` (bilinear mesh, `G29`/`M420`: see
   [MESH_LEVELING.md](MESH_LEVELING.md)), `with-firmware-retraction` (`G10`/`G11`, `M207`/`M208`; on
   in the FDM profiles).
 - **Peripherals**: `with-serial-usb`, `with-serial-port-1/2`, `with-endstops`, `with-homing`, `with-hot-end`, `with-hot-bed`,
-  `with-chamber` (heated chamber, Incubation: native and MKS Robin Nano V3.1), `with-fan-layer`, `with-fan-extra-1`, `with-probe`, `with-laser-or-spindle`, `with-coolant`, `with-sd-card`, `with-print-job`,
+  `with-chamber` (heated chamber, Testing: native and MKS Robin Nano V3.1), `with-fan-layer`, `with-fan-extra-1`, `with-probe`, `with-laser-or-spindle`, `with-coolant`, `with-sd-card`, `with-print-job`,
   `with-trinamic`, `with-eeprom`, `with-ps-on` (with `with-ps-on-default-on`, a default of every board, the power
   supply is switched on at boot: `ATX_ON` without an `M80`; `M81`/`M80` as usual)...
 - **Precision**: `float-point-f32-impl` (the MCU boards), `fixed-point-i64-impl` (Q31.32, the native
@@ -74,9 +80,13 @@ the board crate (`printhor-hwi_xxx?/with-...`).
   f64 > i64 > f32 with Qfplib > f32). The motion code uses `hwa::math::Real`, never a primitive float,
   so it builds with any of them.
 - **Protocol**: `marlin-compat` (Marlin replies and `M115` capabilities, needed by the BTT TFTs),
-  `grbl-compat` (the GRBL `?` status and `$` commands).
-- **Diagnostics**: `motion-metrics` (`M800`), `mcu-bench` (`M801`), `trace-commands`, `debug-*`,
-  `verbose-timings`, `with-defmt` (logs through a debug probe).
+  `grbl-compat` (the GRBL 1.1 host protocol: the `?` status report and the `$` commands, see
+  `processing/grbl.rs`; without `marlin-compat`, `cfg(grbl_replies)`: a failed command answered
+  with `error:<code>` alone).
+- **Diagnostics**: `motion-metrics` (`M800`), `mcu-bench` (`M801`), `trace-commands`, `debug-*`
+  (`debug-mesh-leveling`: the measurements of `G29`/`G30`/`M420 V` to the host, as measured and
+  corrected, see [MESH_LEVELING.md](MESH_LEVELING.md)), `verbose-timings`, `with-defmt` (logs
+  through a debug probe).
 
 Building for a board always takes `--no-default-features` (the default is the native simulator)
 and the target of its MCU:
@@ -96,7 +106,7 @@ homing...) are build-time environment variables read with `const_env`: see the `
 `.cargo/config.toml` and each board README. Cargo does not rebuild when they change: touch the
 board `mod.rs` or use another `--target-dir`.
 
-The number of extruders is one of them, `NUM_EXTRUDERS` (1 by default; Incubation beyond), and an
+The number of extruders is one of them, `NUM_EXTRUDERS` (1 by default; Testing beyond), and an
 exception: the `build.rs` of `printhor-hwa-common`, of the firmware and of the boards that drive
 more than one set `cfg(multi_extruder)` when it is above 1 (and cargo rebuilds them when it
 changes). The code of the extra extruders (their hot-ends, `T<n>`, the `T`/`E` words, the extra
@@ -131,6 +141,21 @@ socat pty,link=printhor,rawer EXEC:target/debug/printhor,pty,rawer
 ```
 
 The SD card image is `data/sdcard.img` (`PRINTHOR_SDCARD_IMG` selects another one).
+
+## The browser simulator
+
+`printhor-hwi_wasm` is the same simulated machine built for `wasm32-unknown-unknown` (the `wasm`,
+`wasm_fdm` and `wasm_cnc` features), with realistic heaters and motion limits. The page is its
+hardware: Embassy's raw executor polled by the page, a time driver on the clock of the page, the
+serial ports and the EEPROM handed over to it, and a JSON snapshot of the board and of the firmware
+(`tasks/task_sim_telemetry.rs`) for the Simulator tab of Printhor Studio. See its
+[README](../hwi-boards/printhor-hwi_wasm/README.md), also for a headless run in Node.
+
+```shell
+cargo build --profile release-opt --target wasm32-unknown-unknown --no-default-features \
+  --features wasm_fdm --bin printhor
+node hwi-boards/printhor-hwi_wasm/js/run-node.mjs target/wasm32-unknown-unknown/release-opt/printhor.wasm
+```
 
 ## Tests
 
@@ -233,8 +258,8 @@ Conventions of the tests:
   `steppers × clock / interval`). Its windows step with the drivers disabled, a whole number of
   electrical cycles per motor. Not on the native simulator nor with `with-motion-core`.
 - **`M100`**: heap and stack usage.
-- The `*_perf.md` files of the boards (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md`) are examples
-  of benchmarks done with these tools.
+- The `*_perf.md` files of the boards (`SKR_perf.md`, `MKS_perf.md`, `SKR_PICO_perf.md`,
+  `Odyssey_perf.md`) are examples of benchmarks done with these tools.
 
 ## Adding a board
 

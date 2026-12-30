@@ -21,7 +21,7 @@ cfg_if::cfg_if! {
         pub use constants_i64::*;
     }
     else if #[cfg(feature="float-point-f32-qfplib-impl")] {
-        // The f32 backend with the routines of Qfplib-M0 on the MCU (Cortex-M0/M0+), the
+        // The f32 backend with the routines of Qfplib-M0 on the MCU (Cortex-M0/M0+, M3), the
         // compiler's float operations elsewhere (the host)
         #[cfg_attr(target_arch = "arm", path = "f32_ops_qfplib.rs")]
         mod f32_ops;
@@ -130,7 +130,7 @@ pub fn solve_cubic(a: Real, b: Real, c: Real, d: Real) -> Option<Real> {
             if !(lambda > estimate) {
                 break;
             }
-            lambda = lambda * HALF;
+            lambda *= HALF;
         }
     }
     let a_l = a * lambda;

@@ -13,7 +13,7 @@ unit = "Hz"
 group = "motion_timing"
 min = 1000
 max = 500000
-help = "Frequency of the step ticker. Each motor takes one step (pin toggle) per tick at most, so the top speed of a motor is this frequency divided by its steps per mm (SKR Mini E3: 40 kHz / 80 steps/mm = 500 mm/s). Every tick costs CPU time, linearly: ~5.4 µs on the SKR Mini E3 (40 kHz takes 22 % of the CPU), ~2.2 µs on the SKR Pico; the MKS Robin Nano runs 200 kHz. With the hardware step engine (step-engine-dma), its timer clock divided by a whole number of counts: 1 MHz divided by a whole number on the SKR Mini E3 (40000, 50000, 62500, 100000...), 168 MHz divided by a whole number on the MKS Robin Nano V3.1. See the *_perf.md notes of each board."
+help = "Frequency of the step ticker. Each motor takes one step (pin toggle) per tick at most, so the top speed of a motor is this frequency divided by its steps per mm (SKR Mini E3: 40 kHz / 80 steps/mm = 500 mm/s). Every tick costs CPU time, linearly: ~5.4 µs on the SKR Mini E3 (40 kHz takes 22 % of the CPU), ~2.2 µs on the SKR Pico; the MKS Robin Nano V3.1 and the Odyssey run 200 kHz, the V1.2 40 kHz. With the hardware step engine (step-engine-dma), its timer clock divided by a whole number of counts: 1 MHz divided by a whole number on the SKR Mini E3 and the MKS Robin Nano V1.2 (40000, 50000, 62500, 100000...), 168 MHz divided by a whole number on the MKS Robin Nano V3.1, 208 MHz on the Odyssey. See the *_perf.md notes of each board."
 
 [params.STEP_PULSE_MODE]
 label = "Step pulse mode (step engine)"
@@ -37,7 +37,7 @@ group = "motion_timing"
 advanced = true
 min = 20
 max = 10000
-help = "Where the step engine writes the DIR pins with the steps (the MKS Robin Nano V3.1: BSRR), how long a DIR pin holds before and after a step edge. 1 µs covers the common drivers (TMC2209 20 ns, A4988 200 ns, DRV8825 650 ns)."
+help = "Where the step engine writes the DIR pins with the steps (the MKS Robin Nano V3.1 and the Odyssey: BSRR), how long a DIR pin holds before and after a step edge. 1 µs covers the common drivers (TMC2209 20 ns, A4988 200 ns, DRV8825 650 ns)."
 
 [params.STEP_ENGINE_RING_ENTRIES]
 label = "Step engine ring"
@@ -46,7 +46,7 @@ group = "motion_timing"
 advanced = true
 min = 16
 max = 1024
-help = "The entries of the step engine's rings (a power of two). The SKR Mini E3: a ring of step times per motor (2 bytes each for X and Z, 4 for Y and E: 64 take 768 bytes), one per step (two in pulsed mode); they hold the steps of a motor at a step per tick between two interrupts of the engine: 32 at least, 64 pulsed (the default). The MKS Robin Nano V3.1: a single ring of 24-byte entries, one per tick with steps (two in pulsed mode), rendered from the queued moves every few entries; 256 hold 0.64 ms of pulses at 200 kHz (its default)."
+help = "The entries of the step engine's rings (a power of two). The SKR Mini E3: a ring of step times per motor (2 bytes each for X and Z, 4 for Y and E: 64 take 768 bytes), one per step (two in pulsed mode); they hold the steps of a motor at a step per tick between two interrupts of the engine: 32 at least, 64 pulsed (the default). The MKS Robin Nano V3.1 and the Odyssey: a single ring of 24-byte entries, one per tick with steps (two in pulsed mode), rendered from the queued moves every few entries; 256 hold 0.64 ms of pulses at 200 kHz (its default). The V1.2: a ring per motor as the SKR, 4 bytes each (64: 1 KB)."
 
 [params.MAX_STEP_RATE]
 label = "Max step rate"
@@ -54,7 +54,7 @@ unit = "steps/s"
 group = "motion_timing"
 min = 0
 max = 1000000
-help = "The most steps per second the board's stepping keeps up with, all the motors (and extruders) together: the planner slows down every move whose motors would step faster. A diagonal gets half of it on each axis. Above it the step engine falls behind: the motors stutter and the host goes unanswered until the move ends. 0: no cap, only the max speed per axis (M203), which the step clock bounds (a step per tick). Measured with the step engine: the MKS Robin Nano V3.1, 64000 (X alone at 160 mm/s at 400 steps/mm, 75 % of its CPU at most); the SKR Mini E3 V3, 28000 in edge mode (with-trinamic: X alone at 350 mm/s at 80 steps/mm) and 24000 pulsed (about 70 % of its CPU at most), measured before its step streams and kept until they are. The step ticker (no step engine) needs no cap."
+help = "The most steps per second the board's stepping keeps up with, all the motors (and extruders) together: the planner slows down every move whose motors would step faster. A diagonal gets half of it on each axis. Above it the step engine falls behind: the motors stutter and the host goes unanswered until the move ends. 0: no cap, only the max speed per axis (M203), which the step clock bounds (a step per tick). Measured with the step engine: the MKS Robin Nano V3.1, 64000 (X alone at 160 mm/s at 400 steps/mm, 75 % of its CPU at most); the MKS Robin Nano V1.2, 78000 in edge mode (with-trinamic: X and Y at the limit of its 40 kHz step clock) and 64000 pulsed; the SKR Mini E3 V3, 36000 in edge mode (with-trinamic: X alone at 450 mm/s at 80 steps/mm; its worst ceiling, without margin, about 83 % of its CPU) and 24000 pulsed (about 70 % of its CPU at most), measured before its step streams and kept until they are. The step ticker (no step engine) needs no cap."
 
 [params.MOTION_PLANNER_MICRO_SEGMENT_FREQUENCY]
 label = "Sampling frequency (micro-segments)"
@@ -62,7 +62,7 @@ unit = "Hz"
 group = "motion_timing"
 min = 10
 max = 2000
-help = "Rate at which the motion profile is sampled into step windows: the step rate ramps linearly inside each window, so the motor acceleration is a staircase at this rate. Too low and the steps lag the start of the S-curves and the staircase falls in the frame resonances (an Ender-3 resonates at 25-100 Hz); too high and each window (~0.3-0.6 ms of CPU) starves the planner. Measured optimum: 125 Hz on the SKR Mini E3, 200 Hz on the SKR Pico, 500 Hz on the MKS Robin Nano. The minimum (rest) speed is 2 × this frequency / steps per mm."
+help = "Rate at which the motion profile is sampled into step windows: the step rate ramps linearly inside each window, so the motor acceleration is a staircase at this rate. Too low and the steps lag the start of the S-curves and the staircase falls in the frame resonances (an Ender-3 resonates at 25-100 Hz); too high and each window (~0.3-0.6 ms of CPU) starves the planner. Measured optimum: 125 Hz on the SKR Mini E3, 200 Hz on the SKR Pico, 500 Hz on the MKS Robin Nano V3.1, 250 Hz on the V1.2 and on the Odyssey. The minimum (rest) speed is 2 × this frequency / steps per mm."
 
 [params.SEGMENT_QUEUE_SIZE]
 label = "Motion queue size"
@@ -198,7 +198,7 @@ label = "Extruders"
 group = "dynamics"
 min = 1
 max = 4
-help = "The extruders of the machine (Incubation beyond one): an E motor and a hot-end each, T0, T1... selecting the one that extrudes (M104/M109 T, M301 E, M303 E<n>, M105 T0:/T1:). On the boards with the drivers and heaters for them: the MKS Robin Nano V3.1 (2: the E1 socket, HE1 and TH2, instead of the chamber or the coolant) and the native simulator (4); 1 on the others. With one, the extra code is not even built: nothing changes. The position, the flow (M221), the pressure advance and the firmware retraction are shared by every extruder, and the nozzle offsets are the slicer's."
+help = "The extruders of the machine (Testing beyond one): an E motor and a hot-end each, T0, T1... selecting the one that extrudes (M104/M109 T, M301 E, M303 E<n>, M105 T0:/T1:). On the boards with the drivers and heaters for them: the MKS Robin Nano V3.1 (2: the E1 socket, HE1 and TH2, instead of the chamber or the coolant) and the native simulator (4); 1 on the others. With one, the extra code is not even built: nothing changes. The position, the flow (M221), the pressure advance and the firmware retraction are shared by every extruder, and the nozzle offsets are the slicer's."
 
 [params.DEFAULT_RETRACT_LENGTH_MM]
 label = "Firmware retraction length"
@@ -240,6 +240,11 @@ min = 1
 max = 200
 help = "The speed of the filament in the recover (G11), as Marlin's RETRACT_RECOVER_FEEDRATE. Also settable at runtime with M208 F (mm/min) and stored with M500."
 
+[params.VOLUMETRIC_DEFAULT_ON]
+label = "Volumetric extrusion at boot"
+group = "dynamics"
+help = "Whether the E words are volumes (mm³) from the boot, as Marlin's VOLUMETRIC_DEFAULT_ON: for G-code with volumetric E that does not send M200 (PrusaSlicer's use_volumetric_e). Off, the default: the E words are filament lengths, as Cura, OrcaSlicer and PrusaSlicer write them by default, until M200 S1 or M200 D. On with G-code in filament lengths, a print extrudes 42% of its plastic (1.75 mm filament). Applied at boot and by M502, settable at runtime with M200 S and stored with M500: the settings script sends it (M200 S0 unless on). The calibration tests take it as their default (their test profile can still take it or leave it out)."
+
 [params.DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT]
 label = "Volumetric flow limit"
 unit = "mm³/s"
@@ -276,7 +281,7 @@ unit = "mm"
 group = "homing"
 min = 0
 max = 100
-help = "The margin of the probed area to the edges of the bed (the world size box around the world center), as Marlin's PROBING_MARGIN: the mesh covers the bed within this margin as far as the probe can go, centered on the world center (where the probe offset limits one side, the other one gives up as much). Outside the mesh, the height of its nearest edge applies."
+help = "The margin of the probed area to the edges of the bed (the world size box around the world center), as Marlin's PROBING_MARGIN: the mesh covers the bed within this margin as far as the probe can go, centered on the world center (where the probe offset limits one side, the other one gives up as much). Beyond the mesh it is extrapolated: the cells at its edge go on in a straight line."
 
 [params.MESH_LEVELING_FADE_HEIGHT_MM]
 label = "Bed mesh fade height"
@@ -296,6 +301,15 @@ help = "The resistor of the board between 3.3 V and the thermistor input: the to
 
 [params.CHAMBER_THERM_PULL_UP_RESISTANCE]
 help = "The resistor of the board between 3.3 V and the thermistor input of the chamber: the top of the voltage divider, from the board schematic (4.7 kΩ on most boards, as Klipper's and Marlin's default). Not the internal pull-up of the MCU (an analog input has none) nor a correction of the reading: the temperature comes from the resistance that this value gives and the thermistor model (nominal resistance and beta)."
+
+[params.HEATER_PWM_FREQUENCY]
+label = "Heater PWM frequency"
+unit = "Hz"
+group = "thermal"
+advanced = true
+min = 1
+max = 20000
+help = "The PWM of the hot-end and the bed on the boards that let it be chosen (the Odyssey, whose heaters are switched by an external MOSFET board: that board sets how fast it can be)."
 
 [params.HOT_END_PID_KP]
 label = "Hot-end PID Kp"
@@ -588,8 +602,8 @@ unit = "Hz"
 group = "communication"
 advanced = true
 min = 400000
-max = 12000000
-help = "The SDIO clock of the SD card once initialized (MKS Robin Nano V1.2), on 4 data lines. The FIFO is filled and drained by polling (the F103 SDIO has no working flow control): 2.4 MHz (~1.2 MB/s) leaves the CPU room for the interrupts. Raise it only if the reads hold up the print."
+max = 25000000
+help = "The SDIO clock of the SD card once initialized, on 4 data lines. The Odyssey runs it at 25 MHz, the MKS Robin Nano V1.2 up to 12 MHz. There the FIFO is filled and drained by polling (the F103 SDIO has no working flow control): 2.4 MHz (~1.2 MB/s) leaves the CPU room for the interrupts. Raise it only if the reads hold up the print."
 
 [params.SERIAL_USB_BAUD_RATE]
 label = "Serial USB baud rate"
@@ -608,9 +622,253 @@ help = "The receive buffer of the USB port on the boards whose USB port is a USB
 [params.SERIAL_USB_PACKET_SIZE]
 advanced = true
 footprint = true
-max = 64
-help = "USB full speed packets carry at most 64 bytes."
+max = 512
+help = "At most 64 bytes on a full speed USB port. The USB of the Odyssey is high speed: 512, no other size."
 
 [params.PROCESSOR_SYS_CK_MHZ]
 label = "System clock"
 advanced = true
+
+# The CNC dialect (dialect-rs274ngc)
+
+[params.DIALECT_RS274NGC]
+label = "CNC dialect at start"
+group = "system"
+help = "Whether the machine starts reading the G-code of the CNC machines (G28 goes to the stored position and $H homes, G4 P in seconds, S in rpm), its print jobs too. Off, it starts in the RepRap dialect. A host changes it for its own port with M803."
+
+[params.SPINDLE_MAX_RPM]
+label = "Maximum spindle speed"
+group = "system"
+unit = "rpm"
+min = 1
+max = 200000
+help = "The speed of the spindle (or the S of the laser) at full power: S is relative to it (GRBL's $30, settable at runtime). As the CAM has it."
+
+[params.LASER_MODE]
+label = "Laser mode"
+group = "system"
+help = "On for a laser: off during the rapids, and M4 scales the power with the speed. Turn it off for a spindle: on, it would stop in every rapid (GRBL's $32, settable at runtime)."
+
+[params.CNC_TOOLS]
+label = "Tools in the table"
+group = "system"
+min = 1
+max = 99
+help = "How many tools the tool table holds (lengths and radii: G10 L1, G43). Each one takes RAM and room in the EEPROM."
+
+[params.CNC_PARAMS_STORED]
+label = "Parameters kept in the EEPROM"
+group = "system"
+min = 0
+max = 100
+help = "How many parameters keep their value without power: from #500 on. Each one takes RAM and room in the EEPROM."
+
+[params.CNC_WCS_EXTRA]
+label = "Additional work offsets"
+group = "system"
+min = 0
+max = 48
+help = "How many work offsets there are besides G54 to G59.3: G54.1 P1 and so on, set with G10 L2 P10 and so on. Each one takes RAM and room in the EEPROM."
+
+[params.CNC_PARAMS]
+label = "G-code parameters"
+group = "system"
+min = 32
+max = 1000
+help = "How many parameters (#100, #<name>) can have a value at the same time, those of every subroutine called included. Each one takes 16 to 32 bytes of RAM."
+
+[params.CNC_FLOW_DEPTH]
+label = "Nested loops and calls"
+group = "system"
+min = 4
+max = 64
+help = "How many loops, conditions and subroutine calls can be within one another in a program of the SD card. Each one takes about 40 bytes of RAM."
+
+[params.HARD_LIMITS]
+label = "Hard limits"
+group = "system"
+help = "An X or Y end-stop pressed during a motion halts the machine (GRBL's $21, settable at runtime). Z only with its own option."
+
+[params.HARD_LIMIT_MARGIN_MM]
+label = "Hard limit margin"
+group = "system"
+unit = "mm"
+min = 0
+max = 20
+help = "How far from its end-stop a homed axis may press it without an alarm."
+
+[params.HARD_LIMIT_Z]
+label = "Hard limit of Z"
+group = "system"
+help = "The Z end-stop is a hard limit too. Not with a touch plate or a probe on that input: touching it out of a probing would halt the machine."
+
+[params.CONTROL_INPUT_1_ROLE]
+label = "Control input 1: function"
+group = "system"
+min = 0
+max = 5
+help = "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it."
+
+[params.CONTROL_INPUT_2_ROLE]
+label = "Control input 2: function"
+group = "system"
+min = 0
+max = 5
+help = "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it."
+
+[params.CONTROL_INPUT_3_ROLE]
+label = "Control input 3: function"
+group = "system"
+min = 0
+max = 5
+help = "What the input does: 0 nothing, 1 reset, 2 emergency stop, 3 feed hold, 4 safety door, 5 cycle start. The README of the board gives its pin, if it has it."
+
+[params.CONTROL_INPUT_1_INVERTED]
+label = "Control input 1: closed at rest"
+group = "system"
+help = "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active."
+
+[params.CONTROL_INPUT_2_INVERTED]
+label = "Control input 2: closed at rest"
+group = "system"
+help = "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active."
+
+[params.CONTROL_INPUT_3_INVERTED]
+label = "Control input 3: closed at rest"
+group = "system"
+help = "On for a switch that opens when it acts, so that a cut wire counts as pressed. Only with the switch wired: without it, the input would always be active."
+
+[params.SPINDLE_RAMP_MS]
+label = "Spindle ramp"
+group = "system"
+unit = "ms"
+min = 0
+max = 60000
+help = "The time the spindle takes from a standstill to its maximum speed. The motion waits its share of it at each change of speed. 0: it never waits. Not for a laser."
+
+[params.VFD_PROTOCOL]
+label = "Inverter: protocol"
+group = "system"
+min = 0
+max = 1
+help = "0: Modbus RTU, with the registers below. 1: the one of the Huanyang inverters."
+
+[params.VFD_ADDRESS]
+label = "Inverter: address"
+group = "system"
+min = 1
+max = 247
+help = "The address of the inverter on the RS-485 bus, as set in it."
+
+[params.VFD_MAX_HZ]
+label = "Inverter: maximum frequency"
+group = "system"
+unit = "Hz"
+min = 1
+max = 6000
+help = "The frequency of the inverter at the maximum speed of the spindle ($30). A 24000 rpm spindle of two poles: 400 Hz."
+
+[params.VFD_UNITS_PER_HZ]
+label = "Inverter: units per Hz"
+group = "system"
+min = 1
+max = 1000
+help = "The unit of the frequencies of the inverter: 100 for hundredths of Hz, 10 for tenths."
+
+[params.VFD_COMMAND_REGISTER]
+label = "Inverter: command register"
+group = "system"
+min = 0
+max = 65535
+help = "The Modbus register that starts and stops the spindle, in decimal. 8192 (2000H): Delta."
+
+[params.VFD_FREQUENCY_REGISTER]
+label = "Inverter: frequency register"
+group = "system"
+min = 0
+max = 65535
+help = "The Modbus register of the frequency asked, in decimal. 8193 (2001H): Delta."
+
+[params.VFD_OUTPUT_REGISTER]
+label = "Inverter: output frequency register"
+group = "system"
+min = 0
+max = 65535
+help = "The Modbus register of the output frequency, in decimal: the machine waits for the speed read there. 8451 (2103H): Delta."
+
+[params.VFD_RUN_FORWARD]
+label = "Inverter: run forward"
+group = "system"
+min = 0
+max = 65535
+help = "What the command register takes to run forward (M3), in decimal. 18 (12H): Delta."
+
+[params.VFD_RUN_REVERSE]
+label = "Inverter: run in reverse"
+group = "system"
+min = 0
+max = 65535
+help = "What the command register takes to run in reverse (M4), in decimal. 34 (22H): Delta."
+
+[params.VFD_STOP]
+label = "Inverter: stop"
+group = "system"
+min = 0
+max = 65535
+help = "What the command register takes to stop (M5), in decimal. 1: Delta."
+
+[params.VFD_SPEED_TIMEOUT_MS]
+label = "Inverter: time to its speed"
+group = "system"
+unit = "ms"
+min = 1000
+max = 120000
+help = "How long the spindle may take to its speed before the machine halts: more than the ramp set in the inverter."
+
+[params.SPINDLE_SPEED_AT_25_PERCENT]
+label = "Spindle speed at 25 % of its PWM"
+group = "system"
+unit = "‰"
+min = 1
+max = 997
+help = "The speed measured at a quarter of the PWM, in thousandths of the maximum one. 250: a linear spindle. The three points must rise. Not for a laser."
+
+[params.SPINDLE_SPEED_AT_50_PERCENT]
+label = "Spindle speed at 50 % of its PWM"
+group = "system"
+unit = "‰"
+min = 2
+max = 998
+help = "The speed measured at half of the PWM, in thousandths of the maximum one. 500: a linear spindle. The three points must rise. Not for a laser."
+
+[params.SPINDLE_SPEED_AT_75_PERCENT]
+label = "Spindle speed at 75 % of its PWM"
+group = "system"
+unit = "‰"
+min = 3
+max = 999
+help = "The speed measured at three quarters of the PWM, in thousandths of the maximum one. 750: a linear spindle. The three points must rise. Not for a laser."
+
+[params.PARKING_LIFT_MM]
+label = "Parking lift"
+group = "system"
+unit = "mm"
+min = 0
+max = 200
+help = "How much Z is raised while the safety door is open, with a spindle and once homed. 0: it stays where it stopped."
+
+[params.SAFETY_DOOR_SPINDLE_DELAY_MS]
+label = "Spindle start delay after the door"
+group = "system"
+unit = "ms"
+min = 0
+max = 60000
+help = "The time the spindle has to reach its speed before the motion goes on after the safety door. Not for a laser."
+
+[params.SAFETY_DOOR_COOLANT_DELAY_MS]
+label = "Coolant start delay after the door"
+group = "system"
+unit = "ms"
+min = 0
+max = 60000
+help = "The time the coolant has to flow before the motion goes on after the safety door."

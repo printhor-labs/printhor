@@ -414,3 +414,98 @@ fn the_step_train_from_rest_follows_the_profile() {
 }
 
 //#endregion
+
+//#region "A speed increase between two interpolations"
+
+/// The X step ticks of two moves along X, one after the other on the same step clock, each at its
+/// own constant speed (`(length mm, speed mm/s)`): as `task_stepper` runs two segments, one
+/// interpolator each (the second-order DDA, its windows sampled every [PERIOD_US], the speed of a
+/// window carried from the previous one within a segment and the entry speed of its profile at the
+/// start of the next). The lengths are whole steps: the second move starts at the step where the
+/// first one left the motor (no start offset)
+fn two_cruises_along_x(a: (f64, f64), b: (f64, f64)) -> Vec<u64> {
+    let dir = TVector::new().with_coord(CoordSel::X, Some(math::ONE));
+    let spu = TVector::new().with_coord(CoordSel::X, Some(real(SPM)));
+    let (mut tick, mut out) = (0u64, Vec::new());
+    for (len, v) in [a, b] {
+        let len = real(len);
+        let p = profile(len, v, v, &constraints(v, 3000.0, 50000.0));
+        let mut interp = MicroSegmentInterpolator::new(dir, len, spu);
+        execute_segment(&mut interp, &p, PERIOD_US, CoordSel::X, CoordSel::X, &mut tick, |_, t| out.push(t));
+    }
+    out
+}
+
+/// A speed increase between two interpolations: 2 mm along X at 50 mm/s, then 2 mm at 100 mm/s
+/// (a step of 200 µs, then one of 100 µs). The DDA reproduces it as it is given: every step within
+/// a tick of its ideal time (when the commanded position crosses its half step), two regular
+/// trains at the rate of their interpolation, and the whole increase within a single step, whose
+/// interval lies halfway between both (½ step at each speed). The step rate changes at once: the
+/// acceleration of the train peaks at hundreds of thousands of mm/s² (the profiles of both moves
+/// are limited to 3000).
+///
+/// This test pins down what the DDA does today, as the base for studying an adaptive (damped)
+/// one. That DDA would change the step interval gradually across the two interpolations: more
+/// than one step between both rates and a lower peak acceleration of the train. The cost is a lag
+/// behind the commanded position, which is the precision bound checked here. When the DDA changes,
+/// these are the assertions to revise. `--nocapture` prints the intervals around the junction
+#[test]
+fn a_speed_increase_between_two_interpolations_changes_the_step_rate_at_once() {
+    let ((len_a, v_a), (len_b, v_b)) = ((2.0, 50.0), (2.0, 100.0));
+    let ticks = two_cruises_along_x((len_a, v_a), (len_b, v_b));
+    let (n_a, n_b) = ((len_a * SPM).round() as usize, (len_b * SPM).round() as usize);
+    assert_eq!(ticks.len(), n_a + n_b, "step count");
+    let tick_us = TICK_US as f64;
+    let at = |k: usize| ticks[k] as f64 * tick_us;
+
+    // Precision: every step within a tick of its ideal time
+    let (period_a, period_b) = (1e6 / (v_a * SPM), 1e6 / (v_b * SPM));
+    let ideal = |k: usize| match k < n_a {
+        true => (k as f64 + 0.5) * period_a,
+        false => n_a as f64 * period_a + ((k - n_a) as f64 + 0.5) * period_b,
+    };
+    let worst = (0..ticks.len()).map(|k| (at(k) - ideal(k)).abs()).fold(0.0, f64::max);
+
+    // The step intervals (µs): `intervals[k]` ends at step `k + 1`
+    let intervals: Vec<f64> = (1..ticks.len()).map(|k| at(k) - at(k - 1)).collect();
+    // The transition: the intervals between both rates (beyond the tick quantization of either)
+    let transition: Vec<usize> = (0..intervals.len())
+        .filter(|&k| intervals[k] < period_a - tick_us && intervals[k] > period_b + tick_us)
+        .collect();
+    // The acceleration of the train (mm/s²): the change of the step rate from an interval to the
+    // next over their mean
+    let speed = |interval_us: f64| 1e6 / (interval_us * SPM);
+    let peak_accel = intervals
+        .windows(2)
+        .map(|w| (speed(w[1]) - speed(w[0])).abs() / ((w[0] + w[1]) / 2.0 * 1e-6))
+        .fold(0.0, f64::max);
+
+    std::println!("  steps {} + {}, worst timing error {worst:.1} µs", n_a, n_b);
+    std::println!("  intervals around the junction (µs, ideal {period_a:.0} then {period_b:.0}):");
+    for k in n_a - 5..n_a + 4 {
+        std::println!("    step {:>3} -> {:>3}: {:>5.0}", k, k + 1, intervals[k - 1]);
+    }
+    std::println!("  transition: {} step(s) between both rates, peak acceleration of the train {peak_accel:.0} mm/s²", transition.len());
+
+    assert!(worst <= tick_us, "a step {worst:.1} µs off its ideal time (one tick: {tick_us})");
+    // Two regular trains, each at the rate of its interpolation (within a tick)
+    for (k, &interval) in intervals.iter().enumerate() {
+        if transition.contains(&k) {
+            continue;
+        }
+        let expected = if k + 1 < n_a { period_a } else { period_b };
+        assert!((interval - expected).abs() <= tick_us, "interval {k}: {interval} µs instead of {expected}");
+    }
+    // The whole increase within a single step: half a step at each speed
+    assert_eq!(transition.len(), 1, "steps between both rates: {transition:?}");
+    let between = intervals[transition[0]];
+    assert!((between - (period_a + period_b) / 2.0).abs() <= tick_us, "the transition interval: {between} µs");
+    // The train jumps from one rate to the other: more than the speed increase within one step
+    // period of the first train
+    assert!(
+        peak_accel >= (v_b - v_a) / (period_a * 1e-6),
+        "peak acceleration of the train: {peak_accel:.0} mm/s²"
+    );
+}
+
+//#endregion

@@ -6,6 +6,10 @@ use crate::processing::EFSXYZ;
 use crate::processing::EXYZ;
 #[allow(unused)]
 use crate::processing::FXYZ;
+#[cfg(feature = "with-motion")]
+use crate::processing::H;
+#[cfg(feature = "with-motion")]
+use crate::processing::OEXYZ;
 #[allow(unused)]
 use crate::processing::GCodeCmd;
 #[allow(unused)]
@@ -57,8 +61,26 @@ where
     /// The last accepted line number (host protocol). Set by `M110` or by every numbered line
     /// accepted in sequence
     last_line_num: Option<u32>,
+    /// The line being read already failed: its end is not a line of its own
+    #[cfg(feature = "dialect-rs274ngc")]
+    answered: bool,
     /// Whether numbered lines must arrive in sequence (`N<last+1>`). Only for host channels.
     check_line_numbers: bool,
+    /// The level of the subroutine that runs, whose parameters are read (0: none, or a host)
+    #[cfg(feature = "with-gcode-params")]
+    pub(crate) level: u8,
+    /// The last error is a flow control line, whose text is still in [Self::expression]
+    #[cfg(feature = "with-gcode-params")]
+    pub(crate) in_flow_line: bool,
+    /// The text in [Self::expression] is a message of the last line, for the user
+    #[cfg(feature = "with-gcode-params")]
+    message: bool,
+    /// The line being read has assignments
+    #[cfg(feature = "with-gcode-params")]
+    assigned: bool,
+    /// The machine of a test, instead of the only one
+    #[cfg(all(test, feature = "with-gcode-params"))]
+    machine: Option<&'static crate::processing::rs274::SharedInterpreter>,
 }
 
 impl<STREAM> GCodeLineParser<STREAM>
@@ -71,8 +93,94 @@ where
             current_line: 0,
             tagged_line_num: None,
             last_line_num: None,
+            #[cfg(feature = "dialect-rs274ngc")]
+            answered: false,
             check_line_numbers: false,
+            #[cfg(feature = "with-gcode-params")]
+            level: 0,
+            #[cfg(feature = "with-gcode-params")]
+            in_flow_line: false,
+            #[cfg(feature = "with-gcode-params")]
+            message: false,
+            #[cfg(feature = "with-gcode-params")]
+            assigned: false,
+            #[cfg(all(test, feature = "with-gcode-params"))]
+            machine: None,
         }
+    }
+
+    #[cfg(all(test, feature = "with-gcode-params"))]
+    pub fn with_machine(mut self, machine: &'static crate::processing::rs274::SharedInterpreter) -> Self {
+        self.machine = Some(machine);
+        self
+    }
+
+    /// The machine whose parameters the lines read and write
+    #[cfg(feature = "with-gcode-params")]
+    pub(crate) async fn interpreter(&self) -> crate::processing::rs274::InterpreterGuard {
+        #[cfg(test)]
+        if let Some(machine) = self.machine {
+            return machine.lock().await;
+        }
+        crate::processing::rs274::state().await
+    }
+
+    /// The text of the flow control line just read
+    #[cfg(feature = "with-gcode-params")]
+    pub(crate) fn expression(&self) -> &[u8] {
+        self.raw_parser.expression()
+    }
+
+    #[cfg(all(feature = "with-gcode-params", any(feature = "with-print-job", test)))]
+    pub(crate) fn mark(&self) -> async_gcode::LineMark {
+        self.raw_parser.mark()
+    }
+
+    #[cfg(all(feature = "with-gcode-params", any(feature = "with-print-job", test)))]
+    pub(crate) fn rewind(&mut self, mark: async_gcode::LineMark) {
+        self.raw_parser.rewind(mark);
+        self.answered = false;
+    }
+
+    /// Reads over a line: whether it is a flow control one (its text in [Self::expression]), `None` at the
+    /// end of the program
+    #[cfg(all(feature = "with-gcode-params", any(feature = "with-print-job", test)))]
+    pub(crate) async fn next_flow_line(&mut self) -> Option<bool> {
+        let delete = crate::processing::rs274::BLOCK_DELETE.load(core::sync::atomic::Ordering::Acquire);
+        self.raw_parser.next_flow_line(delete).await?.ok()
+    }
+
+    /// The value of the expression just read
+    #[cfg(feature = "with-gcode-params")]
+    async fn evaluate(&self) -> Result<hwa::math::Real, u8> {
+        use crate::processing::params;
+        let machine = self.interpreter().await;
+        params::value(self.expression(), params::Scope { machine: &machine, level: self.level })
+    }
+
+    /// The message (`(MSG,...)`) of the last line, if any: to be asked for before the next one is read
+    #[cfg(feature = "with-gcode-params")]
+    pub async fn take_message(&mut self) -> Option<crate::processing::LineBuf<128>> {
+        if !core::mem::take(&mut self.message) {
+            return None;
+        }
+        let machine = self.interpreter().await;
+        let scope = crate::processing::params::Scope { machine: &machine, level: self.level };
+        Some(crate::processing::params::message(self.expression(), scope))
+    }
+
+    #[cfg(all(feature = "with-gcode-params", any(feature = "with-print-job", test)))]
+    pub(crate) fn drop_message(&mut self) {
+        self.message = false;
+    }
+
+    /// The assignment just read: it takes effect once the line ends
+    #[cfg(feature = "with-gcode-params")]
+    async fn assign(&self, channel: CommChannel) -> Result<(), u8> {
+        use crate::processing::params;
+        let mut machine = self.interpreter().await;
+        let (key, value) = params::assignment(self.expression(), params::Scope { machine: &machine, level: self.level })?;
+        machine.params.set_later(key, value, channel)
     }
 
     /// Enables the host protocol line number check: once a numbered line (or `M110`) has been
@@ -92,7 +200,53 @@ where
         &mut self,
         channel: CommChannel,
     ) -> Result<GCodeCmd, GCodeLineParserError> {
+        #[cfg(feature = "with-gcode-params")]
+        {
+            self.raw_parser.set_expressions(crate::processing::rs274::enabled(channel));
+            self.in_flow_line = false;
+            self.message = false;
+        }
         let result = self.next_gcode_unchecked(channel).await;
+        #[cfg(feature = "with-gcode-params")]
+        if core::mem::take(&mut self.assigned) {
+            let taken = match &result {
+                Ok(GCodeCmd { value: GCodeValue::Block(block), .. }) => block.is_right(),
+                other => other.is_ok(),
+            };
+            self.interpreter().await.params.line_ends(channel, self.level, taken);
+        }
+        // Those of a program (`N10`, `N20`...) go as they please, only a host of Marlin's numbers its lines
+        // one by one
+        #[cfg(feature = "dialect-rs274ngc")]
+        let sequence = self.check_line_numbers && !crate::processing::rs274::enabled(channel);
+        #[cfg(not(feature = "dialect-rs274ngc"))]
+        let sequence = self.check_line_numbers;
+        // A line refused by its content (not by its transmission) was received: the next one is
+        // expected after it. Otherwise the host would resend the refused line forever
+        let received_tag = match &result {
+            Ok(cmd) => cmd.line_tag,
+            Err(GCodeLineParserError::GCodeNotImplemented(..) | GCodeLineParserError::MultipleCommands(_)) => {
+                self.tagged_line_num
+            }
+            #[cfg(feature = "with-gcode-params")]
+            Err(GCodeLineParserError::Flow(..)) => self.tagged_line_num,
+            Err(_) => None,
+        };
+        if result.is_err() && let Some(n) = received_tag {
+            match self.last_line_num {
+                Some(last) if sequence && n != last.wrapping_add(1) => {
+                    return Err(GCodeLineParserError::LineNumberMismatch(last));
+                }
+                _ => self.last_line_num = Some(n),
+            }
+        }
+        // The dialect changes with the next line read, whatever the command waits for
+        #[cfg(feature = "dialect-rs274ngc")]
+        if let Ok(GCodeCmd { value: GCodeValue::M803(s), .. }) = &result
+            && let SP { s: Some(s), p: None } = s
+        {
+            crate::processing::rs274::ask(channel, Some(!s.is_zero()));
+        }
         if let Ok(cmd) = &result {
             // M110 [N<line>] sets the current line number (Marlin semantics)
             if let GCodeValue::M110(arg) = &cmd.value {
@@ -108,7 +262,7 @@ where
                 }
             } else if let Some(n) = cmd.line_tag {
                 match self.last_line_num {
-                    Some(last) if self.check_line_numbers && n != last.wrapping_add(1) => {
+                    Some(last) if sequence && n != last.wrapping_add(1) => {
                         return Err(GCodeLineParserError::LineNumberMismatch(last));
                     }
                     _ => self.last_line_num = Some(n),
@@ -131,6 +285,11 @@ where
 
         let mut tagged_line_num = None;
         let mut skip_gcode = false;
+        // The line has a second command word (G or M): refused as a whole at its end
+        let mut multiple_commands = false;
+        // A flow control line: refused at its end, unless a program follows it (see `processing::flow`)
+        #[cfg(feature = "with-gcode-params")]
+        let mut flow_line = false;
 
         loop {
             self.current_line = self.raw_parser.get_current_line();
@@ -138,6 +297,17 @@ where
                 None => {
                     hwa::trace!("EOF reading from stream");
                     self.tagged_line_num = tagged_line_num;
+                    #[cfg(feature = "with-gcode-params")]
+                    if flow_line {
+                        self.in_flow_line = true;
+                        return Err(GCodeLineParserError::Flow(
+                            self.current_line,
+                            crate::processing::params::error::NOT_IN_A_PROGRAM,
+                        ));
+                    }
+                    if multiple_commands {
+                        return Err(GCodeLineParserError::MultipleCommands(self.raw_parser.get_current_line()));
+                    }
                     match current_gcode.take() {
                         None => {
                             match raw_gcode_spec.take() {
@@ -178,9 +348,21 @@ where
                                         GCodeValue::Status,
                                     ));
                                 }
+                                #[cfg(feature = "grbl-compat")]
+                                async_gcode::GCode::RealTimeCommand(byte) => {
+                                    return Ok(GCodeCmd::new(
+                                        self.raw_parser.get_current_line(),
+                                        tagged_line_num,
+                                        GCodeValue::RealTime(byte),
+                                    ));
+                                }
                                 async_gcode::GCode::BlockDelete => {
                                     skip_gcode = true;
-                                    //crate::debug!("BlockDelete");
+                                    // The switch of the dialect (`$B`): the line runs as any other
+                                    #[cfg(feature = "dialect-rs274ngc")]
+                                    if crate::processing::rs274::enabled(_channel) {
+                                        skip_gcode = crate::processing::rs274::BLOCK_DELETE.load(core::sync::atomic::Ordering::Acquire);
+                                    }
                                 }
                                 async_gcode::GCode::LineNumber(n) => {
                                     tagged_line_num = n;
@@ -189,26 +371,85 @@ where
                                     if skip_gcode {
                                         continue;
                                     }
+                                    #[cfg(feature = "with-gcode-params")]
+                                    let mut evaluated = None;
+                                    #[cfg(feature = "with-gcode-params")]
+                                    if matches!(fv, async_gcode::RealValue::ExpressionText) {
+                                        match self.evaluate().await {
+                                            Ok(value) => evaluated = Some(value),
+                                            Err(code) => {
+                                                refuse(&mut current_gcode, self.current_line, tagged_line_num, code);
+                                                continue;
+                                            }
+                                        }
+                                    }
                                     let frx = match &fv {
+                                        #[cfg(feature = "with-gcode-params")]
+                                        async_gcode::RealValue::ExpressionText => {
+                                            evaluated.and_then(crate::processing::rs274::literal)
+                                        }
                                         async_gcode::RealValue::Literal(
                                             async_gcode::Literal::RealNumber(f),
                                         ) => Some((f.integer_part(), f.scale())),
                                         _ => None,
                                     };
+                                    // The words of a block, up to a command that is not of the
+                                    // dialect (`M104`, `$`...): alone in its line, as any
+                                    #[cfg(feature = "dialect-rs274ngc")]
+                                    if raw_gcode_spec.is_none()
+                                        && (current_gcode.is_some() || crate::processing::rs274::enabled(_channel))
+                                    {
+                                        use crate::processing::rs274::{Block, Push};
+                                        #[cfg(feature = "with-gcode-params")]
+                                        let give = |block: &mut Block| match evaluated {
+                                            Some(value) => block.push_value(ch, value),
+                                            None => block.push(ch, frx),
+                                        };
+                                        #[cfg(not(feature = "with-gcode-params"))]
+                                        let give = |block: &mut Block| block.push(ch, frx);
+                                        match &mut current_gcode {
+                                            Some(GCodeCmd { value: GCodeValue::Block(block), .. }) => {
+                                                if give(block) == Push::Foreign {
+                                                    block.refuse_foreign();
+                                                }
+                                                continue;
+                                            }
+                                            Some(_) => {}
+                                            None => {
+                                                let mut block = Block::new();
+                                                if give(&mut block) == Push::Taken {
+                                                    current_gcode.replace(GCodeCmd::new(
+                                                        self.current_line,
+                                                        tagged_line_num,
+                                                        GCodeValue::Block(block),
+                                                    ));
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                    }
                                     if let Some(current_gcode) = &mut current_gcode {
+                                        if is_second_command(&current_gcode.value, ch) {
+                                            // Neither command runs: executing the first one alone
+                                            // would drop the other silently (`G90 G0 X10`), or run
+                                            // it in the wrong mode (`G0 G90 X10`)
+                                            multiple_commands = true;
+                                            skip_gcode = true;
+                                            continue;
+                                        }
                                         // We already are building a GCodeCmd, so we update its fields
                                         update_current(current_gcode, ch, frx, fv)
                                     } else {
                                         raw_gcode_spec.replace(RawGCodeSpec::from(ch, frx));
 
-                                        let has_text_argument = match (ch, frx) {
+                                        let has_text_argument = matches!(
+                                            (ch, frx),
                                             ('m', Some((23, 0)))
-                                            | ('m', Some((28, 0)))
-                                            | ('m', Some((33, 0)))
-                                            | ('m', Some((117, 0)))
-                                            | ('m', Some((118, 0))) => true,
-                                            _ => false,
-                                        };
+                                                | ('m', Some((28, 0)))
+                                                | ('m', Some((33, 0)))
+                                                | ('m', Some((117, 0)))
+                                                | ('m', Some((118, 0)))
+                                        );
                                         // We need to start building the current GCodeCmd that is being parsed
                                         match init_current(ch, frx) {
                                             None => {
@@ -229,6 +470,37 @@ where
                                         }
                                     }
                                 }
+                                // Its value, from the end of the line on
+                                #[cfg(feature = "with-gcode-params")]
+                                async_gcode::GCode::Assignment => {
+                                    if skip_gcode {
+                                        continue;
+                                    }
+                                    match self.assign(_channel).await {
+                                        Ok(()) => self.assigned = true,
+                                        Err(code) => refuse(&mut current_gcode, self.current_line, tagged_line_num, code),
+                                    }
+                                }
+                                #[cfg(feature = "with-gcode-params")]
+                                async_gcode::GCode::Message => self.message = !skip_gcode,
+                                // The number of a program is nothing to do. The rest is for whoever
+                                // can go back in the lines
+                                #[cfg(feature = "with-gcode-params")]
+                                async_gcode::GCode::Flow => {
+                                    if skip_gcode {
+                                        continue;
+                                    }
+                                    let program_number = self.expression().iter().all(u8::is_ascii_digit);
+                                    let alone = current_gcode.is_none() && raw_gcode_spec.is_none() && !self.assigned;
+                                    if program_number {
+                                        continue;
+                                    }
+                                    if !alone {
+                                        refuse(&mut current_gcode, self.current_line, tagged_line_num, crate::processing::params::error::FLOW);
+                                        continue;
+                                    }
+                                    flow_line = true;
+                                }
                                 async_gcode::GCode::Text(value) => {
                                     if let Some(current_gcode) = &mut current_gcode {
                                         // We already are building a GCodeCmd, so we update its fields
@@ -239,10 +511,33 @@ where
                                     // Reset skip_gcode status
                                     skip_gcode = false;
                                     self.tagged_line_num = tagged_line_num;
+                                    #[cfg(feature = "with-gcode-params")]
+                                    if flow_line {
+                                        self.in_flow_line = true;
+                                        return Err(GCodeLineParserError::Flow(
+                                            self.current_line,
+                                            crate::processing::params::error::NOT_IN_A_PROGRAM,
+                                        ));
+                                    }
+                                    if multiple_commands {
+                                        return Err(GCodeLineParserError::MultipleCommands(self.current_line));
+                                    }
                                     match current_gcode.take() {
                                         None => {
                                             match raw_gcode_spec.take() {
                                                 None => {
+                                                    // An empty line, a comment or a line skipped has its
+                                                    // answer too: the hosts count them
+                                                    #[cfg(feature = "dialect-rs274ngc")]
+                                                    if !core::mem::take(&mut self.answered)
+                                                        && crate::processing::rs274::enabled(_channel)
+                                                    {
+                                                        return Ok(GCodeCmd::new(
+                                                            self.current_line,
+                                                            tagged_line_num,
+                                                            GCodeValue::Block(crate::processing::rs274::Block::new()),
+                                                        ));
+                                                    }
                                                     #[cfg(feature = "trace-commands")]
                                                     hwa::warn!("Ignoring empty line");
                                                     continue;
@@ -277,10 +572,18 @@ where
                         }
                         // Not logged here: the consumer of the line reports it (once)
                         Err(error) => {
-                            return Err(GCodeLineParserError::from_parser_error(
-                                self.current_line,
-                                error,
-                            ));
+                            let error = GCodeLineParserError::from_parser_error(self.current_line, error);
+                            // The marks around a program (`%`) are lines with nothing
+                            #[cfg(feature = "dialect-rs274ngc")]
+                            {
+                                if matches!(error, GCodeLineParserError::ParseError(_, ParseFailure::UnexpectedByte(b'%')))
+                                    && crate::processing::rs274::enabled(_channel)
+                                {
+                                    continue;
+                                }
+                                self.answered = true;
+                            }
+                            return Err(error);
                         }
                     }
                 }
@@ -322,9 +625,11 @@ where
             a..b
         };
         let mut content = trim(0..len);
-        // Checksum: the XOR of every byte before the '*'
-        if let Some(star) = line[content.clone()].iter().rposition(|b| *b == b'*') {
-            let star = content.start + star;
+        // Checksum: the XOR of every byte before the '*'. Within brackets it is a product
+        let star = line[content.clone()].iter().rposition(|b| *b == b'*').map(|star| content.start + star);
+        #[cfg(feature = "with-gcode-params")]
+        let star = star.filter(|star| !line[*star..].contains(&b']'));
+        if let Some(star) = star {
             let digits = &line[star + 1..content.end];
             let expected = (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
                 .then(|| digits.iter().fold(0u32, |v, d| v * 10 + u32::from(d - b'0')));
@@ -388,6 +693,11 @@ where
         self.raw_parser.get_current_line()
     }
 
+    #[cfg(feature = "dialect-rs274ngc")]
+    pub fn stream_mut(&mut self) -> &mut STREAM {
+        self.raw_parser.input_mut()
+    }
+
     pub async fn close(&mut self) {
         self.raw_parser.reset().await;
     }
@@ -399,11 +709,22 @@ where
     }
 }
 
+/// Whether the word `ch` starts another command in a line that already has one. The words of a GRBL
+/// system command (`$J=G91 X10 F600`) are its own
+fn is_second_command(_current: &GCodeValue, ch: char) -> bool {
+    #[cfg(feature = "grbl-compat")]
+    if matches!(_current, GCodeValue::GRBLCmd(_)) {
+        return false;
+    }
+    matches!(ch, 'g' | 'm')
+}
+
 /// Initialize and EMPTY GCodeValue variant from ch, frx spec coming from parser
-fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
+pub(crate) fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
     match (ch, frx) {
+        // A GRBL system command (`$`, `$$`, `$<n>=<value>`, `$J=`...): its words follow
         #[cfg(feature = "grbl-compat")]
-        ('$', None) => Some(GCodeValue::GRBLCmd),
+        ('$', frx) => Some(GCodeValue::GRBLCmd(crate::processing::GrblCmd::from_value(frx))),
         ('g', None) => Some(GCodeValue::G),
         #[cfg(feature = "with-motion")]
         ('g', Some((0, 0))) => Some(GCodeValue::G0(FXYZ::new())),
@@ -430,7 +751,7 @@ fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
         #[cfg(feature = "with-motion")]
         ('g', Some((21, 0))) => Some(GCodeValue::G21),
         #[cfg(feature = "with-motion")]
-        ('g', Some((28, 0))) => Some(GCodeValue::G28(EXYZ::new())),
+        ('g', Some((28, 0))) => Some(GCodeValue::G28(OEXYZ::new())),
         #[cfg(feature = "with-motion")]
         ('g', Some((29, 0))) => Some(GCodeValue::G29),
         #[cfg(feature = "with-motion")]
@@ -508,11 +829,12 @@ fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
         ('m', Some((106, 0))) => Some(GCodeValue::M106(SPD::new())),
         #[cfg(any(feature = "with-fan-layer", feature = "with-fan-extra-1"))]
         ('m', Some((107, 0))) => Some(GCodeValue::M107),
+        ('m', Some((108, 0))) => Some(GCodeValue::M108),
         #[cfg(feature = "with-hot-end")]
         ('m', Some((109, 0))) => Some(GCodeValue::M109(HotEndSR::new())),
         ('m', Some((110, 0))) => Some(GCodeValue::M110(N::new())),
         #[cfg(feature = "with-motion")]
-        ('m', Some((114, 0))) => Some(GCodeValue::M114),
+        ('m', Some((114, 0))) => Some(GCodeValue::M114(H::new())),
         ('m', Some((112, 0))) => Some(GCodeValue::M112),
         ('m', Some((115, 0))) => Some(GCodeValue::M115),
         ('m', Some((117, 0))) => Some(GCodeValue::M117(None)),
@@ -585,6 +907,8 @@ fn init_current(ch: char, frx: Option<(i32, u8)>) -> Option<GCodeValue> {
         ('m', Some((800, 0))) => Some(GCodeValue::M800(SJ::new())),
         #[cfg(feature = "with-motion")]
         ('m', Some((801, 0))) => Some(GCodeValue::M801),
+        #[cfg(feature = "dialect-rs274ngc")]
+        ('m', Some((803, 0))) => Some(GCodeValue::M803(SP::new())),
         #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
         ('m', Some((802, 0))) => Some(GCodeValue::M802),
         #[cfg(feature = "with-motion")]
@@ -618,12 +942,10 @@ fn update_current(
 ) {
     match &mut gcode_cmd.value {
         #[cfg(feature = "grbl-compat")]
-        GCodeValue::Status => match (ch, frx) {
-            ('I', Some(_val)) => {
-                hwa::warn!("TODO!!");
-            }
-            _ => {}
-        },
+        GCodeValue::GRBLCmd(cmd) => cmd.update(ch, frx, |_coords| {
+            #[cfg(feature = "with-motion")]
+            update_efsxyz(_coords, ch, frx)
+        }),
         #[cfg(feature = "with-motion")]
         #[cfg(all(feature = "with-probe", feature = "with-z-axis"))]
         #[allow(unused_variables)] // Without X/Y axes: every word is ignored
@@ -806,6 +1128,11 @@ fn update_current(
             set_word(&mut p.p, 'p', ch, frx);
             set_word(&mut p.d, 'd', ch, frx);
         }
+        #[cfg(feature = "dialect-rs274ngc")]
+        GCodeValue::M803(p) => {
+            set_word(&mut p.s, 's', ch, frx);
+            set_word(&mut p.p, 'p', ch, frx);
+        }
         GCodeValue::M3(p) | GCodeValue::M4(p) => set_word(&mut p.s, 's', ch, frx),
         #[cfg(all(feature = "with-hot-end", feature = "with-e-axis"))]
         GCodeValue::M302(p) => {
@@ -855,63 +1182,67 @@ fn update_current(
                 p.u.replace(frx.map_or(hwa::math::ONE, helpers::to_fixed));
             }
         }
-        // The axes to home: their words are flags (`G28 X Y`), also with a value (ignored, as Marlin)
+        // The axes to home: their words are flags (`G28 X Y`), also with a value (ignored, as Marlin).
+        // `O`: only when the position is not known
         #[cfg(feature = "with-motion")]
         #[allow(unused_variables)] // No axes enabled: every word is ignored
-        GCodeValue::G28(coord) => match (ch, frx) {
+        GCodeValue::G28(words) => match (ch, frx) {
+            ('o', _) => {
+                words.o = true;
+            }
             #[cfg(feature = "with-e-axis")]
             ('e', val) => {
-                coord.e.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.e.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             //
             #[cfg(feature = "with-x-axis")]
             ('x', val) => {
-                coord.x.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.x.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-y-axis")]
             ('y', val) => {
-                coord.y.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.y.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-z-axis")]
             ('z', val) => {
-                coord.z.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.z.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             //
             #[cfg(feature = "with-a-axis")]
             ('a', val) => {
-                coord.a.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.a.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-b-axis")]
             ('b', val) => {
-                coord.b.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.b.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-c-axis")]
             ('c', val) => {
-                coord.c.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.c.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-i-axis")]
             ('i', val) => {
-                coord.i.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.i.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-j-axis")]
             ('j', val) => {
-                coord.j.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.j.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-k-axis")]
             ('k', val) => {
-                coord.k.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.k.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-u-axis")]
             ('u', val) => {
-                coord.u.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.u.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-v-axis")]
             ('v', val) => {
-                coord.v.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.v.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             #[cfg(feature = "with-w-axis")]
             ('w', val) => {
-                coord.w.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
+                words.axes.w.replace(val.map_or(hwa::math::ZERO, helpers::to_fixed));
             }
             _ => {}
         },
@@ -1005,11 +1336,8 @@ fn update_current(
                 file.replace(mstr);
             }
         }
-        GCodeValue::M37(coord) => match (ch, frx) {
-            ('s', Some(val)) => {
-                coord.s.replace(helpers::to_fixed(val));
-            }
-            _ => {}
+        GCodeValue::M37(coord) => if let ('s', Some(val)) = (ch, frx) {
+            coord.s.replace(helpers::to_fixed(val));
         },
         #[cfg(feature = "with-hot-end")]
         GCodeValue::M104(coord) => match (ch, frx) {
@@ -1040,17 +1368,11 @@ fn update_current(
             }
         }
         #[cfg(feature = "with-hot-bed")]
-        GCodeValue::M140(coord) => match (ch, frx) {
-            ('s', Some(val)) => {
-                coord.s.replace(helpers::to_fixed(val));
-            }
-            _ => {}
+        GCodeValue::M140(coord) => if let ('s', Some(val)) = (ch, frx) {
+            coord.s.replace(helpers::to_fixed(val));
         },
-        GCodeValue::M211(coord) => match (ch, frx) {
-            ('s', Some(val)) => {
-                coord.s.replace(helpers::to_fixed(val));
-            }
-            _ => {}
+        GCodeValue::M211(coord) => if let ('s', Some(val)) = (ch, frx) {
+            coord.s.replace(helpers::to_fixed(val));
         },
         GCodeValue::M220(args) => match (ch, frx) {
             ('s', Some(val)) => {
@@ -1074,17 +1396,18 @@ fn update_current(
             }
             _ => {}
         },
-        GCodeValue::M110(coord) => match (ch, frx) {
-            ('n', Some(val)) => {
-                coord.n.replace(helpers::to_fixed(val));
-            }
-            _ => {}
+        GCodeValue::M110(coord) => if let ('n', Some(val)) = (ch, frx) {
+            coord.n.replace(helpers::to_fixed(val));
         },
-        GCodeValue::M503(param) => match (ch, frx) {
-            ('s', Some(val)) => {
-                param.s.replace(helpers::to_fixed(val));
+        // `H` (printhor), a flag: then the axes homed. Marlin's words (`D`, `E`, `R`) are ignored
+        #[cfg(feature = "with-motion")]
+        GCodeValue::M114(words) => {
+            if ch == 'h' {
+                words.h = true;
             }
-            _ => {}
+        }
+        GCodeValue::M503(param) => if let ('s', Some(val)) = (ch, frx) {
+            param.s.replace(helpers::to_fixed(val));
         },
         #[cfg(feature = "with-motion")]
         GCodeValue::M800(param) => match (ch, frx) {
@@ -1290,6 +1613,21 @@ impl defmt::Format for ParseFailure {
     }
 }
 
+/// The line being read is refused, for a value that can not be evaluated
+#[cfg(feature = "with-gcode-params")]
+fn refuse(current: &mut Option<GCodeCmd>, line: u32, tag: Option<u32>, code: u8) {
+    use crate::processing::rs274::Block;
+    match current {
+        Some(GCodeCmd { value: GCodeValue::Block(block), .. }) => block.fail(code),
+        // Also in place of a command that is not of the dialect (`M104 S[1/0]`)
+        _ => {
+            let mut block = Block::new();
+            block.fail(code);
+            current.replace(GCodeCmd::new(line, tag, GCodeValue::Block(block)));
+        }
+    }
+}
+
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum GCodeLineParserError {
@@ -1300,6 +1638,11 @@ pub enum GCodeLineParserError {
     BadChecksum(u32, u8, u8),
     /// The Gcode was not implemented. Holds its name (no heap: a G/M code fits in 24 bytes)
     GCodeNotImplemented(u32, GCodeName),
+    /// The line has more than one command (`G90 G0 X10`): refused as a whole, nothing of it runs
+    MultipleCommands(u32),
+    /// A flow control line (`o100 while [#1 lt 5]`, `M98`) that can not be followed (line, error code)
+    #[cfg(feature = "with-gcode-params")]
+    Flow(u32, u8),
     /// EOF Reading from parser
     EOF,
     /// Unexpected fatal error
@@ -1454,6 +1797,9 @@ impl defmt::Format for GCodeLineParserError {
                     string.as_str()
                 );
             }
+            GCodeLineParserError::MultipleCommands(ln) => {
+                defmt::write!(fmt, "MultipleCommands(line={})", ln);
+            }
             GCodeLineParserError::FatalError => {
                 defmt::write!(fmt, "FatalError");
             }
@@ -1595,10 +1941,7 @@ mod tests {
         type Item = Result<u8, async_gcode::Error>;
 
         async fn next(&mut self) -> Option<Self::Item> {
-            match self.buff.pop_front() {
-                None => None,
-                Some(_b) => Some(Ok(_b)),
-            }
+            self.buff.pop_front().map(Ok)
         }
 
         async fn recovery_check(&mut self) {}
@@ -1734,17 +2077,57 @@ mod tests {
         }
     }
 
-    /// GRBL system commands (`grbl-compat`): `$I` (and `$`, `$$`) is the build info request, and
-    /// the next line is parsed as usual
+    /// GRBL system commands (`grbl-compat`): each one, built from its words, and the next line is
+    /// parsed as usual
     #[cfg(feature = "grbl-compat")]
     #[futures_test::test]
     async fn test_grbl_system_commands() {
-        for line in ["$I\n", "$\n", "$$\n"] {
-            let stream = BufferStream::new(alloc::format!("{}M105\n", line).as_bytes().to_vec().into());
+        use crate::processing::GrblCmd;
+        let r = |v: i32, scale: u32| hwa::math::Real::new(v.into(), scale);
+        let cases = [
+            ("$", GrblCmd::Help),
+            ("$I", GrblCmd::Info),
+            ("$$", GrblCmd::Settings),
+            ("$G", GrblCmd::ParserState),
+            ("$#", GrblCmd::Offsets),
+            ("$H", GrblCmd::Home),
+            ("$X", GrblCmd::Unlock),
+            ("$21=1", GrblCmd::Set(21, Some(r(1, 0)))),
+            ("$130 = 220.5", GrblCmd::Set(130, Some(r(2205, 1)))),
+            // Without a value, a setting is not a command (refused when executed)
+            ("$21", GrblCmd::Set(21, None)),
+            // Not supported: refused when executed
+            ("$N2=G21", GrblCmd::Unsupported),
+            ("$SLX", GrblCmd::Unsupported),
+            ("$RST=X", GrblCmd::Unsupported),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$C", GrblCmd::Check),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$B", GrblCmd::Switch('b')),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$O", GrblCmd::Switch('o')),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$SLP", GrblCmd::Sleep(3)),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$L=120", GrblCmd::StartLine(Some(120))),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$L=1.5", GrblCmd::Unsupported),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$N", GrblCmd::StartupLines),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$RST=$", GrblCmd::Restore(4, Some('$'))),
+            #[cfg(feature = "dialect-rs274ngc")]
+            ("$RST=#", GrblCmd::Restore(4, Some('#'))),
+            ("$$1", GrblCmd::Unsupported),
+            ("$HX", GrblCmd::Unsupported),
+            ("$1.5=2", GrblCmd::Unsupported),
+        ];
+        for (line, expected) in cases {
+            let stream = BufferStream::new(alloc::format!("{}\nM105\n", line).as_bytes().to_vec().into());
             let mut parser = GCodeLineParser::new(stream);
             assert_eq!(
                 parser.next_gcode(CommChannel::Internal).await.map(|g| g.value),
-                Ok(GCodeValue::GRBLCmd),
+                Ok(GCodeValue::GRBLCmd(expected)),
                 "{:?}",
                 line
             );
@@ -1755,6 +2138,95 @@ mod tests {
                 line
             );
         }
+    }
+
+    /// The startup lines keep their words as they were written, and give the same block back
+    #[cfg(feature = "dialect-rs274ngc")]
+    #[futures_test::test]
+    async fn test_startup_lines() {
+        use crate::processing::GrblCmd;
+        for (line, text) in [
+            ("$N0=G54 g20 X-0.05 S1000", "G54G20X-0.05S1000"),
+            ("$N1=G59.1Y12.500", "G59.1Y12.500"),
+            ("$N0=", ""),
+        ] {
+            let stream = BufferStream::new(alloc::format!("{}\n", line).as_bytes().to_vec().into());
+            let mut parser = GCodeLineParser::new(stream);
+            let parsed = parser.next_gcode(CommChannel::Internal).await.map(|g| g.value);
+            let Ok(GCodeValue::GRBLCmd(GrblCmd::SetStartupLine(_, Some(kept)))) = parsed else {
+                panic!("{:?}: {:?}", line, parsed);
+            };
+            assert_eq!(kept.as_str(), text);
+            let mut again = crate::processing::grbl::StartupLine::EMPTY;
+            assert!(!kept.too_long());
+            assert_eq!(kept.block().is_some_and(|b| b.is_empty()), text.is_empty());
+            // Written again from its block, word by word
+            again.clone_from(&kept);
+            assert_eq!(again.block(), kept.block());
+        }
+        // The text of `$I`: any words, also beginning with a number
+        for (line, text) in [("$I=Mill n 2", "MILLN2"), ("$I=3018 pro", "3018PRO"), ("$I=", "")] {
+            let stream = BufferStream::new(alloc::format!("{}\n", line).as_bytes().to_vec().into());
+            match GCodeLineParser::new(stream).next_gcode(CommChannel::Internal).await.map(|g| g.value) {
+                Ok(GCodeValue::GRBLCmd(GrblCmd::SetInfo(kept))) => assert_eq!(kept.as_str(), text),
+                other => panic!("{:?}: {:?}", line, other),
+            }
+        }
+        let block = |line: &str| {
+            let mut b = crate::processing::rs274::Block::new();
+            for (ch, v) in [('g', (591, 1)), ('y', (12500, 3))] {
+                b.push(ch, Some(v));
+            }
+            (line.len(), b)
+        };
+        let stream = BufferStream::new(b"$N1=G59.1Y12.500\n".to_vec().into());
+        let mut parser = GCodeLineParser::new(stream);
+        if let Ok(GCodeValue::GRBLCmd(GrblCmd::SetStartupLine(1, Some(kept)))) =
+            parser.next_gcode(CommChannel::Internal).await.map(|g| g.value)
+        {
+            assert_eq!(kept.block(), Some(block("").1));
+        } else {
+            panic!("$N1");
+        }
+    }
+
+    /// GRBL jogs (`$J=`): the coordinates, the feed rate, the distance mode and the units of each
+    /// one, and why the invalid ones are refused (`GRBL` errors 16 and 22)
+    #[cfg(all(feature = "grbl-compat", feature = "with-motion", feature = "with-x-axis", feature = "with-y-axis"))]
+    #[futures_test::test]
+    async fn test_grbl_jogs() {
+        use crate::processing::GrblCmd;
+        let r = |v: i32, scale: u32| hwa::math::Real::new(v.into(), scale);
+        async fn parse(line: &str) -> crate::processing::grbl::Jog {
+            let stream = BufferStream::new(alloc::format!("{}\n", line).as_bytes().to_vec().into());
+            let mut parser = GCodeLineParser::new(stream);
+            match parser.next_gcode(CommChannel::Internal).await.map(|g| g.value) {
+                Ok(GCodeValue::GRBLCmd(GrblCmd::Jog(jog))) => jog,
+                other => panic!("{:?}: {:?}", line, other),
+            }
+        }
+        macro_rules! jog {
+            ($line:expr) => {
+                parse($line).await
+            };
+        }
+        // As UGS sends it: the units, the distance mode, the displacement and the feed rate
+        let j = jog!("$J=G21G91X-10.5F600");
+        assert_eq!((j.relative, j.inches, j.refusal()), (Some(true), Some(false), None));
+        assert_eq!((j.coords.x, j.coords.y, j.coords.f), (Some(r(-105, 1)), None, Some(r(600, 0))));
+        // Spaces, an absolute target in inches
+        let j = jog!("$J= G20 G90 X1 Y2 F10");
+        assert_eq!((j.relative, j.inches, j.refusal()), (Some(false), Some(true), None));
+        assert_eq!((j.coords.x, j.coords.y), (Some(r(1, 0)), Some(r(2, 0))));
+        // The modal distance mode when none is given
+        assert_eq!(jog!("$J=X1F100").relative, None);
+        // Refused: without the feed rate, without `=`, with a word a jog does not take
+        assert_eq!(jog!("$J=G91X5").refusal(), Some(22));
+        assert_eq!(jog!("$JX5F100").refusal(), Some(16));
+        assert!(jog!("$J=G53X5F100").machine);
+        assert_eq!(jog!("$J=G91 M3 X5 F100").refusal(), Some(16));
+        assert_eq!(jog!("$J=G91 S100 X5 F100").refusal(), Some(16));
+        assert_eq!(jog!("$J=G91 X5 F0").refusal(), Some(22));
     }
 
     #[futures_test::test]
@@ -1853,6 +2325,22 @@ mod tests {
                 GCodeValue::M118(Some("Hello World!".into()))
             ))
         )
+    }
+
+    /// The abort sequence of a BTT TFT printing from its own media: its words are part of the text
+    /// (see `EchoWords`)
+    #[futures_test::test]
+    async fn test_m118_words_and_m108() {
+        let stream = BufferStream::new("M118 P0 A1 action:cancel\nM108\n".as_bytes().to_vec().into());
+        let mut parser = GCodeLineParser::new(stream);
+        assert_eq!(
+            parser.next_gcode(CommChannel::Internal).await,
+            Ok(GCodeCmd::new(0, None, GCodeValue::M118(Some("P0 A1 action:cancel".into()))))
+        );
+        assert_eq!(
+            parser.next_gcode(CommChannel::Internal).await,
+            Ok(GCodeCmd::new(1, None, GCodeValue::M108))
+        );
     }
 
     #[futures_test::test]
@@ -1976,9 +2464,10 @@ mod tests {
             None,
             Some((0, 0)),
             Some((1, 0)),
-            Some((862_2, 1)),
-            Some((38_02, 2)),
-            Some((29_10, 2)),
+            // The code and its decimals: 862.2 as (8622, 1), 38.02 as (3802, 2)
+            Some((862 * 10 + 2, 1)),
+            Some((38 * 100 + 2, 2)),
+            Some((29 * 100 + 10, 2)),
             Some((-5, 0)),
             Some((-15, 1)),
             Some((i32::MAX, 0)),
@@ -1992,7 +2481,7 @@ mod tests {
                 assert_eq!(format!("{:?}", raw), expected);
             }
         }
-        assert_eq!(RawGCodeSpec::from('m', Some((862_2, 1))).name().as_str(), "M862.2");
+        assert_eq!(RawGCodeSpec::from('m', Some((862 * 10 + 2, 1))).name().as_str(), "M862.2");
         // The longest name fits (a [GCodeName] truncates)
         assert_eq!(
             RawGCodeSpec::from('g', Some((i32::MIN, 0))).name().as_str(),
@@ -2078,11 +2567,36 @@ mod tests {
         #[cfg(all(feature = "with-motion", feature = "with-x-axis", feature = "with-y-axis", feature = "with-z-axis"))]
         {
             match parse("G28 X Y\n").await {
-                GCodeValue::G28(axes) => assert!(axes.x == zero && axes.y == zero && axes.z.is_none()),
+                GCodeValue::G28(g) => assert!(!g.o && g.axes.x == zero && g.axes.y == zero && g.axes.z.is_none()),
                 other => panic!("{:?}", other),
             }
             match parse("G28 Z5\n").await {
-                GCodeValue::G28(axes) => assert!(axes.x.is_none() && axes.z.is_some()),
+                GCodeValue::G28(g) => assert!(g.axes.x.is_none() && g.axes.z.is_some()),
+                other => panic!("{:?}", other),
+            }
+            // `O` (Marlin's): only when the position is not known, alone or with axes
+            match parse("G28 O\n").await {
+                GCodeValue::G28(g) => assert!(g.o && g.axes.x.is_none() && g.axes.y.is_none() && g.axes.z.is_none()),
+                other => panic!("{:?}", other),
+            }
+            match parse("G28 O Z\n").await {
+                GCodeValue::G28(g) => assert!(g.o && g.axes.x.is_none() && g.axes.z == zero),
+                other => panic!("{:?}", other),
+            }
+        }
+        // M114: the position, as Marlin's; `H` (printhor) asks for the axes homed too
+        #[cfg(feature = "with-motion")]
+        {
+            match parse("M114\n").await {
+                GCodeValue::M114(m) => assert!(!m.h),
+                other => panic!("{:?}", other),
+            }
+            match parse("M114 H\n").await {
+                GCodeValue::M114(m) => assert!(m.h),
+                other => panic!("{:?}", other),
+            }
+            match parse("M114 D\n").await {
+                GCodeValue::M114(m) => assert!(!m.h),
                 other => panic!("{:?}", other),
             }
         }
@@ -2384,7 +2898,7 @@ mod tests {
             ('m', Some((109, 0))) => Some(GCodeValue::M109(S::new())),
             ('m', Some((110, 0))) => Some(GCodeValue::M110(N::new())),
             #[cfg(feature = "with-motion")]
-            ('m', Some((114, 0))) => Some(GCodeValue::M114),
+            ('m', Some((114, 0))) => Some(GCodeValue::M114(H::new())),
             ('m', Some((115, 0))) => Some(GCodeValue::M115),
             ('m', Some((117, 0))) => Some(GCodeValue::M117(None)),
             ('m', Some((118, 0))) => Some(GCodeValue::M118(None)),
@@ -2459,7 +2973,7 @@ mod tests {
         );
         assert_eq!(
             parser.next_gcode(CommChannel::Internal).await,
-            Ok(GCodeCmd::new(8, None, GCodeValue::G28(EXYZ::new())))
+            Ok(GCodeCmd::new(8, None, GCodeValue::G28(OEXYZ::new())))
         );
         assert_eq!(
             parser.next_gcode(CommChannel::Internal).await,
@@ -2594,6 +3108,57 @@ mod tests {
         parser.next_gcode(CommChannel::Internal).await.map(|cmd| cmd.value)
     }
 
+    /// A line with several commands is refused as a whole, whatever their order, and the next line is
+    /// read as usual
+    #[cfg(feature = "with-motion")]
+    #[futures_test::test]
+    async fn several_commands_in_a_line_are_refused() {
+        for line in ["G90 G0 X10 Y10", "G0 G90 X10", "G21 G90 G17", "G28 G91 Z0", "G1 X1 M3 S100", "M3 S10 G1 X1", "G90G0X1"] {
+            // Ended by a new line, and by the end of the file
+            for (end, next) in [("\nM115\n", true), ("", false)] {
+                let text = alloc::format!("{}{}", line, end);
+                let mut parser = GCodeLineParser::new(BufferStream::new(text.into_bytes().into()));
+                let result = parser.next_gcode(CommChannel::Internal).await;
+                assert!(matches!(result, Err(GCodeLineParserError::MultipleCommands(_))), "{}: {:?}", line, result);
+                if next {
+                    assert!(matches!(
+                        parser.next_gcode(CommChannel::Internal).await,
+                        Ok(GCodeCmd { value: GCodeValue::M115, .. })
+                    ));
+                }
+            }
+        }
+        // A block deleted, comments and texts are not commands
+        assert!(matches!(parse_one(b"/G90 G0 X1\nM115\n").await, Ok(GCodeValue::M115)));
+        assert!(matches!(parse_one(b"G90 (G0 X1) ; G1\n").await, Ok(GCodeValue::G90)));
+        assert!(matches!(parse_one(b"M117 G0 M3\n").await, Ok(GCodeValue::M117(Some(_)))));
+        #[cfg(feature = "grbl-compat")]
+        assert!(matches!(parse_one(b"$J=G91 G21 X1 F10\n").await, Ok(GCodeValue::GRBLCmd(_))));
+    }
+
+    /// A numbered line refused by its content counts as received: the host is not asked for it again
+    #[cfg(feature = "with-motion")]
+    #[futures_test::test]
+    async fn a_refused_numbered_line_is_not_asked_again() {
+        let text = b"N1 M115\nN2 G90 G0 X1\nN3 M9999\nN4 M115\nN6 G90 G0 X1\n";
+        let mut parser = GCodeLineParser::new(BufferStream::new(text.to_vec().into())).with_line_number_check();
+        assert!(parser.next_gcode(CommChannel::Internal).await.is_ok());
+        assert!(matches!(
+            parser.next_gcode(CommChannel::Internal).await,
+            Err(GCodeLineParserError::MultipleCommands(_))
+        ));
+        assert!(matches!(
+            parser.next_gcode(CommChannel::Internal).await,
+            Err(GCodeLineParserError::GCodeNotImplemented(..))
+        ));
+        assert!(parser.next_gcode(CommChannel::Internal).await.is_ok());
+        // Out of sequence: that one is asked again
+        assert_eq!(
+            parser.next_gcode(CommChannel::Internal).await.err(),
+            Some(GCodeLineParserError::LineNumberMismatch(4))
+        );
+    }
+
     /// The codes without words, and the words a code does not take (ignored, as Marlin)
     #[futures_test::test]
     async fn codes_without_words_and_ignored_words() {
@@ -2648,7 +3213,8 @@ mod tests {
     async fn the_words_of_the_extra_axes() {
         let real = |v: f32| Some(hwa::math::Real::from_f32(v));
         match parse_one(b"G28 A B C I J K U V W\n").await {
-            Ok(GCodeValue::G28(c)) => {
+            Ok(GCodeValue::G28(g)) => {
+                let c = g.axes;
                 assert_eq!([c.a, c.b, c.c, c.i, c.j, c.k, c.u, c.v, c.w], [Some(hwa::math::ZERO); 9])
             }
             other => panic!("unexpected {:?}", other),
