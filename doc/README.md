@@ -56,6 +56,7 @@ and the status of each feature are in the [root README](../README.md).
 * [Hybrid motion profile](MOTION_PROFILE.md): the jerk-limited double S-curve and the polynomial
   blend every move is executed along, and how the look-ahead chains them.
 * [Input shaping](INPUT_SHAPING.md): `M593`, feature `with-input-shaping`.
+* [Z anti-aliasing](Z_ANTIALIASING.md): `M205 Z`, feature `with-z-antialiasing`.
 * [Pressure advance](PRESSURE_ADVANCE.md): `M900` (and `M572`), feature `with-pressure-advance`.
 * [Mesh bed leveling](MESH_LEVELING.md): `G29`, `M420`, feature `with-mesh-leveling`.
 * [PID autotune](PID_AUTOTUNE.md): `M303`, the relay experiment and the Ziegler–Nichols rules.

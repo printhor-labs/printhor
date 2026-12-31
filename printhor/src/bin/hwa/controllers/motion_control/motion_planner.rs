@@ -887,6 +887,16 @@ impl MotionQueue {
                                         v_ref,
                                         self.motion_config.get_corner_speed_change(),
                                     );
+                                    #[cfg(feature = "with-z-antialiasing")]
+                                    {
+                                        curr_segment.proj_prev = motion::z_speed_factor(
+                                            curr_segment.proj_prev,
+                                            &prev_segment.unit_vector_dir,
+                                            &curr_segment.unit_vector_dir,
+                                            v_ref,
+                                            self.motion_config.get_corner_speed_change_z(),
+                                        );
+                                    }
                                     if proj.is_defined_positive() {
                                         hwa::debug!(
                                             "RingBuffer [{:?}, {:?}] chained: ({:?}) proj ({:?}) = ({:?})",
@@ -1164,6 +1174,8 @@ impl MotionQueue {
         if raised {
             // The corners: the same change of velocity, a lower fraction of the new speeds
             let dv = self.motion_config.get_corner_speed_change();
+            #[cfg(feature = "with-z-antialiasing")]
+            let dv_z = self.motion_config.get_corner_speed_change_z();
             for offset in 1..rb.used {
                 let Ok(older) = rb.planned_segment_from_tail(offset + 1) else {
                     continue;
@@ -1172,6 +1184,16 @@ impl MotionQueue {
                 if let Ok(newer) = rb.mut_planned_segment_from_tail(offset) {
                     let proj = motion::junction_projection(&direction, &newer.unit_vector_dir);
                     newer.proj_prev = motion::corner_speed_factor(proj, v.min(newer.speed_target_su_s), dv);
+                    #[cfg(feature = "with-z-antialiasing")]
+                    {
+                        newer.proj_prev = motion::z_speed_factor(
+                            newer.proj_prev,
+                            &direction,
+                            &newer.unit_vector_dir,
+                            v.min(newer.speed_target_su_s),
+                            dv_z,
+                        );
+                    }
                 }
             }
             let _ = motion::perform_motion_chaining(&mut rb, self.displacement_tolerance());

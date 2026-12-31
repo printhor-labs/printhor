@@ -34,6 +34,8 @@ pub const RUNTIME_SETTINGS: &[RuntimeSetting] = &[
     RuntimeSetting { code: "M201", param: "DEFAULT_MAX_ACCEL_PS", feature: None, words: &[], comment: "max acceleration (units/s²)" },
     // M205 X Y: the corner speed change, as Marlin's classic jerk of X and Y
     RuntimeSetting { code: "M205", param: "DEFAULT_CORNER_SPEED_CHANGE_PS", feature: None, words: &["x", "y"], comment: "corner speed change (units/s), Marlin's classic jerk" },
+    // M205 Z: the one of the Z axis alone, for beads that follow a surface
+    RuntimeSetting { code: "M205", param: "DEFAULT_CORNER_SPEED_CHANGE_Z_PS", feature: Some("with-z-antialiasing"), words: &["z"], comment: "corner speed change of Z (units/s), Marlin's classic jerk of Z" },
     RuntimeSetting { code: "M800", param: "DEFAULT_MAX_JERK_PS", feature: None, words: &[], comment: "S-curve jerk (units/s³)" },
     RuntimeSetting { code: "M851", param: "DEFAULT_PROBE_OFFSET_FU", feature: Some("with-probe"), words: &[], comment: "probe offset (units)" },
     RuntimeSetting { code: "M218", param: "DEFAULT_LASER_SPINDLE_OFFSET_FU", feature: Some("with-laser-or-spindle"), words: &[], comment: "laser/spindle tool offset from the probe, or the nozzle without one (units)" },
@@ -220,6 +222,19 @@ mod tests {
         assert!(!script.contains("M907"), "{script}");
         assert!(script.contains("M500"), "{script}");
         assert!(script.ends_with("M503 ; report the settings\n"), "{script}");
+    }
+
+    /// The junction limit of Z only exists in a build with the Z anti-aliasing
+    #[test]
+    fn the_corner_speed_change_of_z_goes_with_its_feature() {
+        let real: crate::catalog::Catalog = serde_json::from_str(include_str!("../../../catalog/catalog.json")).unwrap();
+        let board = real.boards.iter().find(|b| b.id == "skr_mini_e3_v3").unwrap();
+        let mut spec = BuildSpec::new(&board.id, &board.profiles[0].id);
+        spec.set_purpose(&real, crate::machine::Purpose::Fdm);
+        let script = |spec: &BuildSpec| settings_gcode(&spec.resolve(&real).unwrap(), SettingsScope::All);
+        assert!(!script(&spec).contains("M205 Z"));
+        spec.extra_features.push("with-z-antialiasing".into());
+        assert!(script(&spec).contains("M205 Z2 ;"), "{}", script(&spec));
     }
 
     #[test]

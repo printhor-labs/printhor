@@ -54,6 +54,7 @@ impl Issue {
 pub const REQUIREMENTS: &[(&str, &[&str])] = &[
     ("with-input-shaping", &["with-x-axis", "with-y-axis"]),
     ("with-pressure-advance", &["with-e-axis"]),
+    ("with-z-antialiasing", &["with-motion-chaining", "with-z-axis"]),
     ("with-volumetric-extrusion", &["with-e-axis"]),
     ("with-motion-core", &["with-motion"]),
 ];
