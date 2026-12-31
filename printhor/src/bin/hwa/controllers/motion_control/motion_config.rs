@@ -641,6 +641,19 @@ impl MotionConfig {
         self.cfg.apply(|m| m.corner_speed_change_su_s)
     }
 
+    /// Largest instantaneous velocity change of Z at a junction (`space_units`/s, `0`: only the one of
+    /// the corner), see `DEFAULT_CORNER_SPEED_CHANGE_Z_PS`
+    #[cfg(feature = "with-z-antialiasing")]
+    pub fn set_corner_speed_change_z(&self, dv: Real) {
+        let dv = dv.max(hwa::math::ZERO);
+        self.cfg.apply_mut(|m| m.corner_speed_change_z_su_s = dv);
+    }
+
+    #[cfg(feature = "with-z-antialiasing")]
+    pub fn get_corner_speed_change_z(&self) -> Real {
+        self.cfg.apply(|m| m.corner_speed_change_z_su_s)
+    }
+
     pub fn get_min_speed(&self) -> TVector<Real> {
         self.cfg.apply(|m| m.min_speed_su)
     }
@@ -672,6 +685,8 @@ impl MotionConfig {
         self.set_max_jerk(Contract::DEFAULT_MAX_JERK_PS);
         self.set_default_travel_speed(Contract::DEFAULT_TRAVEL_SPEED_PS);
         self.set_corner_speed_change(Contract::DEFAULT_CORNER_SPEED_CHANGE_PS);
+        #[cfg(feature = "with-z-antialiasing")]
+        self.set_corner_speed_change_z(Real::from_f32(DEFAULT_CORNER_SPEED_CHANGE_Z_PS));
         self.set_space_units_per_world_unit(Contract::DEFAULT_UNITS_PER_WU);
         self.set_micro_steps_per_axis(Contract::DEFAULT_MICRO_STEPS_PER_AXIS);
         self.set_world_center(Contract::DEFAULT_WORLD_CENTER_FU);
@@ -850,6 +865,9 @@ pub struct MotionConfigContent {
 
     /// Largest instantaneous velocity change at a junction in `space_units`/s (`0`: unlimited)
     corner_speed_change_su_s: Real,
+    /// The same of the Z axis alone (`0`: only the one of the corner)
+    #[cfg(feature = "with-z-antialiasing")]
+    corner_speed_change_z_su_s: Real,
 
     /// The scale of `space_unit` by `space_magnitude`, not considering micro-stepping
     units_per_space_magnitude: TVector<Real>,
@@ -1094,6 +1112,15 @@ const LIMIT_REFUSAL_BYTES: ([u8; 38], usize) = {
     (line, n)
 };
 
+/// Largest instantaneous change of the velocity of the Z axis at the junction of two moves
+/// (`space_units`/s, as Marlin's `M205 Z`), with `with-z-antialiasing`: a slope that changes from `z₁`
+/// to `z₂` (the Z of the unit vectors) is crossed at no more than `Δv / |z₂ − z₁|`. The Z axis (a lead
+/// screw) starts at once at far less than X and Y. `0`: only the limit of the corner. Settable with
+/// `M205 Z` and stored with `M500`.
+#[cfg(feature = "with-z-antialiasing")]
+#[const_env::env_item("DEFAULT_CORNER_SPEED_CHANGE_Z_PS")]
+const DEFAULT_CORNER_SPEED_CHANGE_Z_PS: f32 = 2.0;
+
 /// The default pressure advance factor `K` (seconds, `M900 K`, restored by `M502`): 0.5 s, the
 /// middle of the usual Bowden range (0.3-1 s; direct drives need 0.02-0.1 s: build with
 /// `DEFAULT_PRESSURE_ADVANCE_K`, or set it with `M900`/`M572` and store it with `M500`). Higher
@@ -1241,6 +1268,8 @@ impl MotionConfigContent {
 
             default_travel_speed: hwa::math::ONE,
             corner_speed_change_su_s: hwa::math::ZERO,
+            #[cfg(feature = "with-z-antialiasing")]
+            corner_speed_change_z_su_s: hwa::math::ZERO,
             units_per_space_magnitude: TVector::new_with_const_value(hwa::math::ONE),
             micro_steps_per_axis: TVector::new_with_const_value(1),
             world_center_fu: TVector::new_with_const_value(hwa::math::ZERO),

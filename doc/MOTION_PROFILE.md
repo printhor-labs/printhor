@@ -33,6 +33,8 @@ move).
   2v\sin(\theta/2) \le \Delta v_{max}$. The directions are those of the motion axes, the extruder
   excluded: how much a move extrudes does not turn the path, so a straight line whose moves
   extrude differently (a travel among extrusions, a change of line width) is crossed at its speed.
+  With `with-z-antialiasing` the jump of the Z axis alone is limited too (`M205 Z`, see
+  [Z_ANTIALIASING.md](Z_ANTIALIASING.md)).
   A move of the extruder alone (a retraction, a recover) has no direction there: the motion axes
   stop at its junction with a move of theirs, and two such moves are chained along the extruder.
   Then the speeds are propagated backwards and forwards so

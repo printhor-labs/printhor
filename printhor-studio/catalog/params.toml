@@ -174,6 +174,9 @@ help = "Homing speed of each axis (Marlin's HOMING_FEEDRATE_MM_M divided by 60):
 [params.DEFAULT_CORNER_SPEED_CHANGE_PS]
 help = "Largest instant change of velocity at the junction of two moves (Marlin's M205 X, Klipper's square corner velocity): higher is faster through corners, lower is gentler on the frame. 0: only the projection limit. Also settable at runtime with M205 X."
 
+[params.DEFAULT_CORNER_SPEED_CHANGE_Z_PS]
+help = "Largest instant change of the velocity of the Z axis at the junction of two moves (Marlin's M205 Z), with Z anti-aliasing: lower is gentler on the lead screw, which starts at once at far less than X and Y, but slows down where the slope of the surface changes. 0: only the corner speed change. Also settable at runtime with M205 Z."
+
 [params.CLAMP_MAX_FEED_RATE]
 help = "Limits every move to the top speed the step clock can deliver to each motor (the step clock divided by its steps per mm). Turn it off only for kinematics that limit it themselves (robots)."
 

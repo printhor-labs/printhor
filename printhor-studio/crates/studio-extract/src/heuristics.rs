@@ -60,6 +60,7 @@ pub fn feature_group(name: &str, board_features: &[String]) -> FeatureGroup {
     } else if name.starts_with("with-motion")
         || [
             "with-arcs", "with-beziers", "with-mesh-leveling", "with-pressure-advance", "with-input-shaping",
+            "with-z-antialiasing",
             "with-volumetric-extrusion", "with-firmware-retraction", "with-joint-space-corners", "step-isr-in-ram",
             "motion-in-ram",
         ]

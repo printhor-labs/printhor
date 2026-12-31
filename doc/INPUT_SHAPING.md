@@ -163,6 +163,8 @@ extruder) are not shaped.
   pending ones are applied when the motion stops). The laser power is only queued while the laser is
   on: without one (an FDM printer) the delay line stays empty and costs a comparison per tick. Without it, a laser line
   ended (and started) $v \cdot$ lag early: 0.6 mm at 50 mm/s.
+* **Z** is delayed by the same lag with `with-z-antialiasing` (not shaped), so that it is where the
+  surface is under the head. See [Z_ANTIALIASING.md](Z_ANTIALIASING.md).
 
 ### 3.5 `M593`
 

@@ -613,7 +613,7 @@ pub async fn task_stepper(
                         STEP_DRIVER.set_tool_delay_us(input_shaper.tool_delay_us());
                         #[cfg(feature = "with-input-shaping")]
                         let stepper_enable_flags = match shaping {
-                            true => stepper_enable_flags.union(CoordSel::X | CoordSel::Y),
+                            true => stepper_enable_flags.union(motion::shaped_axes_mask()),
                             false => stepper_enable_flags,
                         };
 
@@ -1336,7 +1336,7 @@ async fn release_pressure(
     }
 }
 
-/// Completes the shaped motion of X and Y when the commanded motion stops (see
+/// Completes the shaped motion (X and Y, and Z when it is delayed with them) when the commanded motion stops (see
 /// [motion::InputShaper::flush_window]): windows of the shaped axes queued after the motion, the
 /// last one ending exactly at the commanded steps. Virtual motion (dry run, no step actuator): the
 /// state only. On abort (M410/M112) the motors stop where they are (see [abort_shaping])
@@ -1367,7 +1367,7 @@ async fn flush_shaping(
                 .push(
                     order_num,
                     multi_timer,
-                    CoordSel::X | CoordSel::Y,
+                    motion::shaped_axes_mask(),
                     dir_fwd,
                     None,
                     #[cfg(feature = "with-fan-layer")]
@@ -1391,7 +1391,7 @@ async fn flush_shaping(
 fn abort_shaping(input_shaper: &mut motion::InputShaper, motion_planner: &hwa::controllers::MotionPlanner) {
     STEP_DRIVER.set_tool_delay_us(0);
     let lag = input_shaper.abort();
-    if lag == [0, 0] {
+    if lag.iter().all(|steps| *steps == 0) {
         return;
     }
     hwa::debug!("[task_stepper] Shaped motion interrupted. Lag (steps): {:?}", lag);

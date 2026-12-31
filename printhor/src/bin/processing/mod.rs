@@ -1273,8 +1273,8 @@ pub enum GCodeValue {
     /// Set Advanced Settings: `X` (or `Y`) is, as in Marlin, the largest instantaneous speed change
     /// (world units/s), applied at the corners between moves (see
     /// `HwiContract::DEFAULT_CORNER_SPEED_CHANGE_PS`; `0` disables it). The jerk of the S-curve
-    /// profile (world units/s³) is set with `M800` (per axis, or `J` on every motion axis). Other words
-    /// are ignored
+    /// profile (world units/s³) is set with `M800` (per axis, or `J` on every motion axis). `Z` is the
+    /// one of the Z axis alone, with `with-z-antialiasing`. Other words are ignored
     M205(EXYZ),
 
     /// Set Home Offsets: shifts the coordinate system so that, after homing, the logical

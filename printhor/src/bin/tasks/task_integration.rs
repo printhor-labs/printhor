@@ -4484,6 +4484,8 @@ pub async fn task_integration(
         check!("M201 X1234\n", &["ok"]);
         check!("M206 Z-0.5\n", &["ok"]);
         check!("M205 X9.5 Y9.5\n", &["ok"]);
+        #[cfg(feature = "with-z-antialiasing")]
+        check!("M205 Z3.25\n", &["ok"]);
         check!("M301 P11 I0.5 D33\n", &["ok"]);
         // The volumetric extrusion stored in the mode its default is not (VOLUMETRIC_DEFAULT_ON)
         #[cfg(feature = "with-volumetric-extrusion")]
@@ -4520,6 +4522,8 @@ pub async fn task_integration(
             "M501 did not restore the stored settings",
             out
         );
+        #[cfg(feature = "with-z-antialiasing")]
+        ensure!(out.contains("M205 Z3.25"), "M501 did not restore the velocity change of Z", out);
         // The image keeps the full steps of the motors (unlike Marlin, which stores the
         // micro-steps): a firmware with other micro-steps (here, doubled) keeps the distances
         {
@@ -7254,6 +7258,15 @@ pub async fn task_integration(
             }
             check!("M205 X6 Y6\n", &["ok"]);
             check!("M503\n", &["M205 X6.0 Y6.0\n", "M800 ", " X2345.0 Y1000.0 Z3456.0"]);
+            // The Z axis has a limit of its own, which X and Y do not change
+            #[cfg(feature = "with-z-antialiasing")]
+            {
+                let before = cfg.get_corner_speed_change_z();
+                check!("M205 Z1.5\n", &["ok"]);
+                check!("M205 X6\n", &["ok"]);
+                check!("M503\n", &["M205 X6.0 Y6.0\n", "M205 Z1.5\n"]);
+                cfg.set_corner_speed_change_z(before);
+            }
             cfg.set_max_jerk(jerk_before);
             cfg.set_corner_speed_change(corner_before);
         }
