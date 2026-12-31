@@ -96,6 +96,12 @@ const PAYLOAD_LEN: usize = {
         {
             len += CoordSel::num_axis() * 4;
         }
+        // the largest velocity change of Z at a junction (M205 Z). Without a bit in the layout (they
+        // are all taken): the length tells the images with it apart
+        #[cfg(feature = "with-z-antialiasing")]
+        {
+            len += 4;
+        }
     }
     #[cfg(feature = "with-hot-end")]
     {
@@ -388,6 +394,9 @@ struct MotionSettings {
     /// The travel, the size of the machine (GRBL's `$130`...)
     #[cfg(feature = "grbl-compat")]
     travel: TVector<Real>,
+    /// `M205 Z` (units/s, 0: only the limit of the corner)
+    #[cfg(feature = "with-z-antialiasing")]
+    corner_speed_change_z: Option<Real>,
 }
 
 /// Encodes the current settings. Returns the payload and the length written (`PAYLOAD_LEN`)
@@ -455,6 +464,8 @@ async fn encode(processor: &processing::GCodeProcessor) -> ([u8; PAYLOAD_LEN], u
         w.vector(&cfg.get_laser_spindle_offset());
         #[cfg(feature = "grbl-compat")]
         w.vector(&cfg.get_machine_bounds());
+        #[cfg(feature = "with-z-antialiasing")]
+        w.real(Some(cfg.get_corner_speed_change_z()));
     }
     #[cfg(feature = "with-hot-end")]
     {
@@ -528,6 +539,8 @@ fn decode(payload: &[u8]) -> Settings {
             laser_spindle_offset: r.vector(),
             #[cfg(feature = "grbl-compat")]
             travel: r.vector(),
+            #[cfg(feature = "with-z-antialiasing")]
+            corner_speed_change_z: r.real(),
         });
     }
     #[cfg(feature = "with-hot-end")]
@@ -575,6 +588,10 @@ async fn apply(processor: &processing::GCodeProcessor, s: Settings) {
         // Zero is a valid value (no corner limit)
         if let Some(dv) = m.corner_speed_change.filter(|dv| !(*dv < hwa::math::ZERO)) {
             cfg.set_corner_speed_change(dv);
+        }
+        #[cfg(feature = "with-z-antialiasing")]
+        if let Some(dv) = m.corner_speed_change_z.filter(|dv| !(*dv < hwa::math::ZERO)) {
+            cfg.set_corner_speed_change_z(dv);
         }
         cfg.update_home_offset(&m.home_offset);
         #[cfg(feature = "with-probe")]

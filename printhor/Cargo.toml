@@ -70,6 +70,12 @@ with-volumetric-extrusion = []
 # Off by default; disabled, it adds no code. Requires with-x-axis and with-y-axis. See
 # motion::input_shaping
 with-input-shaping = []
+# Z anti-aliasing (layer_shape "antialiased" of Slicerin): the beads of flat layers whose Z follows the
+# surface of the part. Two things keep Z on the surface at speed: the junctions are also limited by the
+# velocity jump of the Z axis (M205 Z<mm/s>, DEFAULT_CORNER_SPEED_CHANGE_Z_PS), which is slower than X
+# and Y; and with input shaping, Z is delayed as much as the head lags along X and Y. Off by default;
+# disabled, it adds no code. Requires with-z-axis. See doc/Z_ANTIALIASING.md
+with-z-antialiasing = ["with-motion", "with-motion-chaining", "with-z-axis"]
 with-motion-stepper = ["printhor-hwi_native?/with-motion-stepper", "printhor-hwi_wasm?/with-motion-stepper", "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-motion-stepper", "printhor-hwi_skr_mini_e3?/with-motion-stepper", "printhor-hwi_mks_robin_nano?/with-motion-stepper", "printhor-hwi_rp_2040?/with-motion-stepper", "printhor-hwi_odyssey?/with-motion-stepper"]
 # The motion planning (the motion commands) and the stepping (the stepper task and its ticker) on a
 # core of their own (RP2040: core 1), the rest on the main core: the SKR Pico V1. On the Odyssey, with a

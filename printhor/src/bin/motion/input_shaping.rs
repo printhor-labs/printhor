@@ -41,6 +41,11 @@
 //!
 //! A changed shaper (`M593`) is applied from the next stop. The shaped axes lag the others (the
 //! extruder, Z) by the time centroid of the shaper (a few ms): as Marlin's.
+//!
+//! With `with-z-antialiasing`, Z is delayed by that lag, without shaping it ([Shaper::delay]). A bead
+//! that follows a surface needs its height where the head is, not where it will be: with a lag of
+//! 10 ms, at 50 mm/s and on a slope of 15°, Z was 0.13 mm off, up in one direction and down in the
+//! other, so that neighbouring lines of a top layer were ridges. The extruder still leads by the lag.
 use crate::hwa;
 use hwa::CoordSel;
 use hwa::controllers::MultiTimer;
@@ -54,8 +59,20 @@ compile_error!("feature `with-input-shaping` requires `with-x-axis` and `with-y-
 #[cfg(feature = "with-motion-broadcast")]
 compile_error!("feature `with-input-shaping` is not compatible with `with-motion-broadcast`");
 
-/// The shaped axes
+/// The axes that follow a shaper: X and Y
+#[cfg(not(feature = "with-z-antialiasing"))]
 pub const SHAPED_AXES: [CoordSel; 2] = [CoordSel::X, CoordSel::Y];
+/// The axes that follow a shaper: X and Y, and Z only delayed as much as they lag
+#[cfg(feature = "with-z-antialiasing")]
+pub const SHAPED_AXES: [CoordSel; 3] = [CoordSel::X, CoordSel::Y, CoordSel::Z];
+
+/// The [SHAPED_AXES] together: the motors a shaped window may move
+pub fn shaped_axes_mask() -> CoordSel {
+    SHAPED_AXES.iter().fold(CoordSel::empty(), |all, axis| all.union(*axis))
+}
+
+/// Number of [SHAPED_AXES]
+const AXES: usize = SHAPED_AXES.len();
 
 /// The lowest frequency (Hz) a shaper can be tuned to (Marlin's `SHAPING_MIN_FREQ`): it bounds the
 /// duration of the shapers, and so the history kept
@@ -182,6 +199,19 @@ impl Shaper {
         Self { delayed, len }
     }
 
+    /// The motion as it is, `delay_us` later (one impulse with the whole amplitude): what keeps an
+    /// axis in time with the shaped ones
+    #[cfg(feature = "with-z-antialiasing")]
+    pub fn delay(delay_us: u32) -> Self {
+        match delay_us {
+            0 => Self::IDENTITY,
+            _ => Self {
+                delayed: [(math::ONE, delay_us.min(MAX_DURATION_US)), (math::ZERO, 0)],
+                len: 1,
+            },
+        }
+    }
+
     /// Whether it does not shape
     #[inline]
     pub fn is_identity(&self) -> bool {
@@ -213,11 +243,11 @@ impl Shaper {
 /// A commanded sample: its instant, and per shaped axis the position and the velocities that reach
 /// and leave it (different at a corner)
 #[derive(Clone, Copy)]
-struct Sample {
+struct Sample<const N: usize> {
     t_us: u32,
-    r: [Real; 2],
-    v_in: [Real; 2],
-    v_out: [Real; 2],
+    r: [Real; N],
+    v_in: [Real; N],
+    v_out: [Real; N],
 }
 
 /// The recent commanded motion of the shaped axes (positions and velocities at the window ends),
@@ -245,20 +275,20 @@ pub enum HermiteBasis {
     },
 }
 
-pub struct ShaperHistory {
-    samples: [Sample; HISTORY_LEN],
+pub struct ShaperHistory<const N: usize = 2> {
+    samples: [Sample<N>; HISTORY_LEN],
     newest: usize,
     len: usize,
 }
 
-impl ShaperHistory {
+impl<const N: usize> ShaperHistory<N> {
     pub const fn new() -> Self {
         Self {
             samples: [Sample {
                 t_us: 0,
-                r: [math::ZERO; 2],
-                v_in: [math::ZERO; 2],
-                v_out: [math::ZERO; 2],
+                r: [math::ZERO; N],
+                v_in: [math::ZERO; N],
+                v_out: [math::ZERO; N],
             }; HISTORY_LEN],
             newest: 0,
             len: 0,
@@ -267,25 +297,25 @@ impl ShaperHistory {
 
     /// The motion starts from rest at `t_us`, at `r`, leaving it with velocity `v`: everything
     /// before is that rest
-    pub fn start(&mut self, t_us: u32, r: [Real; 2], v: [Real; 2]) {
+    pub fn start(&mut self, t_us: u32, r: [Real; N], v: [Real; N]) {
         self.newest = 0;
         self.len = 1;
         self.samples[0] = Sample {
             t_us,
             r,
-            v_in: [math::ZERO; 2],
+            v_in: [math::ZERO; N],
             v_out: v,
         };
     }
 
     /// The motion goes on from the last sample with velocity `v` (a corner, or a stop)
-    pub fn junction(&mut self, v: [Real; 2]) {
+    pub fn junction(&mut self, v: [Real; N]) {
         self.samples[self.newest].v_out = v;
     }
 
     /// The motion reaches `r` with velocity `v` at `t_us` (later than the last sample). Merged with
     /// the last sample when too close to the one before it (the history covers a fixed duration)
-    pub fn push(&mut self, t_us: u32, r: [Real; 2], v: [Real; 2]) {
+    pub fn push(&mut self, t_us: u32, r: [Real; N], v: [Real; N]) {
         // Merged into the last sample while it is closer than the spacing (and the interval before
         // it stays short): the samples before the last one are at least the spacing apart
         let newest = self.samples[self.newest].t_us;
@@ -419,7 +449,7 @@ impl ShaperHistory {
     }
 }
 
-impl Default for ShaperHistory {
+impl<const N: usize> Default for ShaperHistory<N> {
     fn default() -> Self {
         Self::new()
     }
@@ -427,20 +457,20 @@ impl Default for ShaperHistory {
 
 /// Shapes the X and Y steps of the stepper task (see the module documentation)
 pub struct InputShaper {
-    shapers: [Shaper; 2],
-    history: ShaperHistory,
+    shapers: [Shaper; AXES],
+    history: ShaperHistory<AXES>,
     /// Motion time (µs) since the motion started from rest
     now_us: u32,
     /// Commanded motor position (steps) of each axis, relative to where the motion started from rest
-    commanded: [i32; 2],
+    commanded: [i32; AXES],
     /// The shaped motors (same frame)
-    channels: [SignedChannel; 2],
+    channels: [SignedChannel; AXES],
     /// The segment: commanded position (continuous, steps) at its start, and steps per unit of path
     /// (signed), of each axis
-    seg_start: [Real; 2],
-    seg_ratio: [Real; 2],
+    seg_start: [Real; AXES],
+    seg_ratio: [Real; AXES],
     /// Direction of each axis in the segment (of the commanded steps)
-    seg_forward: [bool; 2],
+    seg_forward: [bool; AXES],
     ramps: RampWindowCache,
     tick_s: Real,
     /// When the commanded motion stopped, while its shaped motion is being completed
@@ -448,26 +478,26 @@ pub struct InputShaper {
     at_rest: bool,
     /// Steps of the last window of each axis
     #[cfg(any(test, feature = "assert-motion"))]
-    pub counts: [u32; 2],
+    pub counts: [u32; AXES],
 }
 
 impl InputShaper {
     pub fn new(tick_us: u32) -> Self {
         Self {
-            shapers: [Shaper::IDENTITY; 2],
+            shapers: [Shaper::IDENTITY; AXES],
             history: ShaperHistory::new(),
             now_us: 0,
-            commanded: [0; 2],
-            channels: [SignedChannel::new(0, true); 2],
-            seg_start: [math::ZERO; 2],
-            seg_ratio: [math::ZERO; 2],
-            seg_forward: [true; 2],
+            commanded: [0; AXES],
+            channels: [SignedChannel::new(0, true); AXES],
+            seg_start: [math::ZERO; AXES],
+            seg_ratio: [math::ZERO; AXES],
+            seg_forward: [true; AXES],
             ramps: RampWindowCache::new(tick_us),
             tick_s: Real::from_lit(tick_us.max(1) as i64, 0) * Real::from_f32(1.0e-6),
             stopped_us: None,
             at_rest: true,
             #[cfg(any(test, feature = "assert-motion"))]
-            counts: [0; 2],
+            counts: [0; AXES],
         }
     }
 
@@ -518,12 +548,21 @@ impl InputShaper {
         v0: Real,
     ) -> bool {
         if self.at_rest {
-            self.shapers = [Shaper::new(&config[0]), Shaper::new(&config[1])];
+            let [x, y] = [Shaper::new(&config[0]), Shaper::new(&config[1])];
+            #[cfg(not(feature = "with-z-antialiasing"))]
+            {
+                self.shapers = [x, y];
+            }
+            // Z where the head is: the same lag as the tool actions
+            #[cfg(feature = "with-z-antialiasing")]
+            {
+                self.shapers = [x, y, Shaper::delay((x.centroid_us() + y.centroid_us()) / 2)];
+            }
             if self.shapers.iter().all(Shaper::is_identity) {
                 return false;
             }
         }
-        let mut v = [math::ZERO; 2];
+        let mut v = [math::ZERO; AXES];
         for (k, axis) in SHAPED_AXES.iter().enumerate() {
             let u = unit_vector_dir.get_coord(*axis).unwrap_or(math::ZERO);
             self.seg_forward[k] = u.is_defined_positive();
@@ -562,7 +601,7 @@ impl InputShaper {
     /// `dir_fwd`
     #[cfg_attr(feature = "motion-in-ram", inline(never))]
     pub fn advance(&mut self, multi_timer: &mut MultiTimer, dir_fwd: &mut CoordSel, width_us: u32, s: Real, v: Real) {
-        let (mut r, mut vel) = ([math::ZERO; 2], [math::ZERO; 2]);
+        let (mut r, mut vel) = ([math::ZERO; AXES], [math::ZERO; AXES]);
         for (k, axis) in SHAPED_AXES.iter().enumerate() {
             let n = multi_timer.count(*axis) as i32;
             self.commanded[k] += if self.seg_forward[k] { n } else { -n };
@@ -586,15 +625,15 @@ impl InputShaper {
             Some(t) => t,
             None => {
                 // The commanded velocity drops to zero
-                self.history.junction([math::ZERO; 2]);
+                self.history.junction([math::ZERO; AXES]);
                 self.stopped_us = Some(self.now_us);
                 self.now_us
             }
         };
         self.now_us = self.now_us.wrapping_add(width_us);
-        let r = [self.history.newest(0).0, self.history.newest(1).0];
-        self.history.push(self.now_us, r, [math::ZERO; 2]);
-        let duration = self.shapers[0].duration_us().max(self.shapers[1].duration_us());
+        let r = core::array::from_fn(|k| self.history.newest(k).0);
+        self.history.push(self.now_us, r, [math::ZERO; AXES]);
+        let duration = self.shapers.iter().map(Shaper::duration_us).max().unwrap_or(0);
         let last = self.now_us.wrapping_sub(stopped) >= duration;
         let mut multi_timer = MultiTimer::new();
         multi_timer.set_displace_width(width_us);
@@ -608,10 +647,10 @@ impl InputShaper {
 
     /// Stops shaping where the motors are (abort): returns what they lag the commanded position
     /// (steps, motor minus commanded) of each axis
-    pub fn abort(&mut self) -> [i32; 2] {
+    pub fn abort(&mut self) -> [i32; AXES] {
         let lag = match self.at_rest {
-            true => [0; 2],
-            false => [0, 1].map(|k| match self.shapers[k].is_identity() {
+            true => [0; AXES],
+            false => core::array::from_fn(|k| match self.shapers[k].is_identity() {
                 true => 0,
                 false => self.channels[k].motor - self.commanded[k],
             }),
@@ -635,8 +674,8 @@ impl InputShaper {
     fn rest(&mut self) {
         self.at_rest = true;
         self.stopped_us = None;
-        self.commanded = [0; 2];
-        self.channels = [0, 1].map(|k| SignedChannel::new(0, self.channels[k].forward));
+        self.commanded = [0; AXES];
+        self.channels = core::array::from_fn(|k| SignedChannel::new(0, self.channels[k].forward));
     }
 
     /// The shaped steps of the window ending now. `last`: the commanded position is reached
@@ -1164,6 +1203,76 @@ mod tests {
         }
     }
 
+    /// Z goes with the head: along a slope it is where the surface is under the shaped X, to the step,
+    /// and it ends at the commanded step. Without the delay it was several steps off
+    #[cfg(feature = "with-z-antialiasing")]
+    #[test]
+    fn z_is_in_time_with_the_shaped_axes() {
+        const Z_SPM: f64 = 400.0;
+        let slope = 0.25;
+        let mut spm = TVector::new();
+        spm.set_coord(CoordSel::X, Some(real(SPM)));
+        spm.set_coord(CoordSel::Z, Some(real(Z_SPM)));
+        let mut d = TVector::new();
+        d.set_coord(CoordSel::X, Some(real(20.0)));
+        d.set_coord(CoordSel::Z, Some(real(20.0 * slope)));
+        let (u, len) = d.decompose_normal();
+        let constraints = Constraints { v_max: real(50.0), a_max: real(3000.0), j_max: real(100000.0) };
+        let p = HybridMotionProfile::compute(
+            len,
+            math::ZERO,
+            math::ZERO,
+            #[cfg(feature = "with-motion-chaining")]
+            math::ZERO,
+            #[cfg(feature = "with-motion-chaining")]
+            math::ZERO,
+            &constraints,
+            false,
+        )
+        .unwrap();
+        for kind in [ShaperKind::Zv, ShaperKind::Ei, ShaperKind::Mzv, ShaperKind::Zvd] {
+            let mut shaper = InputShaper::new(TICK_US);
+            let v0 = p.eval_velocity(math::ZERO);
+            assert!(shaper.begin(&[config(kind, 40.0, 0.1); 2], &u, &spm, &TVector::new(), v0));
+            assert!(shaper.shaped_axes().contains(CoordSel::Z));
+            let mut interp = MicroSegmentInterpolator::new_with_start_offset(u.abs(), len, spm, TVector::new());
+            interp.set_counts_only(shaper.shaped_axes());
+            let mut sampler = SegmentSampler::new_us(&p, PERIOD_US);
+            let (mut motor, mut commanded, mut v_prev) = ([0i64; 2], [0i64; 2], v0);
+            let (mut worst, mut undelayed) = (0.0f64, 0.0f64);
+            let axes = [CoordSel::X, CoordSel::Z];
+            let take = |mt: &MultiTimer, dir: CoordSel, motor: &mut [i64; 2]| {
+                for (m, axis) in motor.iter_mut().zip(axes) {
+                    let n = mt.count(axis) as i64;
+                    *m += if dir.contains(axis) { n } else { -n };
+                }
+            };
+            while let Some(s) = sampler.next() {
+                let (w, v) = (sampler.dt_us() as u32, sampler.current_speed());
+                interp.advance_to_with_velocity(s, Real::from_lit(w as i64, 0), v_prev, v, TICK_US).unwrap();
+                v_prev = v;
+                let mut mt = *interp.state();
+                let mut dir = CoordSel::X | CoordSel::Z;
+                take(&mt, dir, &mut commanded);
+                shaper.advance(&mut mt, &mut dir, w, s, v);
+                take(&mt, dir, &mut motor);
+                // At a constant speed the lag is exactly the centroid: Z is on the surface
+                if (v.to_f64() - 50.0).abs() < 1e-3 && s.to_f64() > 8.0 {
+                    let surface = motor[0] as f64 / SPM * slope * Z_SPM;
+                    worst = worst.max((motor[1] as f64 - surface).abs());
+                    undelayed = undelayed.max((commanded[1] as f64 - surface).abs());
+                }
+            }
+            while let Some((mt, dir)) = shaper.flush_window(PERIOD_US as u32) {
+                take(&mt, dir, &mut motor);
+            }
+            assert_eq!(motor, commanded, "{:?}: at rest at the commanded steps", kind);
+            // Half a step of each axis (one of X is 1.25 of Z on this slope)
+            assert!(worst <= 1.25, "{:?}: Z {} steps off the surface", kind, worst);
+            assert!(undelayed > 20.0, "{:?}: only {} steps without the delay", kind, undelayed);
+        }
+    }
+
     /// Disabled (both axes), nothing is done; an abort reports what the motors lag and restarts
     /// the frame there
     #[test]
@@ -1182,7 +1291,7 @@ mod tests {
         assert!(!shaper.begin(&[ShaperConfig::disabled(); 2], &u, &spm, &TVector::new(), real(10.0)));
         assert!(shaper.is_at_rest());
         assert!(shaper.flush_window(2500).is_none());
-        assert_eq!(shaper.abort(), [0, 0]);
+        assert_eq!(shaper.abort(), [0; AXES]);
         // Shaping X only: Y keeps the commanded steps
         assert!(shaper.begin(&[config(ShaperKind::Zv, 40.0, 0.1), ShaperConfig::disabled()], &u, &spm, &TVector::new(), real(50.0)));
         let mut mt = MultiTimer::new();
@@ -1195,7 +1304,9 @@ mod tests {
         let shaped_x = mt.count(CoordSel::X) as i32;
         assert!(shaped_x < 10, "X lags");
         // The motors stop where they are
-        assert_eq!(shaper.abort(), [shaped_x - 10, 0]);
+        let mut lag = [0; AXES];
+        lag[0] = shaped_x - 10;
+        assert_eq!(shaper.abort(), lag);
         assert!(shaper.is_at_rest());
     }
 }

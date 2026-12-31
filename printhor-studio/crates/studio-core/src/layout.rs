@@ -242,7 +242,7 @@ pub const PANELS: &[Panel] = &[
             Row::Vector("DEFAULT_MAX_ACCEL_PS"),
             Row::Vector("DEFAULT_MAX_JERK_PS"),
         ],
-        scalars: &["DEFAULT_TRAVEL_SPEED_PS", "DEFAULT_CORNER_SPEED_CHANGE_PS", "CLAMP_MAX_FEED_RATE"],
+        scalars: &["DEFAULT_TRAVEL_SPEED_PS", "DEFAULT_CORNER_SPEED_CHANGE_PS", "DEFAULT_CORNER_SPEED_CHANGE_Z_PS", "CLAMP_MAX_FEED_RATE"],
     },
     Panel {
         id: "drivers",

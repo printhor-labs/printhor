@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "439f0ac528e5b7f893ac58615e5e783b21b8baf9",
-    "dirty": false
+    "git_rev": "59493441658821618d35e744861c3e3763ffed5c",
+    "dirty": true
   },
   "boards": [
     {
@@ -947,6 +947,12 @@
     {
       "name": "with-input-shaping",
       "description": "Input shaping (Marlin's M593, Klipper's input shaper): the X and Y motion is convolved with a ZV, EI, MZV or ZVD shaper to cancel the ringing of the frame resonance (M593 F<Hz> D<damping> T<type>). Off by default; disabled, it adds no code. Requires with-x-axis and with-y-axis. See motion::input_shaping",
+      "group": "motion",
+      "conflicts": []
+    },
+    {
+      "name": "with-z-antialiasing",
+      "description": "Z anti-aliasing (layer_shape \"antialiased\" of Slicerin): the beads of flat layers whose Z follows the surface of the part. Two things keep Z on the surface at speed: the junctions are also limited by the velocity jump of the Z axis (M205 Z<mm/s>, DEFAULT_CORNER_SPEED_CHANGE_Z_PS), which is slower than X and Y; and with input shaping, Z is delayed as much as the head lags along X and Y. Off by default; disabled, it adds no code. Requires with-z-axis. See doc/Z_ANTIALIASING.md",
       "group": "motion",
       "conflicts": []
     },
@@ -2720,6 +2726,11 @@
           "printhor-hwi_nucleo_64_arduino_cnc_hat?/with-y-axis",
           "printhor-hwi_rp_2040?/with-y-axis",
           "printhor-hwi_odyssey?/with-y-axis"
+        ],
+        "with-z-antialiasing": [
+          "with-motion",
+          "with-motion-chaining",
+          "with-z-axis"
         ],
         "with-z-axis": [
           "printhor-hwi_native?/with-z-axis",
@@ -5214,6 +5225,31 @@
       ]
     },
     {
+      "name": "DEFAULT_CORNER_SPEED_CHANGE_Z_PS",
+      "kind": {
+        "kind": "scalar",
+        "ty": "f32"
+      },
+      "group": "dynamics",
+      "label": "Corner speed change Z",
+      "unit": "mm/s",
+      "advanced": false,
+      "help": "Largest instant change of the velocity of the Z axis at the junction of two moves (Marlin's M205 Z), with Z anti-aliasing: lower is gentler on the lead screw, which starts at once at far less than X and Y, but slows down where the slope of the surface changes. 0: only the corner speed change. Also settable at runtime with M205 Z.",
+      "min": null,
+      "max": null,
+      "config_default": null,
+      "definitions": [
+        {
+          "crate": "printhor",
+          "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
+          "line": 1122,
+          "cfg": "all(feature = \"with-motion\", feature = \"with-z-antialiasing\")",
+          "default": "2.0",
+          "docs": "Largest instantaneous change of the velocity of the Z axis at the junction of two moves\n(`space_units`/s, as Marlin's `M205 Z`), with `with-z-antialiasing`: a slope that changes from `z₁`\nto `z₂` (the Z of the unit vectors) is crossed at no more than `Δv / |z₂ − z₁|`. The Z axis (a lead\nscrew) starts at once at far less than X and Y. `0`: only the limit of the corner. Settable with\n`M205 Z` and stored with `M500`."
+        }
+      ]
+    },
+    {
       "name": "DEFAULT_FILAMENT_DIAMETER_MM",
       "kind": {
         "kind": "scalar",
@@ -5231,7 +5267,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 993,
+          "line": 1011,
           "cfg": "all(feature = \"with-motion\", feature = \"with-volumetric-extrusion\")",
           "default": "1.75",
           "docs": "Nominal filament diameter (world units) of the volumetric extrusion until `M200 D` sets it\n(Marlin's `DEFAULT_NOMINAL_FILAMENT_DIA`). Overridable at build time"
@@ -5283,7 +5319,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1122,
+          "line": 1149,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "0.15",
           "docs": ""
@@ -5308,7 +5344,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1125,
+          "line": 1152,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "0.15",
           "docs": ""
@@ -5333,7 +5369,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1116,
+          "line": 1143,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "40.01",
           "docs": ""
@@ -5358,7 +5394,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1119,
+          "line": 1146,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "40.01",
           "docs": ""
@@ -5383,7 +5419,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1113,
+          "line": 1140,
           "cfg": "all(feature = \"with-motion\", feature = \"with-input-shaping\")",
           "default": "3",
           "docs": "The default input shapers (`M593`, restored by `M502`): the one `s_plot` tunes on `pen-test.gcode`\nwith the motion of the SKR Mini E3 V3 (`skr_mini_e3_v3_fdm`), on its frame model (Ender-3 like:\n40 Hz, damping 0.15, Marlin's defaults): resonance identified at 40.01 Hz and damping 0.150, ZVD\nchosen by Klipper's score (0.7% of vibration left over ±10% of the frequency, ZV 7.4%). Marlin's\nare ZV, 40 Hz, 0.15. A frequency of 0 disables the shaper of that axis; the type is `M593 T`\n(0 ZV, 1 EI, 2 MZV, 3 ZVD)"
@@ -6282,7 +6318,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1103,
+          "line": 1130,
           "cfg": "all(feature = \"with-motion\", feature = \"with-pressure-advance\")",
           "default": "0.5",
           "docs": "The default pressure advance factor `K` (seconds, `M900 K`, restored by `M502`): 0.5 s, the\nmiddle of the usual Bowden range (0.3-1 s; direct drives need 0.02-0.1 s: build with\n`DEFAULT_PRESSURE_ADVANCE_K`, or set it with `M900`/`M572` and store it with `M500`). Higher\nvalues make the extruder retract at every braking (see `motion::pressure_advance`)"
@@ -6382,7 +6418,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 929,
+          "line": 947,
           "cfg": "all(feature = \"with-motion\", feature = \"with-firmware-retraction\")",
           "default": "0.0",
           "docs": "The extra length (mm of filament) of the recover (`G11`, `M208 S`), as Marlin's\n`RETRACT_RECOVER_LENGTH`: it makes up for the oozing during the travel (negative: less)"
@@ -6407,7 +6443,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 935,
+          "line": 953,
           "cfg": "all(feature = \"with-motion\", feature = \"with-firmware-retraction\")",
           "default": "25.0",
           "docs": "The speed (mm/s of filament, `M208 F` in mm/min) of the recover (`G11`), as Marlin's\n`RETRACT_RECOVER_FEEDRATE`"
@@ -6432,7 +6468,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 912,
+          "line": 930,
           "cfg": "all(feature = \"with-motion\", feature = \"with-firmware-retraction\")",
           "default": "3.0",
           "docs": "The firmware retraction (`G10`) length (mm of filament, `M207 S`) restored by `M502`, as\nMarlin's `RETRACT_LENGTH`. A Bowden needs 3-6 mm, a direct drive 0.5-1.5 mm: calibrate it with\nthe retraction test of Printhor Studio"
@@ -6457,7 +6493,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 918,
+          "line": 936,
           "cfg": "all(feature = \"with-motion\", feature = \"with-firmware-retraction\")",
           "default": "45.0",
           "docs": "The speed (mm/s of filament, `M207 F` in mm/min) of the firmware retraction, as Marlin's\n`RETRACT_FEEDRATE`"
@@ -6482,7 +6518,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 923,
+          "line": 941,
           "cfg": "all(feature = \"with-motion\", feature = \"with-firmware-retraction\")",
           "default": "0.0",
           "docs": "The Z lift (mm) of the firmware retraction (`M207 Z`), as Marlin's `RETRACT_ZRAISE`: 0, none"
@@ -6853,7 +6889,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1058,
+          "line": 1076,
           "cfg": "all(feature = \"with-motion\", feature = \"with-volumetric-extrusion\")",
           "default": "0.0",
           "docs": "The volumetric flow limit (world units³/s) at boot and after `M502` (Marlin's\n`DEFAULT_VOLUMETRIC_EXTRUDER_LIMIT`): the filament feed rate of the extruding moves is capped to\n`limit / A`, the cross-section `A` of the filament (see [VolumetricConfig::limit]). `0`, the\ndefault: unlimited. The maximum flow of the hot-end (Studio's \"Maximum volumetric flow\" test\nfinds it): a standard one melts ~10-15 mm³/s of PLA, a Volcano ~30. Up to\n[VOLUMETRIC_LIMIT_MAX]. Overridable at build time; `M200 L` changes it and `M500`\nstores it"
@@ -11044,7 +11080,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/processing/gcode_processor.rs",
-          "line": 5126,
+          "line": 5138,
           "cfg": "all(feature = \"with-ps-on\", not(test))",
           "default": "500",
           "docs": "Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before\nconfiguring the drivers (Marlin's `PSU_POWERUP_DELAY`). Overridable at build time"
@@ -13307,7 +13343,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1002,
+          "line": 1020,
           "cfg": "all(feature = \"with-motion\", feature = \"with-volumetric-extrusion\")",
           "default": "false",
           "docs": "Whether the volumetric extrusion is on at boot and after `M502` (Marlin's\n`VOLUMETRIC_DEFAULT_ON`): the E words are then volumes (mm³) without an `M200`, as PrusaSlicer\nwrites them with `use_volumetric_e`. Off by default: the E words are filament lengths, as most\nslicers write them (Cura, OrcaSlicer, PrusaSlicer by default), until `M200 S1` or `M200 D`.\nOverridable at build time; a setting stored with `M500` prevails at boot"
@@ -13332,7 +13368,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/hwa/controllers/motion_control/motion_config.rs",
-          "line": 1013,
+          "line": 1031,
           "cfg": "all(feature = \"with-motion\", feature = \"with-volumetric-extrusion\")",
           "default": "0",
           "docs": "The highest volumetric flow limit (world units³/s) that `M200 L` takes (Marlin's\n`VOLUMETRIC_EXTRUDER_LIMIT_MAX`). A larger `L` is refused (`?L value out of range`). `0`, the\ndefault: the flow of the default max feed rate of the extruder on the default filament\n([default_volumetric_limit_max]: 722 with 300 mm/s and 1.75 mm), so that no flow the extruder\ncan feed is refused. Overridable at build time"

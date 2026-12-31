@@ -102,6 +102,26 @@ pub fn corner_speed_factor(cos_theta: Real, v_ref: Real, dv: Real) -> Real {
     }
 }
 
+/// The limit of [corner_speed_factor] (`factor`), lowered so that the velocity of the Z axis jumps by
+/// no more than `dv_z` at the junction of two moves (`prev` and `next`: their unit vectors):
+/// `|Δv_z| = v·|z₂ − z₁| ≤ dv_z`. `dv_z ≤ 0` disables it.
+///
+/// Along a surface (`with-z-antialiasing`) the path turns by a few degrees only, so the corner limit,
+/// the one of X and Y, lets the slow Z axis jump by nearly all of it: 7 mm/s where a slope of 15° starts
+/// at 27 mm/s.
+#[cfg(feature = "with-z-antialiasing")]
+pub fn z_speed_factor(factor: Real, prev: &math::TVector<Real>, next: &math::TVector<Real>, v_ref: Real, dv_z: Real) -> Real {
+    if !(dv_z > math::ZERO) || !(v_ref > math::ZERO) {
+        return factor;
+    }
+    let z = |dir: &math::TVector<Real>| dir.get_coord(hwa::CoordSel::Z).unwrap_or(math::ZERO);
+    let jump = (z(next) - z(prev)).abs() * v_ref;
+    match jump * factor > dv_z {
+        true => dv_z / jump,
+        false => factor,
+    }
+}
+
 /// See [corner_speed_factor]: the junctions of a joint space machine are limited by the velocity
 /// jump only. Always for the anthropomorphic kinematics, optionally for any machine
 /// (`with-joint-space-corners`)
@@ -1843,6 +1863,34 @@ mod tests {
     }
 
     /// A unit vector in the X/Y plane and the extruder (`e`: mm of filament per mm of path)
+    /// The Z axis never jumps by more than its limit, whatever the direction of the change, and
+    /// neither a level junction nor a disabled limit is slowed down
+    #[cfg(feature = "with-z-antialiasing")]
+    #[test]
+    fn test_z_speed_factor() {
+        let dir = |x: f32, z: f32| {
+            let mut v = math::TVector::new();
+            v.set_coord(hwa::CoordSel::X, Some(Real::from_f32(x)));
+            v.set_coord(hwa::CoordSel::Z, Some(Real::from_f32(z)));
+            v.decompose_normal().0
+        };
+        let (v, dv_z) = (Real::from_f32(50.0), Real::from_f32(2.0));
+        for (a, b) in [(0.0, 0.25), (0.25, 0.0), (0.2, -0.2), (0.0, 0.01), (0.1, 0.12)] {
+            let (prev, next) = (dir(1.0, a), dir(1.0, b));
+            let corner = corner_speed_factor(junction_projection(&prev, &next), v, Real::from_f32(7.0));
+            let f = z_speed_factor(corner, &prev, &next, v, dv_z);
+            assert!(f <= corner && f > math::ZERO);
+            let z = |d: &math::TVector<Real>| d.get_coord(hwa::CoordSel::Z).unwrap().to_f64();
+            let jump = f.to_f64() * 50.0 * (z(&next) - z(&prev)).abs();
+            assert!(jump <= 2.001, "{} to {}: Z jumps by {}", a, b, jump);
+            assert_eq!(z_speed_factor(corner, &prev, &next, v, math::ZERO), corner);
+        }
+        // Only X: its unit vector has no Z
+        let mut level = math::TVector::new();
+        level.set_coord(hwa::CoordSel::X, Some(math::ONE));
+        assert_eq!(z_speed_factor(math::ONE, &level, &level, v, dv_z), math::ONE);
+    }
+
     fn direction(x: f32, y: f32, _e: f32) -> math::TVector<Real> {
         let set = |v: f32| if v == 0.0 { None } else { Some(Real::from_f32(v)) };
         let v = math::TVector::new()

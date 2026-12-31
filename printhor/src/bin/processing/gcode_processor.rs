@@ -2893,6 +2893,11 @@ impl GCodeProcessor {
                 "Advanced: X<max_x_jerk> Y<max_y_jerk> (units/s, corner speed change)",
                 format_args!("M205 X{:?} Y{:?}", corner, corner),
             ).as_str()).await;
+            #[cfg(feature = "with-z-antialiasing")]
+            self.write(channel, m503_section(detailed,
+                "Z anti-aliasing: Z<max_z_jerk> (units/s, 0 = as the corner)",
+                format_args!("M205 Z{:?}", cfg.get_corner_speed_change_z().rdp(2)),
+            ).as_str()).await;
             self.write(channel, m503_section(detailed,
                 "Jerk (units/s3, S-curve profile):",
                 format_args!("M800 {}", AxisWords(&cfg.get_max_jerk())),
@@ -4117,6 +4122,11 @@ impl GCodeProcessor {
                     if let Some(dv) = dv.filter(|dv| !(*dv < math::ZERO)) {
                         self.motion_planner.motion_config().set_corner_speed_change(dv);
                     }
+                    // Z: the largest velocity change of the Z axis alone
+                    #[cfg(feature = "with-z-antialiasing")]
+                    if let Some(dv) = _param.z.filter(|dv| !(*dv < math::ZERO)) {
+                        self.motion_planner.motion_config().set_corner_speed_change_z(dv);
+                    }
                 }
                 Ok(CodeExecutionSuccess::OK)
             }
@@ -5107,6 +5117,8 @@ const M115_CAPABILITIES: &[(&str, bool)] = &[
     ("MOTION_MODES", false),
     // G2/G3
     ("ARCS", cfg!(all(feature = "with-arcs", feature = "with-motion"))),
+    // The Z of the beads follows the surface: M205 Z, and Z in time with the shaped X and Y
+    ("Z_ANTIALIASING", cfg!(feature = "with-z-antialiasing")),
     ("BABYSTEPPING", false),
     ("CHAMBER_TEMPERATURE", false),
     ("COOLER_TEMPERATURE", false),
