@@ -74,12 +74,12 @@ with-hot-bed = ["embedded-hal-0"]
 with-chamber = ["embedded-hal-0"]
 with-sd-card = ["async-gcode", "embedded-sdmmc", "heapless"]
 # The SD card is a USB disk of the host too (`sd_card_usb`): on the boards that implement it
-with-sd-card-usb = ["with-sd-card", "dep:embassy-usb", "dep:embassy-futures", "dep:printhor-labs-usb-msc"]
+with-sd-card-usb = ["with-sd-card", "dep:embassy-usb", "dep:embassy-futures", "dep:embedded-hal-async", "dep:printhor-labs-usb-msc"]
 with-print-job = []
 with-trinamic = []
 with-eeprom = ["dep:embedded-hal-async"]
 
-sd-card-spi = []
+sd-card-spi = ["dep:embassy-futures", "dep:embedded-hal-async"]
 # The SD card on the SDIO bus of the MCU (the board crate provides the block device)
 sd-card-sdio = []
 

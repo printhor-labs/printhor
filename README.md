@@ -412,7 +412,7 @@ recoverable with `M999`.
 | M79 | * | Software reset | DONE |
 | M80 / M81 | `with-ps-on` | ATX power on / off. With `with-ps-on-default-on` (default on every board) the power is on at boot, without an `M80`. With `with-trinamic`, `M80` configures the drivers once the supply is stable and answers `Error:TMC drivers not configured` when they cannot be (the motion is refused until they are). `M81` forgets the homing (the motors hold nothing without power) | DONE |
 | M82 / M83 | `with-motion` | Absolute / relative extruder mode | DONE |
-| M84 | `with-motion` | Disable steppers, once the queued moves end (waited for 2 minutes at most). It forgets the homing, as Marlin's untrusted axes: released, the axes move by hand. The motors at rest are not released on their own with TMC drivers (held at their standstill current); with other drivers, after 10 s idle, every one but Z while homed, and none while a print job is open or a heater is on (the homing kept) | DONE |
+| M84 | `with-motion` | Disable steppers, once the queued moves end (waited for 2 minutes at most). It forgets the homing, as Marlin's untrusted axes: released, the axes move by hand. The motors at rest are released on their own after 10 s idle, every one but Z while homed, and none while a print job is open or a heater is on (the homing kept) | DONE |
 | M92 | `with-motion` | Set steps per unit | DONE |
 | M100 | * | Report memory usage (heap, expected static reservation) and the event status flags | DONE |
 | M104 / M109 | `with-hot-end` | Set / wait for hot-end temperature (`T<n>`: the hot-end of an extruder, the active one by default, with `NUM_EXTRUDERS` > 1). `M109 S` waits only when heating, `R` heating and cooling, none the current target. A target above the maximum of the heater is refused (`Target temperature too high`) | DONE |
@@ -422,7 +422,7 @@ recoverable with `M999`.
 | M110 | * | Set current line number (host protocol) | DONE |
 | M112 | * | Emergency stop (heaters off, motion aborted, alarm until `M999`) | DONE |
 | M114 | `with-motion` | Report the position of the enabled axes (then `E`) and their step counts. `M114 H` (printhor, with `with-homing`): then the axes homed, `echo:Homed axes: X Y Z` (or `none`), for a host to home only when needed. A plain `M114` is Marlin's: hosts and displays poll it | DONE |
-| M115 | * | Firmware name (`PrinThor`) and compiled version. With `marlin-compat`, in the Marlin protocol format, plus the `Cap:` list, derived from the enabled features | DONE |
+| M115 | * | Firmware name (`PrinThor`) and compiled version. With `marlin-compat`, in the Marlin protocol format. Then the `Cap:` list, in every build, derived from the enabled features | DONE |
 | M117 | * | Display message, sent to the display channel: as a Marlin host notification (`//action:notification`) with `marlin-compat`, as `echo:` otherwise. Empty messages send nothing | DONE |
 | M118 | * | Echo message to the host, as an `echo:` line. Marlin's words before the text: `A1` a host action command (`//` prefix: `M118 A1 action:...`), `E1` the `echo:` line, `P0` to every port (any other `P`: the host channel). `A1 action:cancel` (`M118 P0 A1 action:cancel`, sent by the BTT TFTs when they abort a print of their own media) also stops the print, as `M524`: the queued motion discarded, the heaters and the layer fan off | DONE |
 | M119 | `with-endstops` | Report endstop status (disabled axes report 0). With `marlin-compat`, each end-stop is named after its side: `x_min`/`y_min`, or `x_max`/`y_max` when built with `X_HOME_TO_MAX`/`Y_HOME_TO_MAX` | DONE |

@@ -272,6 +272,35 @@ impl MotionStatus {
         });
     }
 
+    /// The motors moved `displacement` (space units) at rest, out of the queue: the current position
+    /// follows, and the last planned one too unless a move was planned meanwhile (that move starts
+    /// by correcting it, as any deviation)
+    #[cfg(all(feature = "with-homing", feature = "with-trinamic"))]
+    pub fn displace_at_rest(&self, displacement: &TVector<Real>) {
+        let from = self.get_current_position();
+        let mut space = from.space_pos;
+        displacement.foreach_values(|coord, d| {
+            if let Some(p) = space.get_coord(coord) {
+                space.set_coord(coord, Some(p + *d));
+            }
+        });
+        let mut to = from;
+        to.update_from_space_coordinates(&space);
+        self.update_current_position(0, &to);
+        self.cfg.apply_mut(|m| {
+            let mut is_planned_here = true;
+            displacement.foreach_values(|coord, d| {
+                let planned = m.last_planned_position.space_pos.get_coord(coord);
+                let at = from.space_pos.get_coord(coord);
+                // Closer to where it was than the displacement (a step at least)
+                is_planned_here &= matches!((planned, at), (Some(p), Some(a)) if (p - a).abs() < d.abs());
+            });
+            if is_planned_here {
+                m.last_planned_position.upsert(&to);
+            }
+        });
+    }
+
     /// Get a copy of the last planned position.
     ///
     /// Returns the last planned position in world and (work)space units in a tuple

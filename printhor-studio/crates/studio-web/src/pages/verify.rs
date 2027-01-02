@@ -4407,8 +4407,9 @@ fn McuSection(ctx: Ctx) -> impl IntoView {
                 return Err(t!("The board reported no top speed for X and Y (M203)."));
             };
             let z = speed('Z').zip(mcu::bench_z_stroke(&layout));
-            // Arcs only when the board says it has them (M115 reports its capabilities with
-            // marlin-compat: its build may not be the configuration), else the curve as lines
+            // Arcs only when the board says it has them (M115 reports its capabilities: its build
+            // may not be the configuration; older ones only do with marlin-compat), else the curve
+            // as lines
             let arcs = mcu::capability(&send(studio, "M115", SHORT_TIMEOUT_MS).await?, "ARCS").unwrap_or(false);
             let moves = mcu::bench_moves(&layout, mcu::bench_half(&layout), [x, y], z, arcs);
             // The metrics of these moves only

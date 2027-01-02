@@ -282,7 +282,7 @@ where
     ) -> Result<usize, hwa::sd_card::SDCardError> {
         let mut card = self.card.lock().await;
         let _ = card.retain_device().await;
-        let result = card.read(_entry, buffer);
+        let result = card.read_block(_entry, buffer).await;
         let _ = card.release_device();
         result
     }
@@ -298,7 +298,7 @@ where
         let mut card = self.card.lock().await;
         let _ = card.retain_device().await;
         let result = match card.seek(entry, position) {
-            Ok(()) => card.read(entry, buffer),
+            Ok(()) => card.read_block(entry, buffer).await,
             Err(e) => Err(e),
         };
         let _ = card.release_device();

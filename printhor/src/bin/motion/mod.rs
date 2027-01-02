@@ -41,6 +41,19 @@ mod step_timing_tests;
     not(any(feature = "with-motion-anthropomorphic-kinematics", feature = "with-motion-delta-kinematics"))
 ))]
 mod park_tests;
+/// The segments of the arcs and the splines
+#[cfg(all(
+    test,
+    feature = "native",
+    feature = "with-motion-cartessian-kinematics",
+    feature = "with-homing",
+    feature = "with-x-axis",
+    feature = "with-y-axis",
+    feature = "with-z-axis",
+    feature = "with-arcs",
+    feature = "with-beziers"
+))]
+mod curve_tests;
 /// FDM extrusion along ironing and bridging sequences, planned and executed (see the module doc).
 /// Cartesian and Core-XY: `F` is the speed of the head along its path in both
 #[cfg(all(

@@ -79,6 +79,13 @@ const HOMING_BUMP_DIVISOR_Z: f32 = 4.0;
     allow(dead_code)
 )]
 const HOMING_FAST_STEP_FREQUENCY: u64 = 2000;
+/// The rate of the few micro-steps to a full step after the homing (see [MotionDriver::move_motors])
+#[cfg(all(
+    feature = "with-homing",
+    feature = "with-trinamic",
+    not(feature = "with-motion-anthropomorphic-kinematics")
+))]
+const SETTLE_STEP_FREQUENCY: u64 = 200;
 #[cfg_attr(not(all(feature = "with-homing", any(feature = "with-x-axis", feature = "with-y-axis"))), allow(dead_code))]
 const HOMING_SLOW_XY_STEP_FREQUENCY: u64 = 500;
 #[cfg(feature = "with-z-axis")]
@@ -918,6 +925,22 @@ impl MotionDriver {
             Some(f) if f > 0 => f as u64,
             _ => fallback,
         }
+    }
+
+    /// Moves each motor its `displacement` (space units, a few steps), slowly, whatever the
+    /// end-stops say. Returns what they moved: less when it was stopped (M410, M112)
+    #[cfg(all(
+        feature = "with-homing",
+        feature = "with-trinamic",
+        not(feature = "with-motion-anthropomorphic-kinematics")
+    ))]
+    pub async fn move_motors(&mut self, displacement: &TVector<Real>, steps_per_su: &TVector<Real>) -> TVector<Real> {
+        let mut moved = TVector::zero();
+        let along = Self::motor_to_world_displacement(displacement);
+        let _ = self
+            .shabbily_move_to(along, math::ONE, *steps_per_su, SETTLE_STEP_FREQUENCY, Watch::Nothing, Some(&mut moved))
+            .await;
+        Self::world_to_motor_direction(&moved).selecting(displacement.not_nan_coords())
     }
 
     /// A move of `module` world units along `vdir` (a world direction) at `step_frequency` steps

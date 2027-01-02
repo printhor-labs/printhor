@@ -123,6 +123,23 @@ impl CurrentScale {
     }
 }
 
+/// The steps (of `micro_steps` per full step) the micro-step counter `mscnt` is from the closest full
+/// step. The sine table has 1024 entries over 4 full steps, which are at 128, 384, 640 and 896: both
+/// coils with the same current. A driver with less than 256 micro-steps may count from the middle of a
+/// step (e.g. 16, 48... 112, 144 with 8 of them): both sides of a full step are at it then
+#[cfg(all(feature = "with-homing", not(feature = "with-motion-anthropomorphic-kinematics")))]
+const fn to_full_step(mscnt: u16, micro_steps: u16) -> i32 {
+    const FULL_STEP: i32 = 256;
+    if micro_steps < 2 || micro_steps as i32 > FULL_STEP {
+        return 0;
+    }
+    let step = FULL_STEP / micro_steps as i32;
+    let left = FULL_STEP / 2 - mscnt as i32 % FULL_STEP;
+    // Rounded, the halves towards zero
+    let steps = (2 * left.abs() + step - 1) / (2 * step);
+    if left < 0 { -steps } else { steps }
+}
+
 /// The chopper configuration: micro-steps (`mres`), interpolation and, with a run current set
 /// through the UART, its sense voltage range (`vsense`)
 fn chop_conf(micro_steps_pow_of_2: u32, intpol: bool, vsense: Option<bool>) -> tmc2209::reg::CHOPCONF {
@@ -274,6 +291,10 @@ pub struct TrinamicController {
     /// The drivers a configuration found reset since they were configured before (`GSTAT.reset`
     /// or `uv_cp`, read before it clears them): see [TrinamicController::take_resets]
     resets: CoordSel,
+    /// The drivers whose micro-step counter goes down when the axis goes forward (the wiring of the
+    /// motor): found out by [TrinamicController::steps_to_full_step]
+    #[cfg(feature = "with-homing")]
+    counts_down: CoordSel,
 }
 impl TrinamicController {
     pub const fn new(
@@ -285,6 +306,8 @@ impl TrinamicController {
             motion_config,
             applied: [None; 4],
             resets: CoordSel::empty(),
+            #[cfg(feature = "with-homing")]
+            counts_down: CoordSel::empty(),
         }
     }
 
@@ -542,6 +565,23 @@ impl TrinamicController {
         let mscnt = Self::read_raw(&mut self.uart, address, tmc2209::reg::Address::MSCNT).await;
         let _ = self.uart.select_stepper_of_axis(CoordSel::empty());
         mscnt.map(|raw| tmc2209::reg::MSCNT::from(raw).get())
+    }
+
+    /// The steps (of `micro_steps` per full step, positive: forward) from where the motor of `axis`
+    /// stands to the closest full step of its driver (see [to_full_step]). `is_expected_there`: it was
+    /// moved to one, so a driver that is not there counts the other way round, from now on
+    #[cfg(all(feature = "with-homing", not(feature = "with-motion-anthropomorphic-kinematics")))]
+    pub async fn steps_to_full_step(
+        &mut self,
+        axis: CoordSel,
+        micro_steps: u16,
+        is_expected_there: bool,
+    ) -> Result<i32, TrinamicError> {
+        let steps = to_full_step(self.read_mscnt(axis).await?, micro_steps);
+        if is_expected_there && steps != 0 {
+            self.counts_down.set(axis, !self.counts_down.contains(axis));
+        }
+        Ok(if self.counts_down.contains(axis) { -steps } else { steps })
     }
 
     async fn init_channel(
@@ -806,6 +846,28 @@ fn to_tmc_micro_steps(num_microsteps: u16) -> Result<u32, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The steps to the closest full step of the sine table (128, 384, 640, 896), also when the driver
+    /// counts from the middle of a micro-step
+    #[cfg(all(feature = "with-homing", not(feature = "with-motion-anthropomorphic-kinematics")))]
+    #[test]
+    fn the_closest_full_step() {
+        for micro_steps in [2u16, 4, 8, 16, 32, 64, 128, 256] {
+            let step = 256 / micro_steps;
+            for from in [0, step / 2] {
+                for mscnt in (from..1024).step_by(step as usize) {
+                    let steps = to_full_step(mscnt, micro_steps);
+                    assert!(steps.abs() <= micro_steps as i32 / 2, "{mscnt} 1/{micro_steps}: {steps}");
+                    let end = (mscnt as i32 + steps * step as i32).rem_euclid(256);
+                    assert!((end - 128).abs() <= step as i32 / 2, "{mscnt} 1/{micro_steps}: ends at {end}");
+                    assert_eq!(to_full_step((mscnt as i32 + steps * step as i32).rem_euclid(1024) as u16, micro_steps), 0);
+                }
+            }
+        }
+        assert_eq!((to_full_step(96, 8), to_full_step(160, 8), to_full_step(112, 8), to_full_step(144, 8)), (1, -1, 0, 0));
+        // Every step is a full one
+        assert_eq!(to_full_step(77, 1), 0);
+    }
 
     /// Datagrams written to the driver of X so far (its interface counter, IFCNT)
     #[cfg(all(feature = "native", feature = "with-x-axis"))]

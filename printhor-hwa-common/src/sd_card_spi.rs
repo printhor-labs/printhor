@@ -70,8 +70,103 @@ mod sd_cmd {
     pub const ACMD41: u8 = 0x29;
 }
 
+/// The bus, and how the block went (see [hwa::traits::AsyncSDBlockDevice::read_deferred])
+type DeferredRead<H> = (
+    hwa::AsyncMutexGuard<
+        'static,
+        <H as hwa::AsyncMutexStrategy>::AsyncMutexType,
+        <H as hwa::AsyncMutexStrategy>::Resource,
+    >,
+    Result<(), Error>,
+);
+
 /// A board function that sets the clock (Hz) of the SPI bus (see [SPIAdapter::with_frequency_control])
 pub type SpiFrequencySetter<H> = fn(&mut <H as hwa::AsyncMutexStrategy>::Resource, u32);
+
+/// What the reads of files need to know of the volume, to let their blocks be read later (see
+/// [hwa::traits::AsyncSDBlockDevice::begin_file_read])
+#[derive(Clone, Copy)]
+struct FileRead {
+    /// A file is being read
+    reading: bool,
+    /// The last block asked for since then
+    asked: Option<u32>,
+    /// It was left for later
+    deferred: bool,
+    /// The lowest block known to have data of a file: the FAT is before it, so any block from here on
+    /// is not of the FAT
+    data_from: u32,
+}
+
+impl FileRead {
+    const fn new() -> Self {
+        Self { reading: false, asked: None, deferred: false, data_from: u32::MAX }
+    }
+}
+
+/// Receives a block asked for (CMD17, CMD18), while the rest of the firmware runs: while the card looks
+/// for it, and while the bus moves it (by DMA on the boards). Byte by byte, the CPU was the limit
+async fn receive_block<S>(spi: &mut S, block: &mut [u8], use_crc: bool) -> Result<(), Error>
+where
+    S: embedded_hal_0::blocking::spi::Transfer<u8> + embedded_hal_async::spi::SpiBus<u8>,
+{
+    use embedded_hal_0::blocking::spi::Transfer;
+    use embedded_hal_async::spi::SpiBus;
+    let start = embassy_time::Instant::now();
+    loop {
+        let mut byte = [0xFF];
+        Transfer::transfer(spi, &mut byte).map_err(|_| Error::Transport)?;
+        match byte[0] {
+            0xFF => {}
+            DATA_START_BLOCK => break,
+            _ => return Err(Error::ReadError),
+        }
+        if start.elapsed().as_millis() > 100 {
+            return Err(Error::TimeoutReadBuffer);
+        }
+        hwa::yield_now().await;
+    }
+    // What the card hears meanwhile: no command
+    block.fill(0xFF);
+    SpiBus::transfer_in_place(spi, block).await.map_err(|_| Error::Transport)?;
+    let mut crc = [0xFF; 2];
+    Transfer::transfer(spi, &mut crc).map_err(|_| Error::Transport)?;
+    let (crc, expected) = (u16::from_be_bytes(crc), crc16(block));
+    match use_crc && crc != expected {
+        true => Err(Error::CrcError(crc, expected)),
+        false => Ok(()),
+    }
+}
+
+/// Sends a block to write (after CMD24, CMD25), while the rest of the firmware runs: the bus moves it (by
+/// DMA on the boards) while its CRC is computed. The card then programs it
+async fn send_block<S>(spi: &mut S, token: u8, block: &[u8], use_crc: bool) -> Result<(), Error>
+where
+    S: embedded_hal_0::blocking::spi::Transfer<u8>
+        + embedded_hal_0::blocking::spi::Write<u8>
+        + embedded_hal_async::spi::SpiBus<u8>,
+{
+    use embedded_hal_0::blocking::spi::{Transfer, Write};
+    use embedded_hal_async::spi::SpiBus;
+    Write::write(spi, &[token]).map_err(|_| Error::Transport)?;
+    let crc = async {
+        match use_crc {
+            true => crc16(block),
+            false => u16::MAX,
+        }
+    };
+    // In this order: the transfer starts first
+    let (sent, crc) = embassy_futures::join::join(SpiBus::write(spi, block), crc).await;
+    sent.map_err(|_| Error::Transport)?;
+    // The CRC is always sent: junk when CRC mode was not enabled
+    Write::write(spi, &crc.to_be_bytes()).map_err(|_| Error::Transport)?;
+    let mut status = [0xFF];
+    Transfer::transfer(spi, &mut status).map_err(|_| Error::Transport)?;
+    match status[0] & DATA_RES_MASK == DATA_RES_ACCEPTED {
+        true => Ok(()),
+        false => Err(Error::WriteError),
+    }
+}
 
 /// Adapter to manage multiple drivers
 pub struct SPIAdapter<H, PIN>
@@ -79,6 +174,7 @@ where
     H: hwa::AsyncMutexStrategy + 'static,
     <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
     <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+    <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
     PIN: embedded_hal_0::digital::v2::OutputPin,
 {
     spi: hwa::StaticAsyncController<H>,
@@ -89,6 +185,8 @@ where
     /// The accesses are refused (see [hwa::traits::AsyncSDBlockDevice::set_offline])
     offline: core::cell::Cell<bool>,
     options: AcquireOpts,
+    /// See [FileRead]
+    file_read: core::cell::Cell<FileRead>,
     /// The size of the card identified, once read
     #[cfg(feature = "with-sd-card-usb")]
     blocks: core::cell::Cell<Option<u32>>,
@@ -102,6 +200,7 @@ where
     H: hwa::AsyncMutexStrategy + 'static,
     <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
     <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+    <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
     PIN: embedded_hal_0::digital::v2::OutputPin,
 {
     pub fn new(spi: hwa::StaticAsyncController<H>, cs: PIN) -> Self {
@@ -112,6 +211,7 @@ where
             fault: core::cell::Cell::new(false),
             offline: core::cell::Cell::new(false),
             options: AcquireOpts::default(),
+            file_read: core::cell::Cell::new(FileRead::new()),
             #[cfg(feature = "with-sd-card-usb")]
             blocks: core::cell::Cell::new(None),
             frequency: None,
@@ -180,7 +280,18 @@ where
         for b in buffer.iter_mut() {
             *b = 0xFF;
         }
-        self.transfer_bytes(buffer)?;
+        if buffer.len() == Block::LEN {
+            // embedded-sdmmc does not await: by DMA too, which takes a fraction of the time of the CPU
+            self.spi.apply_or_error(
+                |spi| {
+                    embassy_futures::block_on(embedded_hal_async::spi::SpiBus::transfer_in_place(spi, buffer))
+                        .map_err(|_| Error::Transport)
+                },
+                Error::Transport,
+            )?;
+        } else {
+            self.transfer_bytes(buffer)?;
+        }
 
         // These two bytes are always sent. They are either a valid CRC, or
         // junk, depending on whether CRC mode was enabled.
@@ -330,24 +441,13 @@ where
         result
     }
 
-    /// Write an arbitrary number of bytes to the card using the SD protocol and an optional CRC
+    /// Writes a block to the card using the SD protocol and an optional CRC. embedded-sdmmc does not
+    /// await: by DMA too, which takes a fraction of the time of the CPU
     fn write_data(&self, token: u8, buffer: &[u8]) -> Result<(), Error> {
-        self.write_byte(token)?;
-        self.write_bytes(buffer)?;
-        let crc_bytes = if self.options.use_crc {
-            crc16(buffer).to_be_bytes()
-        } else {
-            [0xFF, 0xFF]
-        };
-        // These two bytes are always sent. They are either a valid CRC, or junk, depending on
-        // whether CRC mode was enabled.
-        self.write_bytes(&crc_bytes)?;
-        let status = self.read_byte()?;
-        if (status & DATA_RES_MASK) != DATA_RES_ACCEPTED {
-            Err(Error::WriteError)
-        } else {
-            Ok(())
-        }
+        self.spi.apply_or_error(
+            |spi| embassy_futures::block_on(send_block(spi, token, buffer, self.options.use_crc)),
+            Error::Transport,
+        )
     }
 
     /// Perform a function that might error with the chipselect low.
@@ -481,6 +581,67 @@ where
 
     fn forget_card(&self) {
         self.card_type.replace(None);
+        // Perhaps another card, with another volume
+        self.file_read.set(FileRead { data_from: u32::MAX, ..self.file_read.get() });
+    }
+
+    /// Whether a block asked for by the read of a file is left for later
+    fn defers(&self, block: u32) -> bool {
+        let mut file_read = self.file_read.get();
+        if !file_read.reading {
+            return false;
+        }
+        file_read.asked = Some(block);
+        file_read.deferred = block >= file_read.data_from;
+        self.file_read.set(file_read);
+        file_read.deferred
+    }
+
+    fn begin_read(&self) {
+        self.file_read.set(FileRead { reading: true, asked: None, deferred: false, ..self.file_read.get() });
+    }
+
+    fn end_read(&self, done: bool) -> Option<BlockIdx> {
+        let FileRead { asked, deferred, data_from, .. } = self.file_read.get();
+        let data_from = match asked {
+            // The FAT is read before the data
+            Some(block) if done => data_from.min(block),
+            _ => data_from,
+        };
+        self.file_read.set(FileRead { data_from, ..FileRead::new() });
+        asked.filter(|_| deferred).map(BlockIdx)
+    }
+
+    /// See [hwa::traits::AsyncSDBlockDevice::read_deferred]
+    fn start_read<'a>(
+        &self,
+        block: BlockIdx,
+        data: &'a mut [u8],
+    ) -> impl core::future::Future<Output = Option<DeferredRead<H>>> + use<'a, H, PIN> {
+        let asked = self.start_index(block).and_then(|at| {
+            self.cs_low()?;
+            self.card_command(CMD17, at)
+        });
+        let spi = self.spi.take_held();
+        let use_crc = self.options.use_crc;
+        async move {
+            let mut spi = spi?;
+            let result = match asked {
+                Ok(_) => receive_block(&mut *spi, data, use_crc).await,
+                Err(e) => Err(e),
+            };
+            Some((spi, result))
+        }
+    }
+
+    /// See [hwa::traits::AsyncSDBlockDevice::end_deferred]
+    fn finish_read(&self, read: Option<DeferredRead<H>>) -> Result<(), ()> {
+        let result = match read {
+            Some((spi, result)) => self.spi.hold(spi).map_err(|_| Error::Transport).and(result),
+            None => Err(Error::Transport),
+        };
+        let deselected = self.cs_high();
+        self.checked(result.and(deselected)).map_err(|_| ())
     }
 
     /// Spin until the card returns 0xFF, or we spin too many times and
@@ -503,6 +664,7 @@ where
     H: hwa::AsyncMutexStrategy,
     <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
     <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+    <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
     PIN: embedded_hal_0::digital::v2::OutputPin,
 {
     type Error = Error;
@@ -513,6 +675,9 @@ where
         start_block_idx: BlockIdx,
     ) -> Result<(), Self::Error> {
         self.online()?;
+        if self.defers(start_block_idx.0) {
+            return Err(Error::Deferred);
+        }
         let start_idx = self.checked(self.start_index(start_block_idx))?;
         let result = self.with_chip_select(|s| {
             if blocks.len() == 1 {
@@ -582,6 +747,7 @@ where
     H: hwa::AsyncMutexStrategy,
     <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
     <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+    <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
     PIN: embedded_hal_0::digital::v2::OutputPin,
 {
     type Lock = hwa::AsyncMutexGuard<
@@ -617,6 +783,26 @@ where
     fn set_offline(&mut self, offline: bool) {
         self.offline.set(offline);
     }
+
+    fn begin_file_read(&mut self) {
+        self.begin_read();
+    }
+
+    fn end_file_read(&mut self, done: bool) -> Option<BlockIdx> {
+        self.end_read(done)
+    }
+
+    fn read_deferred<'a>(
+        &self,
+        block: BlockIdx,
+        data: &'a mut [u8],
+    ) -> impl core::future::Future<Output = Option<(Self::Lock, Result<(), Error>)>> + use<'a, H, PIN> {
+        self.start_read(block, data)
+    }
+
+    fn end_deferred(&mut self, read: Option<(Self::Lock, Result<(), Error>)>) -> Result<(), ()> {
+        self.finish_read(read)
+    }
 }
 
 /// The card for printhor, when the USB host has it too (`with-sd-card-usb`): the same adapter for both
@@ -631,6 +817,7 @@ mod shared {
         H: hwa::AsyncMutexStrategy + 'static,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
         PIN: embedded_hal_0::digital::v2::OutputPin + 'static;
 
     impl<H, PIN> BlockDevice for SharedAdapter<H, PIN>
@@ -638,6 +825,7 @@ mod shared {
         H: hwa::AsyncMutexStrategy,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
         PIN: embedded_hal_0::digital::v2::OutputPin,
     {
         type Error = Error;
@@ -657,6 +845,7 @@ mod shared {
         H: hwa::AsyncMutexStrategy,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
         PIN: embedded_hal_0::digital::v2::OutputPin,
     {
         type Lock = <SPIAdapter<H, PIN> as AsyncSDBlockDevice>::Lock;
@@ -678,6 +867,26 @@ mod shared {
         fn set_offline(&mut self, offline: bool) {
             self.0.offline.set(offline);
         }
+
+        fn begin_file_read(&mut self) {
+            self.0.begin_read();
+        }
+
+        fn end_file_read(&mut self, done: bool) -> Option<BlockIdx> {
+            self.0.end_read(done)
+        }
+
+        fn read_deferred<'a>(
+            &self,
+            block: BlockIdx,
+            data: &'a mut [u8],
+        ) -> impl core::future::Future<Output = Option<(Self::Lock, Result<(), Error>)>> + use<'a, H, PIN> {
+            self.0.start_read(block, data)
+        }
+
+        fn end_deferred(&mut self, read: Option<(Self::Lock, Result<(), Error>)>) -> Result<(), ()> {
+            self.0.finish_read(read)
+        }
     }
 
     /// The card for the host: the bus is locked during each access, also while the card programs what it
@@ -687,6 +896,7 @@ mod shared {
         H: hwa::AsyncMutexStrategy,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
         PIN: embedded_hal_0::digital::v2::OutputPin,
     {
         async fn blocks(&self) -> Option<u32> {
@@ -714,18 +924,24 @@ mod shared {
 
         async fn read(&self, first: u32, data: &mut [u8]) -> Result<(), ()> {
             self.do_hold(self.spi.lock_owned().await.ok_or(())?)?;
-            let result = self.start_index(BlockIdx(first)).and_then(|at| self.with_chip_select(|s| {
+            let result = async {
+                let at = self.start_index(BlockIdx(first))?;
+                self.cs_low()?;
                 let several = data.len() > BLOCK;
-                s.card_command(if several { CMD18 } else { CMD17 }, at)?;
+                self.card_command(if several { CMD18 } else { CMD17 }, at)?;
                 for block in data.chunks_mut(BLOCK) {
-                    s.read_data(block)?;
+                    self.read_while_yielding(block).await?;
                 }
                 if several {
-                    s.card_command(CMD12, 0)?;
+                    self.card_command(CMD12, 0)?;
                 }
                 Ok(())
-            }));
-            let result = self.checked(result);
+            }
+            .await;
+            let result = self.checked(result.and(self.cs_high()));
+            if result.is_err() {
+                let _ = self.cs_high();
+            }
             self.release();
             result.map_err(|_| ())
         }
@@ -752,6 +968,24 @@ mod shared {
         H: hwa::AsyncMutexStrategy + 'static,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
         <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
+        PIN: embedded_hal_0::digital::v2::OutputPin,
+    {
+        /// As [Self::read_data], but the rest of the firmware runs meanwhile
+        async fn read_while_yielding(&self, block: &mut [u8]) -> Result<(), Error> {
+            let mut spi = self.spi.take_held().ok_or(Error::Transport)?;
+            let result = receive_block(&mut *spi, block, self.options.use_crc).await;
+            self.spi.hold(spi).map_err(|_| Error::Transport)?;
+            result
+        }
+    }
+
+    impl<H, PIN> SPIAdapter<H, PIN>
+    where
+        H: hwa::AsyncMutexStrategy + 'static,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Transfer<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_0::blocking::spi::Write<u8>,
+        <H as hwa::AsyncMutexStrategy>::Resource: embedded_hal_async::spi::SpiBus<u8>,
         PIN: embedded_hal_0::digital::v2::OutputPin,
     {
         /// Waits for the card to program, up to 500 ms, while the rest of the firmware runs
@@ -769,15 +1003,22 @@ mod shared {
             }
             Ok(())
         }
+        /// As [Self::write_data], but the rest of the firmware runs meanwhile
+        async fn send_while_yielding(&self, token: u8, block: &[u8]) -> Result<(), Error> {
+            let mut spi = self.spi.take_held().ok_or(Error::Transport)?;
+            let result = send_block(&mut *spi, token, block, self.options.use_crc).await;
+            self.spi.hold(spi).map_err(|_| Error::Transport)?;
+            result
+        }
         async fn write_while_yielding(&self, at: u32, data: &[u8]) -> Result<(), Error> {
             if data.len() == BLOCK {
                 self.card_command(CMD24, at)?;
-                self.write_data(DATA_START_BLOCK, data)?;
+                self.send_while_yielding(DATA_START_BLOCK, data).await?;
                 self.programmed().await?;
             } else {
                 self.card_command(CMD25, at)?;
                 for block in data.chunks(BLOCK) {
-                    self.write_data(WRITE_MULTIPLE_TOKEN, block)?;
+                    self.send_while_yielding(WRITE_MULTIPLE_TOKEN, block).await?;
                     self.programmed().await?;
                 }
                 self.write_byte(STOP_TRAN_TOKEN)?;
@@ -829,6 +1070,8 @@ pub enum Error {
     CardNotFound,
     /// Couldn't set a GPIO pin
     GpioError,
+    /// Not a failure: a block of a file, to be read while the rest of the firmware runs
+    Deferred,
 }
 
 /// As the derived `Debug` (`TimeoutCommand(8)`, `CrcError(1, 2)`), written by hand: the derived
@@ -851,6 +1094,7 @@ impl core::fmt::Display for Error {
             Error::BadState => ("BadState", [None, None]),
             Error::CardNotFound => ("CardNotFound", [None, None]),
             Error::GpioError => ("GpioError", [None, None]),
+            Error::Deferred => ("Deferred", [None, None]),
         };
         f.write_str(name)?;
         let mut separator = "(";
@@ -981,6 +1225,31 @@ mod no_card_tests {
         type Error = ();
         fn write(&mut self, words: &[u8]) -> Result<(), ()> {
             CLOCKED_BYTES.fetch_add(words.len(), Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    impl embedded_hal_async::spi::ErrorType for NoCardSpi {
+        type Error = core::convert::Infallible;
+    }
+
+    impl embedded_hal_async::spi::SpiBus<u8> for NoCardSpi {
+        async fn read(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
+            self.transfer_in_place(words).await
+        }
+        async fn write(&mut self, words: &[u8]) -> Result<(), Self::Error> {
+            CLOCKED_BYTES.fetch_add(words.len(), Ordering::Relaxed);
+            Ok(())
+        }
+        async fn transfer(&mut self, read: &mut [u8], _write: &[u8]) -> Result<(), Self::Error> {
+            self.transfer_in_place(read).await
+        }
+        async fn transfer_in_place(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
+            CLOCKED_BYTES.fetch_add(words.len(), Ordering::Relaxed);
+            words.fill(0xFF);
+            Ok(())
+        }
+        async fn flush(&mut self) -> Result<(), Self::Error> {
             Ok(())
         }
     }
@@ -1392,6 +1661,35 @@ mod card_tests {
         }
     }
 
+    /// As the DMA of a board: it lets the others run before the transfer
+    impl embedded_hal_async::spi::ErrorType for CardSpi {
+        type Error = core::convert::Infallible;
+    }
+    impl embedded_hal_async::spi::SpiBus<u8> for CardSpi {
+        async fn read(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
+            words.fill(0);
+            self.transfer_in_place(words).await
+        }
+        async fn write(&mut self, words: &[u8]) -> Result<(), Self::Error> {
+            self.transfer_in_place(&mut words.to_vec()).await
+        }
+        async fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error> {
+            read.copy_from_slice(write);
+            self.transfer_in_place(read).await
+        }
+        async fn transfer_in_place(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
+            hwa::yield_now().await;
+            let mut card = self.0.lock().unwrap();
+            for word in words.iter_mut() {
+                *word = card.clock(*word);
+            }
+            Ok(())
+        }
+        async fn flush(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
     /// The chip select of the card
     struct CardCs(Arc<Mutex<Card>>);
 
@@ -1506,6 +1804,47 @@ mod card_tests {
         assert!(card.blocks.len() == 4 && card.streaming.is_none());
         drop(card);
         assert!(!adapter.take_fault());
+    }
+
+    /// The read of a file: its first block is read at once, the next ones are left for later (not those
+    /// of the FAT, before the data), and then read with the bus, which is given back
+    #[futures_test::test]
+    async fn the_blocks_of_a_file_are_read_later() {
+        let card = Card::new(CardType::SDHC);
+        let mut adapter = adapter!(card);
+        let mut one = blocks(1);
+        adapter.begin_file_read();
+        adapter.read(&mut one, BlockIdx(3)).expect("the FAT");
+        adapter.read(&mut one, BlockIdx(40)).expect("the first data");
+        assert_eq!(adapter.end_file_read(true), None);
+
+        adapter.begin_file_read();
+        adapter.read(&mut one, BlockIdx(4)).expect("the FAT");
+        assert!(matches!(adapter.read(&mut one, BlockIdx(41)), Err(Error::Deferred)));
+        assert_eq!(adapter.end_file_read(false), Some(BlockIdx(41)));
+        assert!(!adapter.take_fault(), "not a failure");
+        let mut data = [0u8; 512];
+        let read = adapter.read_deferred(BlockIdx(41), &mut data).await;
+        adapter.end_deferred(read).expect("the block left for later");
+        assert_eq!(data, Card::pattern(41));
+        assert!(!card.lock().unwrap().selected);
+        // Out of the read of a file, nothing is left for later
+        adapter.read(&mut one, BlockIdx(42)).expect("the bus is held again");
+        assert_eq!(one[0].contents, Card::pattern(42));
+
+        // It fails: noted, and with another card nothing is known of its volume
+        card.lock().unwrap().faults.bad_read_crc = true;
+        let read = adapter.read_deferred(BlockIdx(43), &mut data).await;
+        assert!(adapter.end_deferred(read).is_err());
+        assert!(adapter.take_fault());
+        card.lock().unwrap().faults.bad_read_crc = false;
+        adapter.begin_file_read();
+        adapter.read(&mut one, BlockIdx(43)).expect("read at once");
+        // A failed read says nothing of where the data is
+        assert_eq!(adapter.end_file_read(false), None);
+        adapter.begin_file_read();
+        adapter.read(&mut one, BlockIdx(43)).expect("read at once");
+        assert_eq!(adapter.end_file_read(true), None);
     }
 
     /// The standard capacity cards: addressed in bytes, their capacity from a CSD v1. An SD2 is
@@ -1638,6 +1977,16 @@ mod card_tests {
             assert!(own.iter().flat_map(|block| block.contents).eq(data.iter().copied()));
         }
         assert!(!SharedAdapter(host).take_fault());
+
+        // A block damaged on its way is an error, and the next access identifies the card again
+        card.lock().unwrap().faults.bad_read_crc = true;
+        assert_eq!(HostBlocks::read(&host, 7, &mut [0; 512]).await, Err(()));
+        assert!(SharedAdapter(host).take_fault());
+        assert!(!card.lock().unwrap().selected);
+        card.lock().unwrap().faults.bad_read_crc = false;
+        let mut back = [0; 512];
+        assert_eq!(HostBlocks::read(&host, 9, &mut back).await, Ok(()));
+        assert!(back == Card::pattern(9));
     }
 
     /// The bus released and retained again (as the card controller does around its accesses)
