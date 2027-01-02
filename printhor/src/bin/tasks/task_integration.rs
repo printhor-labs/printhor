@@ -1540,7 +1540,12 @@ pub async fn task_integration(
         let cases: [(&str, &[&str], &[&str]); 19] = [
             ("M105\n", &["ok T:"], &[]),
             // The firmware identifies itself (never as Marlin), with its compiled version
-            ("M115\n", &["FIRMWARE_NAME", "PrinThor", env!("CARGO_PKG_VERSION")], &["Marlin"]),
+            // and its capabilities, in every build
+            (
+                "M115\n",
+                &["FIRMWARE_NAME", "PrinThor", env!("CARGO_PKG_VERSION"), "\nCap:ARCS:", "\nCap:BEZIERS:"],
+                &["Marlin"],
+            ),
             // CRLF end of line: a single response
             ("M114\r\n", &["X:", "Y:", "Z:", " Count "], &[]),
             // A line number with a valid checksum is accepted
@@ -6512,7 +6517,6 @@ pub async fn task_integration(
         check!("M502\n", &["ok"]);
         check!("M200\n", &[default_report.as_str(), "ok"]);
         ensure!(cfg.get_volumetric().enabled == default_on && e_factor(default_factor), "volumetric extrusion not as VOLUMETRIC_DEFAULT_ON");
-        #[cfg(feature = "marlin-compat")]
         check!("M115\n", &["Cap:VOLUMETRIC:1"]);
         // D: diameter, enabled
         check!("M200 D2.85\n", &["ok"]);
@@ -6570,7 +6574,6 @@ pub async fn task_integration(
         check!("M503\n", &["Filament settings:", "M200 S1 D1.75 L0.00"]);
         check!("M200 S0\n", &["ok"]);
         check!("M503\n", &["Filament settings (Disabled):", "M200 S0 D1.75 L0.00"]);
-        #[cfg(feature = "marlin-compat")]
         check!("M115\n", &["Cap:VOLUMETRIC:1"]);
         // Back to the default for the next scenarios
         check!(alloc::format!("M200 S{}\n", default_on as u8).as_str(), &["ok"]);

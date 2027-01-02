@@ -79,7 +79,7 @@ the board crate (`printhor-hwi_xxx?/with-...`).
   [printhor-qfplib](../printhor-qfplib/README.md)). The highest one enabled wins (128-bit fixed point >
   f64 > i64 > f32 with Qfplib > f32). The motion code uses `hwa::math::Real`, never a primitive float,
   so it builds with any of them.
-- **Protocol**: `marlin-compat` (Marlin replies and `M115` capabilities, needed by the BTT TFTs),
+- **Protocol**: `marlin-compat` (Marlin replies and `M115` identification, needed by the BTT TFTs),
   `grbl-compat` (the GRBL 1.1 host protocol: the `?` status report and the `$` commands, see
   `processing/grbl.rs`; without `marlin-compat`, `cfg(grbl_replies)`: a failed command answered
   with `error:<code>` alone).

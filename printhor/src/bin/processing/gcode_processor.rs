@@ -663,6 +663,17 @@ impl GCodeProcessor {
         }
     }
 
+    /// `M115`: one line per capability, from the enabled features (no heap)
+    async fn write_capabilities(&self, channel: CommChannel) {
+        for (name, enabled) in M115_CAPABILITIES {
+            let mut line = LineBuf::<M115_CAP_LINE_CAPACITY>::new();
+            line.push_str("Cap:");
+            line.push_str(name);
+            line.push_str(if *enabled { ":1\n" } else { ":0\n" });
+            let _ = self.write(channel, line.as_str()).await;
+        }
+    }
+
     /// Writes a formatted line (the buffer only lives during the write)
     #[allow(unused)]
     async fn write_line<const N: usize>(&self, channel: CommChannel, line: LineBuf<N>) {
@@ -4587,14 +4598,7 @@ impl GCodeProcessor {
                 ] {
                     let _ = self.write(channel, piece).await;
                 }
-                // One line per capability, from the enabled features (no heap)
-                for (name, enabled) in M115_CAPABILITIES {
-                    let mut line = LineBuf::<M115_CAP_LINE_CAPACITY>::new();
-                    line.push_str("Cap:");
-                    line.push_str(name);
-                    line.push_str(if *enabled { ":1\n" } else { ":0\n" });
-                    let _ = self.write(channel, line.as_str()).await;
-                }
+                self.write_capabilities(channel).await;
                 Ok(CodeExecutionSuccess::OK)
             }
             #[cfg(not(feature = "marlin-compat"))]
@@ -4618,6 +4622,7 @@ impl GCodeProcessor {
                 let _ = self.write(channel, " EXTRUDER_COUNT: ").await;
                 let _ = self.write(channel, hwa::Contract::EXTRUDER_COUNT).await;
                 let _ = self.write(channel, "\n").await;
+                self.write_capabilities(channel).await;
                 Ok(CodeExecutionSuccess::OK)
             }
             // The end-stops: only when the board takes them (`with-endstops`)
@@ -5066,7 +5071,6 @@ const PROGRESS_CAPACITY: usize = 16 + 4 + 13 + 10 + 4 + 1;
 
 /// `M115` capabilities (Marlin names), each one enabled only when the firmware really supports it
 /// with the enabled features
-#[cfg(feature = "marlin-compat")]
 const M115_CAPABILITIES: &[(&str, bool)] = &[
     // Host protocol
     ("SERIAL_XON_XOFF", false),
@@ -5130,7 +5134,6 @@ const M115_CAPABILITIES: &[(&str, bool)] = &[
 ];
 
 /// "Cap:" + the longest name + ":1\n"
-#[cfg(feature = "marlin-compat")]
 const M115_CAP_LINE_CAPACITY: usize = 4 + 21 + 3;
 
 /// Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before
@@ -5602,7 +5605,6 @@ mod line_buf_tests {
         assert!(r.as_str().ends_with('\n'), "report truncated: {}", r.as_str());
     }
 
-    #[cfg(feature = "marlin-compat")]
     #[test]
     fn m115_capability_lines_fit_and_are_unique() {
         for (i, (name, _)) in M115_CAPABILITIES.iter().enumerate() {
@@ -5644,7 +5646,6 @@ mod line_buf_tests {
 
     /// `M28`/`M29` write a file on the SD card (`with-sd-card`): `Cap:SD_WRITE` says so, so that
     /// the hosts and displays offer the upload (it was reported off while they were supported)
-    #[cfg(feature = "marlin-compat")]
     #[test]
     fn m115_reports_sd_write_with_the_sd_card() {
         let sd_write = M115_CAPABILITIES.iter().find(|(name, _)| *name == "SD_WRITE").map(|(_, on)| *on);
@@ -5653,7 +5654,6 @@ mod line_buf_tests {
 
     /// `G5` is only understood with `with-beziers`: `Cap:BEZIERS` says so, so that a host refuses a
     /// program with splines before anything heats or moves
-    #[cfg(feature = "marlin-compat")]
     #[test]
     fn m115_reports_the_bezier_splines() {
         let beziers = M115_CAPABILITIES.iter().find(|(name, _)| *name == "BEZIERS").map(|(_, on)| *on);
