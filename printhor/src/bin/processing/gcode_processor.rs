@@ -5117,6 +5117,8 @@ const M115_CAPABILITIES: &[(&str, bool)] = &[
     ("MOTION_MODES", false),
     // G2/G3
     ("ARCS", cfg!(all(feature = "with-arcs", feature = "with-motion"))),
+    // G5 (not a capability of Marlin)
+    ("BEZIERS", cfg!(all(feature = "with-beziers", feature = "with-motion"))),
     // The Z of the beads follows the surface: M205 Z, and Z in time with the shaped X and Y
     ("Z_ANTIALIASING", cfg!(feature = "with-z-antialiasing")),
     ("BABYSTEPPING", false),
@@ -5647,6 +5649,15 @@ mod line_buf_tests {
     fn m115_reports_sd_write_with_the_sd_card() {
         let sd_write = M115_CAPABILITIES.iter().find(|(name, _)| *name == "SD_WRITE").map(|(_, on)| *on);
         assert_eq!(sd_write, Some(cfg!(feature = "with-sd-card")));
+    }
+
+    /// `G5` is only understood with `with-beziers`: `Cap:BEZIERS` says so, so that a host refuses a
+    /// program with splines before anything heats or moves
+    #[cfg(feature = "marlin-compat")]
+    #[test]
+    fn m115_reports_the_bezier_splines() {
+        let beziers = M115_CAPABILITIES.iter().find(|(name, _)| *name == "BEZIERS").map(|(_, on)| *on);
+        assert_eq!(beziers, Some(cfg!(all(feature = "with-beziers", feature = "with-motion"))));
     }
 
     #[cfg(feature = "with-motion")]
