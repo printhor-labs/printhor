@@ -17,7 +17,7 @@ fn leak<T>(x: T) -> &'static T {
 
 /// The planner of a machine with the limits of a P3Steel (80 steps/mm on X and Y), its maximum
 /// speeds those of `max_speed` and its travel speed `travel` (mm/s), and its event bus
-async fn machine(max_speed: TVector<Real>, travel: f32) -> (MotionQueue, hwa::types::EventBus) {
+pub(super) async fn machine(max_speed: TVector<Real>, travel: f32) -> (MotionQueue, hwa::types::EventBus) {
     type EventBusStrategy = <hwa::Contract as HwiContract>::EventBusMutexStrategy;
     let event_bus: hwa::types::EventBus = hwa::GenericEventBus::new(hwa::StaticAsyncController::new(
         EventBusStrategy::new(leak(hwa::AsyncMutex::new(hwa::EventBusChannelController::new(leak(
@@ -127,4 +127,53 @@ async fn the_park_never_runs_an_axis_above_its_maximum() {
         assert!(along <= max * (1.0 + 1e-6), "{along} mm/s above {max}");
     }
     assert!((100.0..300.0).contains(&v), "capped by the slower axis along the diagonal: {v}");
+}
+
+/// The steps of each motor where the planned motion ends
+fn motors_at_the_end(queue: &MotionQueue) -> Vec<f64> {
+    let steps = queue.motion_config().get_steps_per_space_unit_as_vector();
+    let end = queue.motion_status().get_last_planned_position().space_pos;
+    [hwa::CoordSel::X, hwa::CoordSel::Y, hwa::CoordSel::Z]
+        .into_iter()
+        .map(|axis| {
+            let at = end.get_coord(axis).expect("a position");
+            (at * steps.get_coord(axis).expect("its steps")).to_f64()
+        })
+        .collect()
+}
+
+/// Wherever the home offset and the probe offset put the end of the homing, the park ends with every
+/// motor at a full step (a multiple of its 8 micro-steps), the closest one, within the travel
+#[futures_test::test]
+async fn the_park_ends_at_full_steps() {
+    for (x, y, z) in [
+        (0.0, 0.0, 0.0),
+        // Micro-steps of 0.0125 mm (X, Y) and 0.0025 mm (Z): none at a full step
+        (0.0125, 0.0375, 0.0025),
+        (-0.0125, -0.0625, -0.0075),
+        (1.234, -5.678, 0.0091),
+    ] {
+        let (queue, event_bus) = machine(hwa::make_vector_real!(x = 450.0, y = 450.0, z = 100.0), 300.0).await;
+        let cfg = queue.motion_config();
+        let mut offset = TVector::new();
+        for (coord, v) in [(hwa::CoordSel::X, x), (hwa::CoordSel::Y, y), (hwa::CoordSel::Z, z)] {
+            offset.set_coord(coord, Some(Real::from_f32(v)));
+        }
+        cfg.update_home_offset(&offset);
+        let plan = queue.plan_homing(hwa::CoordSel::empty()).expect("the full homing");
+        homing_park(&queue, &event_bus).await;
+        for (axis, steps) in ["X", "Y", "Z"].iter().zip(motors_at_the_end(&queue)) {
+            let off = steps - (steps / 8.0).round() * 8.0;
+            assert!(off.abs() < 0.1, "offset {x} {y} {z}: {axis} at {steps} steps");
+        }
+        // Less than a full step from where it was asked to, and never beyond the travel
+        let park = cfg.logical_from_native(&plan.park.expect("a park"));
+        let asked = cfg.logical_from_native(&hwa::Contract::DEFAULT_WORLD_ORIGIN_WU);
+        for coord in [hwa::CoordSel::X, hwa::CoordSel::Y] {
+            let (at, from) = (park.get_coord(coord).unwrap().to_f64(), asked.get_coord(coord).unwrap().to_f64());
+            assert!((-1e-3..0.1 + 1e-3).contains(&(at - from)), "offset {x} {y} {z}: {at} instead of {from}");
+        }
+        let (at, from) = (plan.park.unwrap().z.unwrap().to_f64(), plan.end.z.unwrap().to_f64());
+        assert!((at - from).abs() <= 0.01 + 1e-4, "Z at {at} instead of {from}");
+    }
 }

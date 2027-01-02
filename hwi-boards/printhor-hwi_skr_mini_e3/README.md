@@ -15,18 +15,24 @@
 
 The [BIGTREETECH SKR Mini E3 V3.0](https://github.com/bigtreetech/BIGTREETECH-SKR-mini-E3) (See
 [datasheets/SKR_MINI_E3-V3.0](../../datasheets/SKR_MINI_E3-V3.0)): STM32G0B1RET6 (Cortex-M0+ at
-64 MHz, no FPU, 512 KB of flash, 8 KB of them for the bootloader, and 144 KB of RAM, 128 KB of
-them used) and four TMC2209 drivers on a shared UART. Status: **Functional**.
+64 MHz, no FPU, 512 KB of flash, 8 KB of them for the bootloader, and 144 KB of RAM) and four
+TMC2209 drivers on a shared UART. Status: **Functional**.
+
+The 144 KB need the parity check of the SRAM off, as the chip leaves the factory (option bit
+`RAM_PARITY_CHECK` = 1): with it on there are 128 KB, and the firmware does not start.
 
 The firmware is linked behind the BTT bootloader (at `0x08002000`): `firmware.bin` is copied to the
 SD card, and the bootloader flashes it at the next power on.
 
 ### The SD card as a USB disk
 
-Testing pending on a real board. With `with-sd-card-usb` (not a default) the card is a disk of the computer, next to
+Reading is verified on the board; writing and the update are pending. With `with-sd-card-usb` (not a default) the card is a disk of the computer, next to
 the serial port, to copy the G-code files. Ejected with a new `firmware.bin` in it, the board restarts once
 idle for 3 s and its boot loader installs it.
 
+- It reads at ~460 KB/s (the sectors by DMA, the next ones while the USB sends the last). macOS reads the whole
+  FAT to mount the card, and gives up after 20 s: an 8 GB card with clusters of 4 KB (7.6 MB of FAT, the worst
+  measured) takes ~17 s. A bigger FAT may not mount: format it with clusters of 32 KB.
 - Once the computer writes to the card, printhor only reads it, until the disk is ejected or the USB connected
   again: `M28` fails with `UsedByTheUsbHost` meanwhile.
 - With a job or in motion the disk goes at a fifth of its speed: the CPU is for the motion.

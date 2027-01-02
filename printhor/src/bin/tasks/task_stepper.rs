@@ -31,8 +31,7 @@ use hwa::{EventFlags, EventStatus};
 
 ///
 /// This constant defines the duration of inactivity after which the stepper task parks its ticker
-/// and the motors rest: held at their standstill current by TMC drivers, else released as
-/// [idle_release] lets (to save power and prevent overheating).
+/// and the motors rest: released as [idle_release] lets (to save power and prevent overheating).
 ///
 /// # Value
 /// The timeout is set to [STEPPER_INACTIVITY_TIMEOUT] seconds, represented using `embassy_time::Duration`.
@@ -161,6 +160,10 @@ pub async fn task_stepper(
     _watchdog: hwa::types::WatchDogController,
 ) {
     let mut steppers_off = true;
+    // After a homing: where the machine was asked to rest, until its motors are at the full steps of
+    // their drivers (see `MotionPlanner::settle_at_full_steps`)
+    #[cfg(all(feature = "with-homing", feature = "with-trinamic", not(feature = "with-motion-anthropomorphic-kinematics")))]
+    let (mut rest, mut just_homed) = (None, false);
     // The layer fan in dynamic mode (M106 D1), as delivered to the step executor (in G-code order,
     // see `deliver_tools`): only then do the windows carry their fan speed ratio (see `fan_scale`).
     // Its cost (a product and a conversion per window: ~8 µs on the SKR soft-float) is paid only
@@ -272,9 +275,7 @@ pub async fn task_stepper(
                     steppers_off = true;
                 }
                 // The motors at rest, released as `idle_release` lets: at every timeout (a print
-                // job, a heater may end meanwhile). Again and again while idle: harmless. With TMC
-                // drivers none (held at their standstill current)
-                #[cfg(not(feature = "with-trinamic"))]
+                // job, a heater may end meanwhile). Again and again while idle: harmless
                 {
                     let release = idle_release(
                         motion_planner.motion_status().homed_axes(),
@@ -517,9 +518,11 @@ pub async fn task_stepper(
 
                         // Pressure advance: the extruder steps, when the segment carries a lead
                         // (see `motion::pressure_advance`). The interpolator moves the other axes.
-                        // The limits of the extruder motor: only to release a lead
+                        // The limits of the extruder motor: only to build or release a lead
                         #[cfg(feature = "with-pressure-advance")]
-                        let (e_speed, e_accel) = match pressure_advance.is_leading() {
+                        let (e_speed, e_accel) = match pressure_advance.is_leading()
+                            || segment.pressure_advance_k.is_defined_positive()
+                        {
                             true => motion_planner.motion_config().get_extruder_limits(),
                             false => (None, None),
                         };
@@ -1194,6 +1197,11 @@ pub async fn task_stepper(
                 // it ran (dry run and debug skip leave the machine where it is assumed to be)
                 #[allow(unused_mut)]
                 let mut homed_native = plan.end;
+                // It moved: the motors are taken to a full step once it rests
+                #[cfg(all(feature = "with-homing", feature = "with-trinamic", not(feature = "with-motion-anthropomorphic-kinematics")))]
+                {
+                    rest = None;
+                }
                 if motion_aborted() {
                     hwa::warn!("[task_stepper] Homing discarded (motion aborted)");
                     homing_failed = true;
@@ -1215,7 +1223,14 @@ pub async fn task_stepper(
                         }
                         else {
                             match motion_planner.do_homing(_order_num, &plan, &event_bus).await {
-                                Ok(native) => homed_native = native,
+                                Ok(native) => {
+                                    homed_native = native;
+                                    #[cfg(all(feature = "with-homing", feature = "with-trinamic", not(feature = "with-motion-anthropomorphic-kinematics")))]
+                                    {
+                                        rest = plan.rest;
+                                        just_homed = true;
+                                    }
+                                }
                                 Err(_) => {
                                 homing_failed = true;
                                 if motion_aborted() {
@@ -1282,6 +1297,20 @@ pub async fn task_stepper(
             #[cfg(feature = "with-fan-layer")]
             if let (true, Some(dynamic)) = (_delivered, consumed.tools.fan_layer_dynamic) {
                 fan_dynamic = dynamic.is_on();
+            }
+        }
+        // After a homing and its park, the motors to the full steps of their drivers. Before what is
+        // queued behind them is taken: M400 waits for it
+        #[cfg(all(feature = "with-homing", feature = "with-trinamic", not(feature = "with-motion-anthropomorphic-kinematics")))]
+        if let Some(asked) = rest {
+            let is_parking = core::mem::take(&mut just_homed) && !motion_planner.is_at_rest();
+            if !is_parking {
+                rest = None;
+                if !steppers_off && !motion_aborted() && motion_planner.is_at_rest() {
+                    #[cfg(feature = "with-input-shaping")]
+                    flush_shaping(&mut input_shaper, &motion_planner, &event_bus, consumed.order_num, steppers_off).await;
+                    motion_planner.settle_at_full_steps(&asked).await;
+                }
             }
         }
     }
@@ -1643,8 +1672,8 @@ pub fn motion_aborted() -> bool {
 }
 
 /// Parks the stepping once idle: the step executor flushed and reset (the next move enables its
-/// drivers again), its ticker paused. The motors stay as they are: powered, resting at their
-/// standstill current with TMC drivers (see [idle_release])
+/// drivers again), its ticker paused. The motors stay as they are: powered, until [idle_release]
+/// lets them go
 async fn park(_motion_planner: &hwa::controllers::MotionPlanner) {
     #[cfg(feature = "trace-commands")]
     hwa::info!("[trace-commands] [task_stepper] Stepping parked");
@@ -1653,16 +1682,14 @@ async fn park(_motion_planner: &hwa::controllers::MotionPlanner) {
     hwa::controllers::motion_control::pause_ticker();
 }
 
-/// The motors the release at rest turns off (at rest for [STEPPER_INACTIVITY_TIMEOUT]) on a board
-/// whose drivers can not lower their current at standstill (to save power, prevent overheating).
-/// The TMC drivers (`with-trinamic`) lower it on their own (`IHOLD`, see the trinamic controller):
-/// none released there, so that a motor at rest keeps its position. A released motor turns freely
+/// The motors the release at rest turns off (at rest for [STEPPER_INACTIVITY_TIMEOUT]), to save power
+/// and prevent overheating: with TMC drivers too, whose standstill current (`IHOLD`) still heats and
+/// holds them. A released motor turns freely
 /// and, powered again, snaps to the nearest position in phase with its driver: a multiple of 4
 /// full steps away from where it was, if it was turned by more than 2 (a gantry on two Z motors
 /// tilts so). So nothing while the machine is in use (`in_use`: see [machine_in_use]), and never Z
 /// while homed (it sinks or tilts on its own): Marlin's `DISABLE_IDLE_Z` off. `M84`/`M18` release
 /// every motor (and forget the homing)
-#[cfg(not(feature = "with-trinamic"))]
 fn idle_release(homed: CoordSel, in_use: bool) -> CoordSel {
     if in_use {
         return CoordSel::empty();
@@ -1681,7 +1708,6 @@ fn idle_release(homed: CoordSel, in_use: bool) -> CoordSel {
 /// Whether the machine is in use, its motors held at rest (see [idle_release]): a print job open
 /// (printing or paused), a heater on (a target, an autotune: waiting to heat, `M109`/`M190`). A
 /// dwell (`G4`) runs here: never at rest meanwhile
-#[cfg(not(feature = "with-trinamic"))]
 async fn machine_in_use(event_bus: &hwa::types::EventBus) -> bool {
     #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
     if crate::processing::HEATERS_ON.load(core::sync::atomic::Ordering::Relaxed) {
@@ -1690,7 +1716,7 @@ async fn machine_in_use(event_bus: &hwa::types::EventBus) -> bool {
     event_bus.has_flags(EventFlags::JOB_PRINTING).await || event_bus.has_flags(EventFlags::JOB_PAUSED).await
 }
 
-#[cfg(all(test, not(feature = "with-trinamic"), feature = "with-z-axis"))]
+#[cfg(all(test, feature = "with-z-axis"))]
 mod idle_release_tests {
     use super::*;
 

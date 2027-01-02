@@ -211,7 +211,10 @@ The sequence of a full `G28` on a Cartesian or Core-XY machine:
    or with the probe), and the plane where it triggers is the bed plane.
 4. Z rises `Z_AFTER_HOMING_MM` above that plane.
 5. X and Y **park** at the minimum of their travel (`H.x`, `H.y`, also for an axis homed towards
-   its maximum): the head is left at a corner, out of the way. Z stays. This is a planned rapid
+   its maximum): the head is left at a corner, out of the way. Z stays. Each motor ends at the
+   closest **full step**, whatever the configuration asks for: its steps (`Count` of `M114`) are a
+   multiple of its micro-steps. So Z may move by up to half a full step too, and an axis whose
+   closest full step is out of its travel takes the next one inwards. This is a planned rapid
    move at the default travel speed (with its acceleration ramps), queued right behind the homing:
    `G28` is answered when the homing ends, while the park may still be running. `M400` waits for
    it, and `M114` already reports the parked position. A homing that fails, or is stopped
@@ -226,10 +229,17 @@ Z = H.z − P.z + Z_AFTER_HOMING_MM              (P.z = 0 without a probe)
 ```
 
 and the native position after the homing is `(H.x, H.y, Z)`: the logical `(H.x + O.x, H.y + O.y)`,
-the start of the X/Y travel. A homing of some axes parks the X/Y that moved (homed, or taken to the
+the start of the X/Y travel, each one at its closest full step. Without Trinamic
+drivers the full steps are counted from the end-stop: where it triggers within the electrical cycle of
+the motor is not known. With them (`with-trinamic`, unless `TMC_INIT_VERIFY` is off), once the park
+ends and nothing else is planned, the micro-step counter of each driver (`MSCNT`, see `M122`) tells
+where it is: the motors go to the closest full steps of the **drivers** (`MSCNT` 128, 384, 640 or 896)
+within the travel, a few micro-steps away. They are counted, so the positions stay exact, but `Count`
+is no longer a multiple of the micro-steps. `M400` waits for it. A driver that does not answer leaves
+the park as it was. A homing of some axes parks the X/Y that moved (homed, or taken to the
 safe homing point for Z), once every axis is known: `G28 X Y` before Z is known leaves X and Y at
 their end-stops (no move is planned until Z is known). `G28 X` alone on an axis homed towards its
-minimum ends where it is. A `G30` without X/Y right after `G28` probes at the parked corner: give
+minimum ends where it is (or at the full step next to it). A `G30` without X/Y right after `G28` probes at the parked corner: give
 the point (`G30 X… Y…`).
 
 The tool goes to the probe point **minus** the probe offset, so that the probe (not the nozzle) is

@@ -375,7 +375,7 @@ impl Stepper {
             relevant_coords.set(coord, !val.is_negligible());
         });
         #[cfg(feature = "with-pressure-advance")]
-        let (e_speed, e_accel) = match self.pressure_advance.is_leading() {
+        let (e_speed, e_accel) = match self.pressure_advance.is_leading() || segment.pressure_advance_k.is_defined_positive() {
             true => cfg.get_extruder_limits(),
             false => (None, None),
         };
@@ -1478,6 +1478,30 @@ async fn the_lead_is_released_along_a_travel_within_the_extruder_motor() {
         }
     }
     assert!(failures.is_empty(), "the lead released along the travels: {failures:#?}");
+}
+
+/// A line of 1 µm across the path, whose `E` is mostly rounding (its ratio is another one), between
+/// two lines: what Slicerin left beside its curves. The lead (`K` 0.5) of that ratio is not built in
+/// it: the extruder moves no more than the motor can in its time (it moved 64 steps in 0.08 ms and
+/// back, and rattled), and the sequence still extrudes its filament
+#[cfg(feature = "with-pressure-advance")]
+#[futures_test::test]
+async fn a_sliver_with_another_ratio_does_not_jerk_the_extruder() {
+    for e in ["0.00001", "0.0002"] {
+        let gcode = format!(
+            "M900 K0.5\nM83\nG0 X10 Y10 Z0.2 F9000\nG1 X30 E0.68 F1200\nG1 Y10.001 E{e}\nG1 X50 E0.68\nG1 X50.001 E{e}\nG1 X70 E0.68\n"
+        );
+        let x = run(&gcode).await;
+        check_total(&x);
+        let mut before = 0.0;
+        for w in &x.windows {
+            let steps = (w.e_motor - before).abs();
+            before = w.e_motor;
+            // A step of quantization, and another one of the mismatch dropped
+            let most = 100.0 * w.dt_s * E_STEPS_PER_MM + 2.0;
+            assert!(steps <= most, "E{e}, line {}: {steps} steps in {:.2} ms", w.line, w.dt_s * 1e3);
+        }
+    }
 }
 
 //#endregion

@@ -19,7 +19,8 @@ pub fn is_idle(flags: EventFlags) -> bool {
 #[embassy_executor::task(pool_size = 1)]
 pub async fn task_card_update(processor: GCodeProcessor, card: hwa::types::SDCardController) -> ! {
     let mut wanted = None;
-    let mut idle = Duration::from_ticks(0);
+    // Nothing has run yet: the host gets the card at full speed from the start, when it mounts it
+    let mut idle = IDLE;
     loop {
         Timer::after(PERIOD).await;
         let flags = processor.event_bus.get_status().await;

@@ -45,9 +45,8 @@ The state is reported after every `M420` (`echo:Bed Leveling ON`/`OFF`, `echo:Fa
 
 **The mesh holds while the motors keep their position.** It is measured against the X gantry as it
 stands: a gantry on two Z motors that tilts afterwards (one of them turned while released, or a step
-lost) leaves one side of the bed too close and the other too far. The motors at rest are never
-released on their own with TMC drivers (held at their standstill current), and never Z while homed
-with other drivers (see the [architecture](system_architecture.md)). `M84`/`M18` release them and
+lost) leaves one side of the bed too close and the other too far. Z is never released on its own
+while homed (see the [architecture](system_architecture.md)). `M84`/`M18` release them and
 forget the homing: `G28` again, and `G29` again if the gantry may have moved meanwhile.
 
 ### Build-time parameters

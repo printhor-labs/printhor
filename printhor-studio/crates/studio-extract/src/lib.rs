@@ -125,8 +125,10 @@ pub fn extract(options: &Options) -> Result<Catalog, ExtractError> {
     let overrides = curated::read_params(&options.curated_dir.join("params.toml"))?;
 
     // Features
-    let board_features: Vec<String> =
-        boards.iter().flat_map(|b| b.profiles.iter().flat_map(|p| p.features.iter().cloned())).collect();
+    let board_features: Vec<String> = boards
+        .iter()
+        .flat_map(|b| b.board_features.iter().chain(b.profiles.iter().flat_map(|p| p.features.iter())).cloned())
+        .collect();
     let features = features::firmware_features(&firmware, &board_features);
     let mut others = vec![hwa_common];
     others.extend(board_manifests.iter().map(|(_, m)| Manifest {

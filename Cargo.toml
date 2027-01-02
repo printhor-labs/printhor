@@ -94,6 +94,15 @@ opt-level = "z"
 lto = "fat"
 panic = "abort"
 
+# What the SD card as a USB disk spends its time in: the copies to the USB and the CRC of the sectors.
+# 410 -> 462 KB/s on the SKR Mini E3 V3, for 0.9 KB of flash
+[profile.release-opt.package.embassy-stm32]
+opt-level = 3
+[profile.release-opt.package.embassy-usb]
+opt-level = 3
+[profile.release-opt.package.embedded-sdmmc-types]
+opt-level = 3
+
 # As release-opt, optimized for speed instead of size. Only the firmware's own code benefits: the
 # soft-float routines of the boards without FPU come precompiled (compiler-builtins). Measured with
 # M801 on the SKR Mini E3 it is slower than release-opt (its ~340 KB reach the second flash bank,

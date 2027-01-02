@@ -60,7 +60,7 @@ max_step_clock_hz = 50000
 profiles = [
     { id = "skr_mini_e3_v3", features = ["skr_mini_e3_v3_base"], label = "Base", description = "Motion (X, Y, Z, E), SD card and print jobs, TMC2209 drivers, BLTouch probe, PS-ON and EEPROM settings. No heaters." },
 ]
-memory = { flash_base = 0x08000000, flash_size = 0x80000, app_offset = 0x2000, ram_size = 0x20000 }
+memory = { flash_base = 0x08000000, flash_size = 0x80000, app_offset = 0x2000, ram_size = 0x24000 }
 flash = [
     { kind = "probe", chip = "STM32G0B1RETx", command = "probe-rs download --chip STM32G0B1RETx printhor" },
     { kind = "sd_card", file_name = "firmware.bin", renamed_to = "FIRMWARE.CUR" },

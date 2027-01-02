@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "59493441658821618d35e744861c3e3763ffed5c",
-    "dirty": true
+    "git_rev": "d691a808253b4fde212b1c33fc160dd51190ce24",
+    "dirty": false
   },
   "boards": [
     {
@@ -57,7 +57,7 @@
         "flash_base": 134217728,
         "flash_size": 524288,
         "app_offset": 8192,
-        "ram_size": 131072
+        "ram_size": 147456
       },
       "flash": [
         {
@@ -1645,7 +1645,7 @@
     {
       "name": "wasm",
       "description": "The board alone: the firmware as a WebAssembly module (`--target wasm32-unknown-unknown`), that Printhor Studio runs in the browser and shows in its simulator panel (see hwi-boards/printhor-hwi_wasm/README.md). Its log goes to the panel",
-      "group": "peripherals",
+      "group": "board",
       "conflicts": []
     },
     {
@@ -1657,13 +1657,13 @@
     {
       "name": "wasm_fdm",
       "description": "A simulated FDM printer (a cartesian one, as a P3Steel)",
-      "group": "peripherals",
+      "group": "board",
       "conflicts": []
     },
     {
       "name": "wasm_cnc",
       "description": "A simulated CNC mill or laser (cartesian)",
-      "group": "peripherals",
+      "group": "board",
       "conflicts": []
     },
     {
@@ -1789,7 +1789,7 @@
     {
       "name": "odyssey_stm32mp135d",
       "description": "The board alone: target armv7a-none-eabihf, no operating system. Its first stage boot loader sets up the DDR and loads the firmware there, see hwi-boards/printhor-hwi_odyssey/README.md",
-      "group": "peripherals",
+      "group": "board",
       "conflicts": []
     },
     {
@@ -2983,7 +2983,10 @@
         "nightly": [],
         "op-count": [],
         "sd-card-sdio": [],
-        "sd-card-spi": [],
+        "sd-card-spi": [
+          "dep:embassy-futures",
+          "dep:embedded-hal-async"
+        ],
         "std": [
           "futures-test/std",
           "embassy-executor/platform-std",
@@ -3085,6 +3088,7 @@
           "with-sd-card",
           "dep:embassy-usb",
           "dep:embassy-futures",
+          "dep:embedded-hal-async",
           "dep:printhor-labs-usb-msc"
         ],
         "with-serial-port-1": [
@@ -11080,7 +11084,7 @@
         {
           "crate": "printhor",
           "file": "printhor/src/bin/processing/gcode_processor.rs",
-          "line": 5138,
+          "line": 5143,
           "cfg": "all(feature = \"with-ps-on\", not(test))",
           "default": "500",
           "docs": "Wait after turning the power supply on (M80, or at boot with `with-ps-on-default-on`) before\nconfiguring the drivers (Marlin's `PSU_POWERUP_DELAY`). Overridable at build time"

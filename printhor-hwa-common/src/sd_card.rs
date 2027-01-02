@@ -901,6 +901,32 @@ where
         }
     }
 
+    /// As [Self::read], but the rest of the firmware runs while the card reads, on the devices that can
+    /// (see [hwa::traits::AsyncSDBlockDevice::begin_file_read]): a whole block, from the beginning of
+    /// one, goes straight to `buffer`. Any other read is done at once
+    pub async fn read_block(&mut self, entry_ref: EntryRef, buffer: &mut [u8]) -> Result<usize, SDCardError> {
+        const BLOCK: u32 = embedded_sdmmc::Block::LEN_U32;
+        let file = match self.opened_entries.get(usize::from(entry_ref.0)) {
+            Some(Some(Entry::File(file))) => *file,
+            _ => return self.read(entry_ref, buffer),
+        };
+        let position = self.mgr.file_offset(file).map_err(|_| SDCardError::InternalError)?;
+        if buffer.len() != BLOCK as usize || !position.is_multiple_of(BLOCK) {
+            return self.read(entry_ref, buffer);
+        }
+        self.mgr.device(|d| d.begin_file_read());
+        let result = self.read(entry_ref, buffer);
+        let Some(block) = self.mgr.device(|d| d.end_file_read(result.is_ok())) else {
+            return result;
+        };
+        let read = self.mgr.device(|d| d.read_deferred(block, buffer)).await;
+        self.mgr.device(|d| d.end_deferred(read)).map_err(|_| SDCardError::InternalError)?;
+        // The block is whole, the file may end before
+        let length = self.file_length(entry_ref)?.saturating_sub(position).min(BLOCK);
+        self.seek(entry_ref, position + length)?;
+        Ok(length as usize)
+    }
+
     pub fn read(&mut self, entry_ref: EntryRef, buffer: &mut [u8]) -> Result<usize, SDCardError> {
         match &self.opened_entries[entry_ref.0 as usize] {
             Some(Entry::Directory(_)) => {

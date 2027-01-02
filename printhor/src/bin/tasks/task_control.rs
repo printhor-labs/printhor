@@ -545,10 +545,10 @@ impl Stash {
 /// abort, or the alarm, and ends (the moves it had not queued yet are discarded, see
 /// [crate::tasks::task_stepper::command_begins]). Any other line waits in `stash` for its turn.
 ///
-/// Once answered, the line being read is read to its end, never dropped half read (the parsers keep
-/// what they read of a line across their awaits): it is the next one, `Some` (or the timeout of a
-/// host's silence). Unless lines wait in `stash`: then `None`, and the line being read of another
-/// channel, if any, is lost (two hosts at once)
+/// Once answered, the line being read is the next one, `Some` (or the timeout of a host's silence).
+/// Unless lines wait in `stash`: then `None`. The reader can be dropped at any time, also with half a
+/// line of another channel read (two hosts at once): its input keeps it until it is whole (see
+/// `processing::gcode_multiplexed_io::ReadAhead`)
 async fn execute_reading(
     mut work: core::pin::Pin<&mut impl core::future::Future<Output = ()>>,
     stopper: &mut processing::GCodeProcessor,

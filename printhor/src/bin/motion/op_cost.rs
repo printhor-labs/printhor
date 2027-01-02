@@ -229,3 +229,48 @@ fn op_cost_stepper_position() {
     report("planner: motion axes norm (before)", 1);
 }
 
+
+/// The planner per segment of the curves (`G2`/`G3` and `G5`): the point of the curve, the limits of its
+/// segment, and its place in the queue. Nobody takes the moves: as many as fit in the queue
+#[cfg(all(feature = "with-arcs", feature = "with-beziers", feature = "with-x-axis", feature = "with-y-axis"))]
+#[futures_test::test]
+async fn op_cost_curves() {
+    use crate::processing::{ARC, BEZIER, GCodeCmd, GCodeValue};
+    let r = Real::from_f32;
+    for (name, curve) in [
+        ("arc R2", (2.0f32, None)),
+        ("arc R10", (10.0, None)),
+        ("arc R40", (40.0, None)),
+        ("bezier 20 mm", (0.0, Some(20.0f32))),
+    ] {
+        let (planner, bus) = super::park_tests::machine(hwa::make_vector_real!(x = 350.0, y = 350.0), 300.0).await;
+        let (x0, y0) = (100.0f32, 100.0f32);
+        let start = hwa::controllers::Position::new_with_world_projection(&hwa::make_vector_real!(x = 100.0, y = 100.0, z = 1.0));
+        planner.motion_status().update_last_planned_position(0, &start);
+        let gcode = match curve {
+            // An arc of 15 mm at most
+            (radius, None) => {
+                let angle = (15.0 / radius).min(3.0);
+                let mut arc = ARC::new();
+                arc.i = Some(r(radius));
+                arc.j = Some(r(0.0));
+                arc.coords.x = Some(r(x0 + radius - radius * angle.cos()));
+                arc.coords.y = Some(r(y0 - radius * angle.sin()));
+                GCodeValue::G3(arc)
+            }
+            (_, Some(size)) => {
+                let mut bz = BEZIER::new();
+                (bz.i, bz.j) = (Some(r(size / 3.0)), Some(r(size / 2.0)));
+                (bz.p, bz.q) = (Some(r(-size / 3.0)), Some(r(size / 2.0)));
+                (bz.coords.x, bz.coords.y) = (Some(r(x0 + size)), Some(r(y0)));
+                GCodeValue::G5(bz)
+            }
+        };
+        let gc = GCodeCmd::new(1, None, gcode);
+        op_count::reset();
+        let planned = planner.plan(hwa::CommChannel::Internal, &gc, true, &bus).await;
+        assert!(planned.is_ok(), "{}", name);
+        let n = u64::from(planner.num_queued().await);
+        report(&std::format!("{} ({} segments) /segment", name, n), n);
+    }
+}

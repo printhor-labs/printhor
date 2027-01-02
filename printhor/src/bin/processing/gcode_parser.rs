@@ -693,7 +693,7 @@ where
         self.raw_parser.get_current_line()
     }
 
-    #[cfg(feature = "dialect-rs274ngc")]
+    #[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2))]
     pub fn stream_mut(&mut self) -> &mut STREAM {
         self.raw_parser.input_mut()
     }

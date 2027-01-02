@@ -6,7 +6,7 @@
 //! the firmware talks to it.
 //!
 //! The registers the firmware uses are modelled (GCONF, CHOPCONF, IHOLD_IRUN, GSTAT, IFCNT,
-//! DRV_STATUS; any other readable register answers 0), with their power-on state. The run current
+//! DRV_STATUS, MSCNT; any other readable register answers 0), with their power-on state. The run current
 //! the firmware set is exposed through [trinamic_run_current]. Faults are injected through
 //! [crate::test_hooks] to exercise the health check of the firmware:
 //! - reset: the driver goes back to its power-on state (GSTAT.reset set), as after a supply dip.
@@ -44,6 +44,37 @@ static RESETS_CLEARED: [core::sync::atomic::AtomicU32; NUM_DRIVERS] =
 /// [trinamic_run_current] decodes
 static CURRENT_REGS: [[core::sync::atomic::AtomicU32; 3]; NUM_DRIVERS] =
     [const { [const { core::sync::atomic::AtomicU32::new(0) }; 3] }; NUM_DRIVERS];
+
+/// Where the micro-step counter (MSCNT) of each driver slot is with its motor at the step 0 of the
+/// simulated machine, and whether it goes down when the motor goes forward (bit 15). At a full step
+/// by default (see [TRINAMIC_FULL_STEP]): a multiple of the micro-steps is one too
+static PHASE: [core::sync::atomic::AtomicU16; NUM_DRIVERS] =
+    [const { core::sync::atomic::AtomicU16::new(TRINAMIC_FULL_STEP) }; NUM_DRIVERS];
+/// The first full step of the sine table of the driver (one every 256 entries)
+pub const TRINAMIC_FULL_STEP: u16 = 128;
+const PHASE_DOWN: u16 = 1 << 15;
+
+/// Sets the micro-step counter of the driver of `axis` with its motor at step 0 (its end-stop
+/// triggers anywhere in its electrical cycle), and the way it counts (the wiring of the motor)
+pub fn trinamic_set_phase(axis: CoordSel, mscnt: u16, counts_down: bool) {
+    if let Some(slot) = slot_of(axis) {
+        PHASE[slot].store(mscnt % 1024 | if counts_down { PHASE_DOWN } else { 0 }, Ordering::Release);
+    }
+}
+
+/// The micro-step counter of the driver of `axis` (MSCNT), with `micro_steps` per full step
+pub fn trinamic_mscnt(axis: CoordSel, micro_steps: u16) -> u16 {
+    slot_of(axis).map_or(0, |slot| mscnt_of_slot(slot, micro_steps))
+}
+
+fn mscnt_of_slot(slot: usize, micro_steps: u16) -> u16 {
+    // The extruders are not simulated motors
+    let steps = crate::simulation::motor_position().get(slot).copied().unwrap_or(0);
+    let phase = PHASE[slot].load(Ordering::Acquire);
+    let entries = steps * 256 / i64::from(micro_steps.max(1));
+    let entries = if phase & PHASE_DOWN != 0 { -entries } else { entries };
+    (i64::from(phase & !PHASE_DOWN) + entries).rem_euclid(1024) as u16
+}
 
 /// The run current the firmware set through the UART on the driver of `axis`: the sense voltage
 /// range (`vsense`) and the run and standstill scales (`IRUN`, `IHOLD`). `None` when the driver
@@ -209,6 +240,11 @@ impl MockedTmc2209 {
             Ok(tmc2209::reg::Address::CHOPCONF) => self.chopconf,
             Ok(tmc2209::reg::Address::GSTAT) => self.gstat,
             Ok(tmc2209::reg::Address::IFCNT) => self.ifcnt as u32,
+            Ok(tmc2209::reg::Address::MSCNT) => {
+                // CHOPCONF.mres: 0 for 256 micro-steps, to 8 for full steps
+                let mres = (self.chopconf >> 24 & 0xF).min(8);
+                u32::from(mscnt_of_slot(slot, 256 >> mres))
+            }
             Ok(tmc2209::reg::Address::DRV_STATUS)
                 if INJECTED[slot].load(Ordering::Acquire) & INJECT_FAULT != 0 => {
                     DRV_STATUS_OT

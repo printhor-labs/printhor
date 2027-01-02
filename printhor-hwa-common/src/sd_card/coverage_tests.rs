@@ -44,6 +44,13 @@ struct RamDisk {
     accesses: Arc<AtomicUsize>,
     /// See [hwa::traits::AsyncSDBlockDevice::set_offline]
     offline: core::cell::Cell<bool>,
+    /// The blocks of files from this one on are read later (see
+    /// [hwa::traits::AsyncSDBlockDevice::begin_file_read])
+    later_from: Option<u32>,
+    reading: bool,
+    later: core::cell::Cell<Option<u32>>,
+    /// The blocks read later
+    read_later: Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 impl RamDisk {
@@ -65,6 +72,10 @@ impl BlockDevice for RamDisk {
     type Error = SDCardError;
 
     fn read(&self, blocks: &mut [Block], start_block_idx: BlockIdx) -> Result<(), Self::Error> {
+        if self.reading && self.later_from.is_some_and(|from| start_block_idx.0 >= from) {
+            self.later.set(Some(start_block_idx.0));
+            return Err(SDCardError::Busy);
+        }
         self.reachable()?;
         for (i, b) in blocks.iter_mut().enumerate() {
             if start_block_idx.0 + i as u32 == self.bad_block {
@@ -123,6 +134,34 @@ impl hwa::traits::AsyncSDBlockDevice for RamDisk {
 
     fn set_offline(&mut self, offline: bool) {
         self.offline.set(offline);
+    }
+
+    fn begin_file_read(&mut self) {
+        self.reading = true;
+    }
+
+    fn end_file_read(&mut self, _done: bool) -> Option<BlockIdx> {
+        self.reading = false;
+        self.later.take().map(BlockIdx)
+    }
+
+    fn read_deferred<'a>(
+        &self,
+        block: BlockIdx,
+        data: &'a mut [u8],
+    ) -> impl core::future::Future<Output = Option<((), Result<(), SDCardError>)>> + use<'a> {
+        let mut read = [Block::new()];
+        let result = self.read(&mut read, block);
+        self.read_later.lock().unwrap().push(block.0);
+        async move {
+            hwa::yield_now().await;
+            data.copy_from_slice(&read[0].contents);
+            Some(((), result))
+        }
+    }
+
+    fn end_deferred(&mut self, read: Option<((), Result<(), SDCardError>)>) -> Result<(), ()> {
+        read.ok_or(())?.1.map_err(|_| ())
     }
 }
 
@@ -216,6 +255,10 @@ fn ram_disk(blocks: BTreeMap<u32, [u8; 512]>, bad_block: u32, bus: bool) -> RamD
         held: core::cell::Cell::new(false),
         accesses: Arc::new(AtomicUsize::new(0)),
         offline: core::cell::Cell::new(false),
+        later_from: None,
+        reading: false,
+        later: core::cell::Cell::new(None),
+        read_later: Default::default(),
     }
 }
 
@@ -280,6 +323,65 @@ fn fat32_disk() -> RamDisk {
     blocks.insert(data_start + 1, benchy);
 
     ram_disk(blocks, u32::MAX, true)
+}
+
+/// A file read by blocks that come later gives the same as read at once: over clusters which are not
+/// contiguous, from the middle of it, and up to its end
+#[futures_test::test]
+async fn a_file_is_read_by_blocks_that_come_later() {
+    let content: Vec<u8> = (0..1300u32).map(|i| (i * 7 % 251) as u8).collect();
+    let clusters = [7u32, 5, 9];
+    for later in [false, true] {
+        let mut disk = fat32_disk();
+        let fat_start = LBA_START + FAT32_RESERVED_BLOCKS;
+        let data_start = fat_start + FAT32_FAT_BLOCKS;
+        {
+            let mut blocks = disk.blocks.borrow_mut();
+            let fat = blocks.get_mut(&fat_start).unwrap();
+            for (cluster, next) in [(7usize, 5u32), (5, 9), (9, 0x0FFF_FFFF)] {
+                put_u32(fat, cluster * 4, next);
+            }
+            dir_entry(blocks.get_mut(&data_start).unwrap(), 1, b"LONG    GCO", 0x20, 7, 1300);
+            for (part, cluster) in content.chunks(512).zip(clusters) {
+                let mut block = [0u8; 512];
+                block[..part.len()].copy_from_slice(part);
+                blocks.insert(data_start + cluster - 2, block);
+            }
+        }
+        disk.later_from = later.then_some(data_start);
+        let (read_later, present) = (disk.read_later.clone(), disk.present.clone());
+        let mut card = SDStateManager::<_, 4, 4, 4>::new(disk, 0).await;
+        let mut stack = card.run(|card| card.open_file_path("/LONG.GCO")).await.unwrap();
+        let file = *stack.last().unwrap();
+        let _ = card.retain_device().await;
+        let mut buffer = [0u8; 512];
+        let mut out = Vec::new();
+        loop {
+            match card.read_block(file, &mut buffer).await.unwrap() {
+                0 => break,
+                n => out.extend_from_slice(&buffer[..n]),
+            }
+        }
+        assert!(out == content, "later: {}", later);
+        let expected = clusters.map(|cluster| data_start + cluster - 2);
+        assert_eq!(*read_later.lock().unwrap(), if later { expected.to_vec() } else { vec![] });
+        // Backwards (M808, a macro), and from the middle of a block
+        card.seek(file, 512).unwrap();
+        assert_eq!(card.read_block(file, &mut buffer).await.unwrap(), 512);
+        assert!(buffer == content[512..1024]);
+        card.seek(file, 100).unwrap();
+        assert_eq!(card.read_block(file, &mut buffer).await.unwrap(), 512);
+        assert!(buffer == content[100..612]);
+        // The card taken out
+        card.seek(file, 0).unwrap();
+        present.store(false, Ordering::SeqCst);
+        assert!(card.read_block(file, &mut buffer).await.is_err());
+        assert!(card.read_block(EntryRef(3), &mut buffer).await.is_err(), "not open");
+        present.store(true, Ordering::SeqCst);
+        assert_eq!(card.read_block(file, &mut buffer).await.unwrap(), 512, "where it was");
+        assert!(buffer == content[..512]);
+        card.release_path(&mut stack);
+    }
 }
 
 fn read_all<const D: usize, const F: usize, const E: usize>(

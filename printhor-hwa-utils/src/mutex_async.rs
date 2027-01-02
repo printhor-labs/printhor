@@ -80,6 +80,14 @@ where
         Err(())
     }
 
+    /// The guard kept by [Self::hold] or [Self::retain], for an access that awaits (a DMA transfer):
+    /// to be given back with [Self::hold]. Dropped instead, the mutex is unlocked
+    fn take_held(
+        &self,
+    ) -> Option<AsyncMutexGuard<'static, Self::AsyncMutexType, Self::Resource>> {
+        None
+    }
+
     fn apply_or_error<F, U, E>(&self, f: F, error: E) -> Result<U, E>
     where
         F: FnOnce(&mut Self::Resource) -> Result<U, E>;
@@ -111,6 +119,9 @@ where
         self.retained_guard.lock(|_m| {
             _m.borrow_mut().replace(guard);
         });
+    }
+    fn take(&self) -> Option<AsyncMutexGuard<'static, M, T>> {
+        self.retained_guard.lock(|retained| retained.borrow_mut().take())
     }
     fn release(&self) {
         self.retained_guard.lock(move |retained| {
@@ -259,6 +270,10 @@ where
         Ok(())
     }
 
+    fn take_held(&self) -> Option<AsyncMutexGuard<'static, M, D>> {
+        self.holder.take()
+    }
+
     fn apply_or_error<F, U, E>(&self, f: F, error: E) -> Result<U, E>
     where
         F: FnOnce(&mut Self::Resource) -> Result<U, E>,
@@ -268,8 +283,7 @@ where
         // hundreds of µs) masked every interrupt, the step ticker included (stalled motion).
         // `f` is synchronous and the holder belongs to the clone that retained it, so nothing
         // else uses it meanwhile
-        let taken = self.holder.retained_guard.lock(|retained| retained.borrow_mut().take());
-        match taken {
+        match self.holder.take() {
             Some(mut guard) => {
                 let result = f(&mut guard);
                 self.holder.set(guard);
@@ -334,6 +348,12 @@ mod test {
         // The future does not borrow the controller
         let lock = controller.lock_owned();
         let guard = lock.await.expect("holdable");
+        assert_eq!(controller.hold(guard), Ok(()));
+        assert_eq!(apply(&controller), Ok(()));
+        // Taken for an access that awaits, and given back
+        let guard = controller.take_held().expect("held");
+        assert_eq!(apply(&controller), Err(()));
+        assert!(controller.take_held().is_none() && controller.try_lock().is_err());
         assert_eq!(controller.hold(guard), Ok(()));
         assert_eq!(apply(&controller), Ok(()));
         assert_eq!(controller.release(), Ok(()));

@@ -782,6 +782,7 @@ impl HwiContract for Contract {
                 });
                 let spi3 = {
                     let mut cfg = embassy_stm32::spi::Config::default();
+                    cfg.mode = device::SD_SPI_MODE;
                     cfg.frequency = embassy_stm32::time::Hertz(Self::SPI_FREQUENCY);
                     hwa::make_static_async_controller!(
                         "SPI1Controller",
@@ -850,6 +851,7 @@ impl HwiContract for Contract {
                 .with_frequency_control(
                     |spi, hz| {
                         let mut cfg = embassy_stm32::spi::Config::default();
+                        cfg.mode = device::SD_SPI_MODE;
                         cfg.frequency = embassy_stm32::time::Hertz(hz);
                         let _ = spi.set_config(&cfg);
                     },
