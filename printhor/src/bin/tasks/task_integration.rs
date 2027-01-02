@@ -4256,8 +4256,7 @@ pub async fn task_integration(
     // Separator
     hwa::info!("##");
 
-    // T25: the motors at rest after the inactivity park: TMC drivers hold every one (their
-    // standstill current: no position lost); other drivers release every one but Z while homed,
+    // T25: the motors at rest after the inactivity park: released, every one but Z while homed,
     // and none while the machine is in use (a heater on). The drivers disabled by the park or by
     // M84 are enabled again by the next move, even when it drives the same axes as the move before
     // (regression: the step executor kept its cached enable flags and stepped disabled drivers).
@@ -4365,12 +4364,8 @@ pub async fn task_integration(
         }
         let all = enabled_drivers!();
         let rested = rest!();
-        // TMC drivers: every motor held at rest (at their standstill current)
-        if cfg!(feature = "with-trinamic") && rested != all {
-            fail!("TMC drivers released at rest", (all, rested));
-        }
-        // Other drivers: released, but Z (homed: it would sink or tilt on its own)
-        if !cfg!(feature = "with-trinamic") && rested != all.intersection(hwa::CoordSel::Z) {
+        // Released, but Z (homed: it would sink or tilt on its own)
+        if rested != all.intersection(hwa::CoordSel::Z) {
             fail!("at rest, every motor but Z released", (all, rested));
         }
         // ...and the next move on the same axis enables X again
@@ -4379,7 +4374,7 @@ pub async fn task_integration(
             fail!("X driver not enabled again after the park", drivers);
         }
         // In use (a heater on, as waiting to heat): no motor released at rest...
-        #[cfg(all(not(feature = "with-trinamic"), any(feature = "with-hot-end", feature = "with-hot-bed")))]
+        #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed"))]
         {
             #[cfg(feature = "with-hot-bed")]
             let (on, off) = ("M140 S40\n", "M140 S0\n");

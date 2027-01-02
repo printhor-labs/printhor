@@ -201,6 +201,30 @@ cfg_if::cfg_if! {
             /// `SDStateManager::close_volume`). Not defaulted: a device that ignored it could write
             /// the FSInfo of a card taken out on the one put in its place
             fn set_offline(&mut self, offline: bool);
+            /// A file is going to be read, until [Self::end_file_read]: embedded-sdmmc does not await,
+            /// so a device that can read a block while the rest of the firmware runs (by DMA) fails the
+            /// read of a block of data, without noting a fault, to do it with [Self::read_deferred].
+            /// By default every block is read at once
+            fn begin_file_read(&mut self) {}
+            /// The block left for later. `done`: the read succeeded, so the last block read, if any,
+            /// was of the file (and not of the FAT)
+            fn end_file_read(&mut self, _done: bool) -> Option<embedded_sdmmc::BlockIdx> {
+                None
+            }
+            /// Reads a block left for later into `data` (512 bytes). As [Self::do_lock], the future does
+            /// not borrow `self`: it has the lock meanwhile, and its output is for [Self::end_deferred]
+            fn read_deferred<'a>(
+                &self,
+                _block: embedded_sdmmc::BlockIdx,
+                _data: &'a mut [u8],
+            ) -> impl core::future::Future<Output = Option<(Self::Lock, Result<(), Self::Error>)>> + use<'a, Self>
+            {
+                async { None }
+            }
+            /// Keeps the lock again, and says whether the block was read
+            fn end_deferred(&mut self, _read: Option<(Self::Lock, Result<(), Self::Error>)>) -> Result<(), ()> {
+                Err(())
+            }
         }
     }
 }

@@ -230,9 +230,8 @@ See [thermal_sensors.md](thermal_sensors.md).
    deferred `Completed` events.
 
 After 10 s without motion the stepper task parks the ticker; the next move resumes it. The motors
-rest so that none loses its position: TMC drivers (`with-trinamic`) keep every one powered at their
-standstill current (`IHOLD`, after `TPOWERDOWN`). Other drivers can not lower it: there the idle
-motors are released (to save power and keep them cool), but never while the machine is in use (a
+rest: the idle ones are released (to save power and keep them cool; TMC drivers, `with-trinamic`,
+lower them to their standstill current before, `IHOLD`, after `TPOWERDOWN`), but never while the machine is in use (a
 print job open, printing or paused; a heater on, as while waiting to heat) and never Z while homed:
 a released motor turns freely and, powered again, snaps to a position in phase with its driver, a
 multiple of 4 full steps away if it was turned (a gantry on two Z motors tilts so). `M84`/`M18`

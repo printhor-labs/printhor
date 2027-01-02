@@ -31,8 +31,7 @@ use hwa::{EventFlags, EventStatus};
 
 ///
 /// This constant defines the duration of inactivity after which the stepper task parks its ticker
-/// and the motors rest: held at their standstill current by TMC drivers, else released as
-/// [idle_release] lets (to save power and prevent overheating).
+/// and the motors rest: released as [idle_release] lets (to save power and prevent overheating).
 ///
 /// # Value
 /// The timeout is set to [STEPPER_INACTIVITY_TIMEOUT] seconds, represented using `embassy_time::Duration`.
@@ -272,9 +271,7 @@ pub async fn task_stepper(
                     steppers_off = true;
                 }
                 // The motors at rest, released as `idle_release` lets: at every timeout (a print
-                // job, a heater may end meanwhile). Again and again while idle: harmless. With TMC
-                // drivers none (held at their standstill current)
-                #[cfg(not(feature = "with-trinamic"))]
+                // job, a heater may end meanwhile). Again and again while idle: harmless
                 {
                     let release = idle_release(
                         motion_planner.motion_status().homed_axes(),
@@ -1643,8 +1640,8 @@ pub fn motion_aborted() -> bool {
 }
 
 /// Parks the stepping once idle: the step executor flushed and reset (the next move enables its
-/// drivers again), its ticker paused. The motors stay as they are: powered, resting at their
-/// standstill current with TMC drivers (see [idle_release])
+/// drivers again), its ticker paused. The motors stay as they are: powered, until [idle_release]
+/// lets them go
 async fn park(_motion_planner: &hwa::controllers::MotionPlanner) {
     #[cfg(feature = "trace-commands")]
     hwa::info!("[trace-commands] [task_stepper] Stepping parked");
@@ -1653,16 +1650,14 @@ async fn park(_motion_planner: &hwa::controllers::MotionPlanner) {
     hwa::controllers::motion_control::pause_ticker();
 }
 
-/// The motors the release at rest turns off (at rest for [STEPPER_INACTIVITY_TIMEOUT]) on a board
-/// whose drivers can not lower their current at standstill (to save power, prevent overheating).
-/// The TMC drivers (`with-trinamic`) lower it on their own (`IHOLD`, see the trinamic controller):
-/// none released there, so that a motor at rest keeps its position. A released motor turns freely
+/// The motors the release at rest turns off (at rest for [STEPPER_INACTIVITY_TIMEOUT]), to save power
+/// and prevent overheating: with TMC drivers too, whose standstill current (`IHOLD`) still heats and
+/// holds them. A released motor turns freely
 /// and, powered again, snaps to the nearest position in phase with its driver: a multiple of 4
 /// full steps away from where it was, if it was turned by more than 2 (a gantry on two Z motors
 /// tilts so). So nothing while the machine is in use (`in_use`: see [machine_in_use]), and never Z
 /// while homed (it sinks or tilts on its own): Marlin's `DISABLE_IDLE_Z` off. `M84`/`M18` release
 /// every motor (and forget the homing)
-#[cfg(not(feature = "with-trinamic"))]
 fn idle_release(homed: CoordSel, in_use: bool) -> CoordSel {
     if in_use {
         return CoordSel::empty();
@@ -1681,7 +1676,6 @@ fn idle_release(homed: CoordSel, in_use: bool) -> CoordSel {
 /// Whether the machine is in use, its motors held at rest (see [idle_release]): a print job open
 /// (printing or paused), a heater on (a target, an autotune: waiting to heat, `M109`/`M190`). A
 /// dwell (`G4`) runs here: never at rest meanwhile
-#[cfg(not(feature = "with-trinamic"))]
 async fn machine_in_use(event_bus: &hwa::types::EventBus) -> bool {
     #[cfg(any(feature = "with-hot-end", feature = "with-hot-bed", feature = "with-chamber"))]
     if crate::processing::HEATERS_ON.load(core::sync::atomic::Ordering::Relaxed) {
@@ -1690,7 +1684,7 @@ async fn machine_in_use(event_bus: &hwa::types::EventBus) -> bool {
     event_bus.has_flags(EventFlags::JOB_PRINTING).await || event_bus.has_flags(EventFlags::JOB_PAUSED).await
 }
 
-#[cfg(all(test, not(feature = "with-trinamic"), feature = "with-z-axis"))]
+#[cfg(all(test, feature = "with-z-axis"))]
 mod idle_release_tests {
     use super::*;
 

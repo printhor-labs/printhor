@@ -108,17 +108,23 @@ async fn unless_held<F: core::future::Future>(held: bool, future: F) -> F::Outpu
     }
 }
 
-/// The bytes read ahead of a host channel (see [ReadAhead]): the buffer `$I` reports
-#[cfg(all(
-    feature = "dialect-rs274ngc",
-    any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2)
+/// The bytes read ahead of a host channel (see [ReadAhead]): the buffer `$I` reports. Longer than any
+/// line of a host (Marlin's `MAX_CMD_SIZE` is 96)
+#[cfg(any(
+    feature = "with-serial-usb",
+    feature = "with-serial-port-1",
+    host_port_2
 ))]
 const READ_AHEAD: usize = 128;
 
-/// The input of a host channel, that can be read ahead of its parser. The hosts of GRBL send as many lines
-/// as its buffer takes ([READ_AHEAD], what `$I` reports), without waiting for the `ok` of each one: a
-/// real-time command comes behind them, and it can not wait for them (a `~` may be what the command
-/// that runs waits for)
+/// The input of a host channel, read ahead of its parser: a line is only given to it once it is whole.
+/// The parser then never waits in the middle of one, where dropping it (another channel delivered
+/// first, see [GCodeMultiplexedInputStream::next_gcode_except]) lost the words already read: a line of
+/// more than 64 bytes comes in two USB packets, and its second half was read as a line of its own.
+///
+/// The hosts of GRBL send as many lines as its buffer takes ([READ_AHEAD], what `$I` reports), without
+/// waiting for the `ok` of each one: a real-time command comes behind them, and it can not wait for them
+/// (a `~` may be what the command that runs waits for)
 #[cfg(any(
     feature = "with-serial-usb",
     feature = "with-serial-port-1",
@@ -126,13 +132,12 @@ const READ_AHEAD: usize = 128;
 ))]
 pub struct ReadAhead<S> {
     stream: S,
-    #[cfg(feature = "dialect-rs274ngc")]
     ahead: [u8; READ_AHEAD],
     /// The first byte read ahead, and how many
-    #[cfg(feature = "dialect-rs274ngc")]
     first: u8,
-    #[cfg(feature = "dialect-rs274ngc")]
     len: u8,
+    /// How many of them the parser can have: whole lines
+    ready: u8,
     /// The comment the last byte read ahead is in, by the byte that opened it (`(` or `;`), or 0
     #[cfg(feature = "dialect-rs274ngc")]
     comment: u8,
@@ -150,26 +155,62 @@ where
     pub const fn new(stream: S) -> Self {
         Self {
             stream,
-            #[cfg(feature = "dialect-rs274ngc")]
             ahead: [0; READ_AHEAD],
-            #[cfg(feature = "dialect-rs274ngc")]
             first: 0,
-            #[cfg(feature = "dialect-rs274ngc")]
             len: 0,
+            ready: 0,
             #[cfg(feature = "dialect-rs274ngc")]
             comment: 0,
         }
     }
 
+    /// The next byte of a whole line. It can be dropped at any time: nothing read is lost
     async fn next(&mut self) -> Option<Result<u8, async_gcode::Error>> {
-        #[cfg(feature = "dialect-rs274ngc")]
-        if self.len > 0 {
-            let byte = self.ahead.get(usize::from(self.first)).copied().unwrap_or(b'\n');
-            self.first = (self.first + 1) % READ_AHEAD as u8;
-            self.len -= 1;
-            return Some(Ok(byte));
+        while self.ready == 0 {
+            // A line that does not fit: given as it comes
+            if usize::from(self.len) >= READ_AHEAD {
+                self.ready = self.len;
+                break;
+            }
+            // Without a byte (disconnected, or an empty USB packet) the line may still go on
+            let byte = match self.stream.next().await? {
+                Ok(byte) => byte,
+                Err(e) => return Some(Err(e)),
+            };
+            // The real-time commands between two lines have no end of line
+            let alone = self.len == 0 && matches!(byte, b'?' | b'!' | b'~' | 0x18 | 0x80..);
+            self.push(byte);
+            if alone {
+                self.ready = self.len;
+            }
         }
-        self.stream.next().await
+        let byte = self.ahead.get(usize::from(self.first)).copied().unwrap_or(b'\n');
+        self.first = (self.first + 1) % READ_AHEAD as u8;
+        self.len = self.len.saturating_sub(1);
+        self.ready = self.ready.saturating_sub(1);
+        Some(Ok(byte))
+    }
+
+    /// Keeps a byte read (there is room for it)
+    fn push(&mut self, byte: u8) {
+        let last = (usize::from(self.first) + usize::from(self.len)) % READ_AHEAD;
+        if let Some(slot) = self.ahead.get_mut(last) {
+            *slot = byte;
+            self.len += 1;
+        }
+        if matches!(byte, b'\r' | b'\n') {
+            self.ready = self.len;
+        }
+    }
+
+    /// Whether the last line read is not whole yet
+    const fn is_halfway(&self) -> bool {
+        self.len > self.ready
+    }
+
+    /// Drops the line that is not whole yet
+    fn forget_halfway(&mut self) {
+        self.len = self.ready;
     }
 
     /// Whether the first line read ahead is whole and does not depend on any parameter
@@ -208,6 +249,7 @@ where
             match (self.comment, byte) {
                 (_, 0x18) => {
                     self.len = 0;
+                    self.ready = 0;
                     return Some(byte);
                 }
                 // Not those of a comment, neither the text in UTF-8
@@ -216,11 +258,7 @@ where
                 (_, b'\r' | b'\n') | (b'(', b')') => self.comment = 0,
                 _ => {}
             }
-            let last = (usize::from(self.first) + usize::from(self.len)) % READ_AHEAD;
-            if let Some(slot) = self.ahead.get_mut(last) {
-                *slot = byte;
-                self.len += 1;
-            }
+            self.push(byte);
             if plain && matches!(byte, b'\r' | b'\n') && self.has_plain_line() {
                 return None;
             }
@@ -278,13 +316,39 @@ impl async_gcode::ByteStream for GCodeInputStream {
     async fn recovery_check(&mut self) {
         match self {
             #[cfg(feature = "with-serial-usb")]
-            Self::SerialUsb(s) => s.stream.recovery_check().await,
+            Self::SerialUsb(s) => {
+                s.forget_halfway();
+                s.stream.recovery_check().await
+            }
             #[cfg(feature = "with-serial-port-1")]
-            Self::SerialPort1(s) => s.stream.recovery_check().await,
+            Self::SerialPort1(s) => {
+                s.forget_halfway();
+                s.stream.recovery_check().await
+            }
             #[cfg(host_port_2)]
-            Self::SerialPort2(s) => s.stream.recovery_check().await,
+            Self::SerialPort2(s) => {
+                s.forget_halfway();
+                s.stream.recovery_check().await
+            }
             #[cfg(feature = "with-print-job")]
             Self::PrintJob(s) => s.recovery_check().await,
+        }
+    }
+}
+
+#[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2))]
+impl GCodeInputStream {
+    /// Whether a line of a host is not whole yet
+    const fn is_halfway(&self) -> bool {
+        match self {
+            #[cfg(feature = "with-serial-usb")]
+            Self::SerialUsb(s) => s.is_halfway(),
+            #[cfg(feature = "with-serial-port-1")]
+            Self::SerialPort1(s) => s.is_halfway(),
+            #[cfg(host_port_2)]
+            Self::SerialPort2(s) => s.is_halfway(),
+            #[cfg(feature = "with-print-job")]
+            Self::PrintJob(_) => false,
         }
     }
 }
@@ -512,14 +576,22 @@ impl GCodeMultiplexedInputStream {
         }
     }
 
-    pub fn get_state(&self, channel: hwa::CommChannel) -> async_gcode::AsyncParserState {
+    pub fn get_state(&mut self, channel: hwa::CommChannel) -> async_gcode::AsyncParserState {
+        /// The state of a parser, that does not know yet of a line that is not whole
+        #[cfg(any(feature = "with-serial-usb", feature = "with-serial-port-1", host_port_2))]
+        fn state(parser: &mut processing::GCodeLineParser<GCodeInputStream>) -> async_gcode::AsyncParserState {
+            match parser.stream_mut().is_halfway() {
+                true => async_gcode::AsyncParserState::Segment,
+                false => parser.get_state(),
+            }
+        }
         match channel {
             #[cfg(feature = "with-serial-usb")]
-            hwa::CommChannel::SerialUsb => self.serial_usb_line_parser.get_state(),
+            hwa::CommChannel::SerialUsb => state(&mut self.serial_usb_line_parser),
             #[cfg(feature = "with-serial-port-1")]
-            hwa::CommChannel::SerialPort1 => self.serial_port1_line_parser.get_state(),
+            hwa::CommChannel::SerialPort1 => state(&mut self.serial_port1_line_parser),
             #[cfg(host_port_2)]
-            hwa::CommChannel::SerialPort2 => self.serial_port2_line_parser.get_state(),
+            hwa::CommChannel::SerialPort2 => state(&mut self.serial_port2_line_parser),
             _ => async_gcode::AsyncParserState::ErrorRecovery,
         }
     }
@@ -558,6 +630,129 @@ impl GCodeMultiplexedInputStream {
             #[cfg(host_port_2)]
             hwa::CommChannel::SerialPort2 => self.serial_port2_line_parser.reset().await,
             _ => {}
+        }
+    }
+}
+
+#[cfg(all(feature = "native", feature = "with-serial-usb", test))]
+mod tests {
+    use super::*;
+    use async_gcode::ByteStream;
+    use embassy_futures::poll_once;
+    use processing::{GCodeLineParser, GCodeLineParserError, GCodeValue};
+    use core::task::Poll;
+    use std::collections::VecDeque;
+
+    /// The packets of a host, that come one by one: nothing between them
+    struct Packets {
+        packets: VecDeque<Vec<u8>>,
+        current: VecDeque<u8>,
+    }
+
+    impl ByteStream for Packets {
+        type Item = Result<u8, async_gcode::Error>;
+
+        async fn next(&mut self) -> Option<Self::Item> {
+            if let Some(byte) = self.current.pop_front() {
+                return Some(Ok(byte));
+            }
+            // The next one comes after the reader was dropped
+            self.current = self.packets.pop_front().unwrap_or_default().into();
+            core::future::pending().await
+        }
+
+        async fn recovery_check(&mut self) {}
+    }
+
+    impl ByteStream for ReadAhead<Packets> {
+        type Item = Result<u8, async_gcode::Error>;
+
+        async fn next(&mut self) -> Option<Self::Item> {
+            ReadAhead::next(self).await
+        }
+
+        async fn recovery_check(&mut self) {
+            self.forget_halfway();
+        }
+    }
+
+    fn parser(packets: &[&[u8]]) -> GCodeLineParser<ReadAhead<Packets>> {
+        let packets = packets.iter().map(|packet| packet.to_vec()).collect();
+        GCodeLineParser::new(ReadAhead::new(Packets { packets, current: VecDeque::new() })).with_line_number_check()
+    }
+
+    /// What is read, dropping the reader each time it has to wait, as when another channel delivers first
+    fn read(parser: &mut GCodeLineParser<ReadAhead<Packets>>, polls: usize) -> Vec<Result<processing::GCodeCmd, GCodeLineParserError>> {
+        (0..polls)
+            .filter_map(|_| match poll_once(parser.next_gcode(hwa::CommChannel::SerialUsb)) {
+                Poll::Ready(read) => Some(read),
+                Poll::Pending => None,
+            })
+            .collect()
+    }
+
+    /// `N<n> <code>*<checksum>`
+    fn numbered(n: u32, code: &str) -> Vec<u8> {
+        let line = std::format!("N{n} {code}");
+        let sum = line.bytes().fold(0, |sum, byte| sum ^ byte);
+        std::format!("{line}*{sum}\n").into_bytes()
+    }
+
+    /// A print of a host failed with `ParserError` while a display asked for the temperatures: a line of
+    /// more than 64 bytes comes in two USB packets, and the line of the display between them dropped its
+    /// first half. Wherever it is cut, the line is read once, whole
+    #[cfg(feature = "with-motion")]
+    #[test]
+    fn a_line_in_two_packets_is_not_lost_when_another_channel_delivers_first() {
+        let line = [numbered(19, "G1 X82.2301 Y99.1012 F1200.25"), numbered(20, "G1 X1")].concat();
+        for cut in 1..line.len() {
+            let (first, second) = line.split_at(cut);
+            let mut parser = parser(&[first, second]);
+            let commands = read(&mut parser, 6);
+            let numbers: Vec<_> = commands.iter().map(|cmd| cmd.as_ref().ok().and_then(|cmd| cmd.line_tag)).collect();
+            assert_eq!(numbers, [Some(19), Some(20)], "cut at {cut}: {commands:?}");
+            let Ok(GCodeValue::G1(to)) = commands[0].as_ref().map(|cmd| &cmd.value) else {
+                panic!("cut at {cut}: {commands:?}");
+            };
+            assert!(to.x.is_some() && to.f.is_some(), "cut at {cut}");
+        }
+    }
+
+    /// The next byte, if it does not have to wait
+    fn next(stream: &mut ReadAhead<Packets>) -> Option<u8> {
+        match poll_once(ReadAhead::next(stream)) {
+            Poll::Ready(byte) => byte?.ok(),
+            Poll::Pending => None,
+        }
+    }
+
+    /// The bytes that are not part of a line do not wait for an end of line
+    #[test]
+    fn a_status_query_does_not_wait_for_the_end_of_a_line() {
+        let mut stream = ReadAhead::new(Packets { packets: VecDeque::new(), current: b"?G1".to_vec().into() });
+        assert_eq!(next(&mut stream), Some(b'?'));
+        assert_eq!(next(&mut stream), None);
+        assert!(stream.is_halfway());
+    }
+
+    /// A line cut short is forgotten with the reset of a silent channel, and one longer than the buffer
+    /// is read as it comes
+    #[test]
+    fn a_line_cut_short_is_forgotten_and_a_long_one_is_read() {
+        let mut short = ReadAhead::new(Packets { packets: VecDeque::new(), current: b"M105\nG1 X1".to_vec().into() });
+        for byte in b"M105\n" {
+            assert_eq!(next(&mut short), Some(*byte));
+        }
+        assert_eq!(next(&mut short), None);
+        assert!(short.is_halfway());
+        short.forget_halfway();
+        short.stream.current = b"M114\n".to_vec().into();
+        assert_eq!(next(&mut short), Some(b'M'));
+
+        let line: Vec<u8> = core::iter::repeat_n(b'A', 3 * READ_AHEAD + 7).chain([b'\n']).collect();
+        let mut long = ReadAhead::new(Packets { packets: VecDeque::new(), current: line.clone().into() });
+        for byte in line {
+            assert_eq!(next(&mut long), Some(byte));
         }
     }
 }

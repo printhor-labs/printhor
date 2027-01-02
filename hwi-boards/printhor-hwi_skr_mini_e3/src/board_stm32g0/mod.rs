@@ -1058,8 +1058,12 @@ impl HwiContract for Contract {
                     embassy_stm32::interrupt::DMA1_CHANNEL2_3.set_priority(irq_priority::PERIPHERAL);
                 }
 
+                // The SD card. Mode 3, the clock high at rest: each DMA transfer turns the SPI off and on, which
+                // lets go of the clock with the card selected. In mode 0 it rises meanwhile (a pull-up), a
+                // clock pulse for the card: all that follows came shifted by a bit
                 let spi = {
                     let mut cfg = embassy_stm32::spi::Config::default();
+                    cfg.mode = embassy_stm32::spi::MODE_3;
                     cfg.frequency = embassy_stm32::time::Hertz(Self::SPI_FREQUENCY);
                     hwa::make_static_async_controller!(
                         "SPI1Controller",
@@ -1086,6 +1090,7 @@ impl HwiContract for Contract {
                 .with_frequency_control(
                     |spi, hz| {
                         let mut cfg = embassy_stm32::spi::Config::default();
+                        cfg.mode = embassy_stm32::spi::MODE_3;
                         cfg.frequency = embassy_stm32::time::Hertz(hz);
                         let _ = spi.set_config(&cfg);
                     },

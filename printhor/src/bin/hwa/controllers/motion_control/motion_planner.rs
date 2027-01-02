@@ -150,9 +150,14 @@ const CHAIN_BATCH: u8 = {
 };
 
 /// Max length of each linear segment approximating an arc (G2/G3) or a spline (G5), in world
-/// units. Shorter segments are used where the chordal tolerance requires it
+/// units, where the speed needs the path to turn little by little. Shorter segments are used where
+/// the chordal tolerance requires it
 #[cfg(any(feature = "with-arcs", feature = "with-beziers"))]
 const ARC_SEGMENT_LENGTH_WU: Real = math::ONE;
+/// The same, where longer segments do not slow the curve down (see [MotionPlanner::curve_speed]): the
+/// cost of a curve is that of its segments (~2.7 ms each on the SKR Mini E3, `motion/op_cost.rs`)
+#[cfg(any(feature = "with-arcs", feature = "with-beziers"))]
+const ARC_LONG_SEGMENT_LENGTH_WU: Real = math::FIVE;
 /// Upper bound of linear segments per arc or spline
 #[cfg(any(feature = "with-arcs", feature = "with-beziers"))]
 const ARC_MAX_SEGMENTS: i64 = 2048;
@@ -1889,10 +1894,40 @@ impl MotionQueue {
         }
     }
 
+    /// What allows segments longer than [ARC_SEGMENT_LENGTH_WU] along a curve: its speed, and the
+    /// velocity jump a junction may cause (`M205 X`; `None`: unlimited). A junction that turns by `θ`
+    /// lets `jump/θ` through: a longer segment turns more, and would slow a fast curve down. `None`:
+    /// never longer. With the mesh leveling, for the path to follow the bed; in joint space, where the
+    /// limits are not those of the path
+    #[cfg(any(feature = "with-arcs", feature = "with-beziers"))]
+    fn curve_speed(&self, feed_rate: Option<Real>) -> Option<(Real, Option<Real>)> {
+        #[cfg(feature = "with-mesh-leveling")]
+        if motion_control::bed_mesh::is_active() {
+            return None;
+        }
+        if cfg!(any(
+            feature = "with-motion-anthropomorphic-kinematics",
+            feature = "with-motion-delta-kinematics"
+        )) {
+            return None;
+        }
+        let speed = feed_rate.unwrap_or(self.motion_config.get_default_travel_speed())
+            * self.motion_config.get_speed_rate_as_real();
+        // The feed override may be raised while the curve is in the queue: up to 200 %
+        #[cfg(feature = "grbl-compat")]
+        let speed = speed * math::TWO;
+        // Without the chaining every segment stops: the fewer, the better
+        #[cfg(not(feature = "with-motion-chaining"))]
+        let jump = None;
+        #[cfg(feature = "with-motion-chaining")]
+        let jump = Some(self.motion_config.get_corner_speed_change()).filter(|dv| *dv > math::ZERO);
+        Some((speed, jump))
+    }
+
     /// Plans an arc (G2 clockwise / G3 counter-clockwise) in the selected plane (G17 XY, G18 ZX,
     /// G19 YZ, see [motion_control::Plane]): a helix when the coordinate of the axis normal to the
     /// plane is given. Approximated by linear segments of at most [ARC_SEGMENT_LENGTH_WU] world
-    /// units, shortened as needed so that the path stays within the chordal tolerance
+    /// units (longer where they do not slow it down, see [Self::curve_speed]), shortened as needed so that the path stays within the chordal tolerance
     /// ([MotionPlanner::chord_tolerance]).
     ///
     /// Intermediate segments are scheduled as internal blocking moves, so that the issuer only
@@ -1955,6 +1990,14 @@ impl MotionQueue {
         // c <= 2·√(2·R·tol - tol²). Taking c as the arc length of each segment is conservative
         // (the arc is longer than its chord)
         let tol = self.chord_tolerance();
+        // A segment of length c turns the path by c/R
+        let longest = match self.curve_speed(feed_rate) {
+            Some((speed, Some(jump))) if speed * ARC_LONG_SEGMENT_LENGTH_WU > jump * radius => {
+                (jump * radius / speed).max(ARC_SEGMENT_LENGTH_WU)
+            }
+            Some(_) => ARC_LONG_SEGMENT_LENGTH_WU,
+            None => ARC_SEGMENT_LENGTH_WU,
+        };
         let max_len = if tol >= radius {
             ARC_SEGMENT_LENGTH_WU
         } else {
@@ -1962,7 +2005,7 @@ impl MotionQueue {
                 * (math::TWO * radius * tol - tol * tol)
                     .sqrt()
                     .unwrap_or(ARC_SEGMENT_LENGTH_WU);
-            if c < ARC_SEGMENT_LENGTH_WU { c } else { ARC_SEGMENT_LENGTH_WU }
+            c.min(longest)
         };
         let num_segments = (arc_length / max_len)
             .ceil()
@@ -1985,6 +2028,7 @@ impl MotionQueue {
         let e_delta_total = math::ZERO;
 
         let n = Real::from_lit(num_segments, 0);
+        let e_delta = e_delta_total / n;
         let mut result = Ok(processing::CodeExecutionSuccess::OK);
         let begun = crate::tasks::task_stepper::aborts();
         for segment in 1..=num_segments {
@@ -2011,7 +2055,7 @@ impl MotionQueue {
                     hwa::DeferAction::LinearMove,
                     &p_from,
                     &target_wu,
-                    e_delta_total / n,
+                    e_delta,
                     feed_rate,
                     false,
                     // Intermediate segments must wait for room in the queue
@@ -2037,8 +2081,8 @@ impl MotionQueue {
     /// interpolated linearly with the curve parameter.
     ///
     /// The curve is approximated by linear segments of at most ~[ARC_SEGMENT_LENGTH_WU] world
-    /// units (the length is bounded by the control polygon), shortened as needed so that the
-    /// path stays within the chordal tolerance ([MotionPlanner::chord_tolerance]). As for arcs, intermediate
+    /// units (the length is bounded by the control polygon; longer where they do not slow it down,
+    /// see [Self::curve_speed]), shortened as needed so that the path stays within the chordal tolerance ([MotionPlanner::chord_tolerance]). As for arcs, intermediate
     /// segments are internal blocking moves: the issuer only gets the response of the last one.
     #[cfg(feature = "with-beziers")]
     async fn schedule_bezier(
@@ -2105,7 +2149,16 @@ impl MotionQueue {
             .unwrap_or(math::ZERO)
             .ceil()
             .int();
-        let by_length = (polygon / ARC_SEGMENT_LENGTH_WU).ceil().int();
+        // A segment of length c within the tolerance turns the path by 8·tol/c at most (the curvature
+        // is at most 8·tol/c²): from 1 world unit on, no more than 8·tol
+        let longest = match self.curve_speed(feed_rate) {
+            Some((speed, Some(jump))) if speed * tol * Real::from_lit(8, 0) > jump * ARC_SEGMENT_LENGTH_WU => {
+                ARC_SEGMENT_LENGTH_WU
+            }
+            Some(_) => ARC_LONG_SEGMENT_LENGTH_WU,
+            None => ARC_SEGMENT_LENGTH_WU,
+        };
+        let by_length = (polygon / longest).ceil().int();
         let num_segments = by_tolerance.max(by_length).clamp(1, ARC_MAX_SEGMENTS);
 
         #[cfg(feature = "with-e-axis")]
@@ -2123,7 +2176,17 @@ impl MotionQueue {
         #[cfg(not(feature = "with-e-axis"))]
         let e_delta_total = math::ZERO;
 
+        // As a polynomial of each coordinate, P0 + t·(c1 + t·(c2 + t·c3)): half the operations of the
+        // Bernstein form per point
+        let polynomial = |p0: Real, p1: Real, p2: Real, p3: Real| {
+            let (d1, d2) = (p1 - p0, p2 - p1);
+            (math::THREE * d1, math::THREE * (d2 - d1), p3 - p0 - math::THREE * d2)
+        };
+        let point = |p0: Real, (c1, c2, c3): (Real, Real, Real), t: Real| p0 + t * (c1 + t * (c2 + t * c3));
+        let (cx, cy) = (polynomial(x0, x1, x2, x3), polynomial(y0, y1, y2, y3));
+
         let n = Real::from_lit(num_segments, 0);
+        let e_delta = e_delta_total / n;
         let mut result = Ok(processing::CodeExecutionSuccess::OK);
         let begun = crate::tasks::task_stepper::aborts();
         for segment in 1..=num_segments {
@@ -2137,16 +2200,7 @@ impl MotionQueue {
             let (x, y) = if last {
                 (x3, y3)
             } else {
-                // B(t) = (1-t)³·P0 + 3(1-t)²t·P1 + 3(1-t)t²·P2 + t³·P3
-                let u = math::ONE - t;
-                let b0 = u * u * u;
-                let b1 = math::THREE * u * u * t;
-                let b2 = math::THREE * u * t * t;
-                let b3 = t * t * t;
-                (
-                    b0 * x0 + b1 * x1 + b2 * x2 + b3 * x3,
-                    b0 * y0 + b1 * y1 + b2 * y2 + b3 * y3,
-                )
+                (point(x0, cx, t), point(y0, cy, t))
             };
             #[allow(unused_mut)]
             let mut target_wu = TVector::new()
@@ -2168,7 +2222,7 @@ impl MotionQueue {
                     hwa::DeferAction::LinearMove,
                     &p_from,
                     &target_wu,
-                    e_delta_total / n,
+                    e_delta,
                     feed_rate,
                     false,
                     // Intermediate segments must wait for room in the queue

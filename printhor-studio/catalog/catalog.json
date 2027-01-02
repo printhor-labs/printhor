@@ -2,8 +2,8 @@
   "schema": 2,
   "source": {
     "version": "0.2.0",
-    "git_rev": "59493441658821618d35e744861c3e3763ffed5c",
-    "dirty": true
+    "git_rev": "77a05038c653c1ab30689633bf914ea2c4f31bd8",
+    "dirty": false
   },
   "boards": [
     {
@@ -57,7 +57,7 @@
         "flash_base": 134217728,
         "flash_size": 524288,
         "app_offset": 8192,
-        "ram_size": 131072
+        "ram_size": 147456
       },
       "flash": [
         {

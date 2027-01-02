@@ -17,7 +17,7 @@ fn leak<T>(x: T) -> &'static T {
 
 /// The planner of a machine with the limits of a P3Steel (80 steps/mm on X and Y), its maximum
 /// speeds those of `max_speed` and its travel speed `travel` (mm/s), and its event bus
-async fn machine(max_speed: TVector<Real>, travel: f32) -> (MotionQueue, hwa::types::EventBus) {
+pub(super) async fn machine(max_speed: TVector<Real>, travel: f32) -> (MotionQueue, hwa::types::EventBus) {
     type EventBusStrategy = <hwa::Contract as HwiContract>::EventBusMutexStrategy;
     let event_bus: hwa::types::EventBus = hwa::GenericEventBus::new(hwa::StaticAsyncController::new(
         EventBusStrategy::new(leak(hwa::AsyncMutex::new(hwa::EventBusChannelController::new(leak(

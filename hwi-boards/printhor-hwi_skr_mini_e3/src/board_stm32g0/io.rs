@@ -96,8 +96,8 @@ pub(crate) mod serial_usb {
             use super::usb_disk::{BUFFER, usb_disk_task};
             use hwa::sd_card_usb::{Control, MassStorage, Suspension};
             let Some(mut builder) = builder else { return };
-            type DiskBufferType = [u8; BUFFER];
-            let buffer = hwa::make_static_ref!("UsbDiskBuffer", DiskBufferType, [0; BUFFER]);
+            type DiskBufferType = hwa::sd_card_usb::Sectors<BUFFER>;
+            let buffer = hwa::make_static_ref!("UsbDiskBuffer", DiskBufferType, DiskBufferType::ZEROED).bytes();
             let (storage, control) = MassStorage::new(&mut builder, buffer);
             builder.handler(hwa::make_static_ref!("UsbDiskControl", Control, control));
             builder.handler(hwa::make_static_ref!("UsbSuspension", Suspension, Suspension));
@@ -704,7 +704,9 @@ pub mod usb_disk {
 
     /// The files the boot loader of the board installs
     pub fn card(adapter: &'static Adapter) -> Card {
+        type ReadAheadType = hwa::sd_card_usb::Sectors<BUFFER>;
         UsbCard::new(adapter, &["FIRMWARE.BIN"])
+            .with_read_ahead(hwa::make_static_ref!("UsbDiskReadAhead", ReadAheadType, ReadAheadType::ZEROED).bytes())
     }
 
     #[embassy_executor::task(pool_size = 1)]

@@ -35,6 +35,9 @@ cfg_if::cfg_if! {
         pub type Spi1 = embassy_stm32::spi::Spi<'static, embassy_stm32::mode::Async, embassy_stm32::spi::mode::Master>;
         //pub type Spi2 = embassy_stm32::spi::Spi<'static, embassy_stm32::mode::Async, embassy_stm32::spi::mode::Master>;
         pub type Spi3 = embassy_stm32::spi::Spi<'static, embassy_stm32::mode::Async, embassy_stm32::spi::mode::Master>;
+        /// The SD card, read by DMA: mode 3, the clock high at rest. Each DMA transfer turns the SPI off and
+        /// on, which lets go of the clock: on the SKR Mini E3, in mode 0, that was a clock pulse for the card
+        pub const SD_SPI_MODE: embassy_stm32::spi::Mode = embassy_stm32::spi::MODE_3;
     }
 }
 
