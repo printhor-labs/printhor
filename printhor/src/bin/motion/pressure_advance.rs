@@ -48,18 +48,18 @@
 //! `u_e`: the path speed is continuous). When they do not (an extrusion that starts after a travel
 //! or a retraction, an extrusion followed by a travel, a change of line width...), the mismatch `Δ`
 //! (the lead carried from the previous segment minus the lead `κ·v₀` at the start of this one) is
-//! built (or released) at the start of the segment, along the path `d_b` covered in the build time
-//! `T_b` (a couple of sampling windows) at its start speed, `d_b = min(v₀·T_b, D)`: the target of
-//! the motor, relative to where it is when the segment starts, is
+//! built (or released) from the start of the segment, in time, as fast as the extruder motor
+//! allows: within its `M203 E` speed and its `M201 E` acceleration (see `LeadBuild`). What is left
+//! of it, `m(t)`, goes from `Δ` to zero, and the target of the motor, relative to where it is when
+//! the segment starts, is
 //!
-//! `p(s, v) = u_e·spm·s − Δ·min(s/d_b, 1) + κ·(v − v₀)`
+//! `p(t) = u_e·spm·s + κ·(v − v₀) − (Δ − m)`
 //!
-//! continuous (`0` at the start, the lead `κ·v` of the segment from `d_b` on). The motion never
-//! starts from a standstill (the speed of a segment is at least one step per sampling window, see
-//! `MotionConfig::compute_min_speed`): an extrusion starts at `v₀ > 0`, and its lead `κ·v₀` has to
-//! be built at once. Built along the whole segment instead, the start of every extrusion after a
-//! travel would be short of plastic (up to `κ·v₀`) until its end; built in `T_b`, only that long.
-//! Without a start speed (`v₀ = 0`) it is spread along the whole segment (`d_b = D`).
+//! continuous, and its speed too. A segment that ends before leaves the rest to the next one, and
+//! the speed of the build goes on there. That matters for the slivers of some slicers, lines of a
+//! few µm whose `E` is mostly rounding: their ratio has little to do with the one of their
+//! neighbours. Built within the segment (as it was), a line of 1 µm moved the motor 64 steps in
+//! 0.08 ms and back again in the next one: the motor skipped, and the extruder rattled.
 //!
 //! The moves that are not advanced (`κ = 0`) release the lead of the extrusion before them. A
 //! travel in time, from its start, as fast as the extruder motor allows (its `M203 E` speed and
@@ -107,12 +107,16 @@ pub struct PressureAdvance {
     /// Motor position minus nominal position of the extruder (steps) where the last segment
     /// ended: the lead plus the rounding residue (within ±½ step)
     lead_steps: Real,
+    /// The speed (space units of filament/s) of the lead mismatch being built where the last segment
+    /// ended (see [LeadBuild])
+    build_speed: Real,
 }
 
 impl PressureAdvance {
     pub const fn new() -> Self {
         Self {
             lead_steps: math::ZERO,
+            build_speed: math::ZERO,
         }
     }
 
@@ -127,6 +131,7 @@ impl PressureAdvance {
     #[inline]
     pub fn set_lead_steps(&mut self, steps: Real) {
         self.lead_steps = steps;
+        self.build_speed = math::ZERO;
     }
 
     /// Whether the motor is ahead of (or behind) its nominal position by a step or more: more
@@ -188,24 +193,24 @@ impl PressureAdvance {
             true => k * nominal,
             false => math::ZERO,
         };
-        // The lead mismatch, built along the path covered in `build_us` at the start speed (at most
-        // the whole segment), or released along the whole segment by the moves of the extruder
-        // that are not advanced (see the module documentation). None: the ratio is the nominal one
-        // from the start
+        // The lead mismatch: built in time within the motor (see [LeadBuild]), or released along
+        // the whole segment by the moves of the extruder that are not advanced (see the module
+        // documentation), unless the segment is so short that the motor would exceed its speed
         let mismatch = self.lead_steps - kappa * v0;
-        let spread = !advanced && !nominal.is_negligible();
         // A travel (no extruder move of its own) releases the lead in time, within the motor
         let travel = !advanced && nominal.is_negligible();
-        let (ratio, build_su) = match mismatch.is_negligible() || travel {
-            true => (nominal, math::ZERO),
-            false => {
-                let build_su = v0 * timing.build_s;
-                let build_su = match !spread && build_su.is_defined_positive() && build_su < displacement_su {
-                    true => build_su,
-                    false => displacement_su,
-                };
-                (nominal - mismatch / build_su, build_su)
-            }
+        let spread = !advanced
+            && !travel
+            && timing
+                .e_speed
+                .is_none_or(|v| mismatch.abs() <= v * steps_per_su * duration_s);
+        let ratio = match spread {
+            true => nominal - mismatch / displacement_su,
+            false => nominal,
+        };
+        let build = match travel || spread {
+            true => LeadBuild::NONE,
+            false => LeadBuild::new(mismatch / steps_per_su, self.build_speed, steps_per_su, timing),
         };
         let release = match travel && !mismatch.is_negligible() {
             true => LeadRelease::new(mismatch, mismatch.abs() / steps_per_su, duration_s, tick_us, timing),
@@ -213,15 +218,17 @@ impl PressureAdvance {
         };
         let tick_s = Real::from_lit(tick_us.max(1) as i64, 0) * Real::from_f32(1.0e-6);
         let mut channel = SignedChannel::new(0, nominal.is_positive());
-        channel.rate = (ratio * v0 + kappa * a0) * tick_s;
+        channel.rate = (ratio * v0 + kappa * a0 + build.speed * steps_per_su) * tick_s;
         Some(ExtruderAdvance {
             release,
             ratio,
             kappa,
-            offset: -kappa * v0,
-            building: build_su.is_defined_positive(),
-            build_su,
-            built_offset: -kappa * v0 - mismatch,
+            offset: match travel || spread {
+                true => -kappa * v0,
+                false => -self.lead_steps,
+            },
+            build,
+            steps_per_su,
             nominal,
             lead_start: self.lead_steps,
             tick_s,
@@ -239,6 +246,7 @@ impl PressureAdvance {
         // Motor minus nominal position, both relative to where the motor was at the start
         self.lead_steps = Real::from_lit(advance.channel.motor as i64, 0) + advance.lead_start
             - advance.nominal * advance.s;
+        self.build_speed = advance.build.speed;
     }
 
     /// Releases the lead (the motion stops): an extruder-only window of `width_us` that moves the
@@ -251,6 +259,7 @@ impl PressureAdvance {
         let steps = (self.lead_steps + math::HALF).floor();
         let n = steps.to_i32()?;
         self.lead_steps -= steps;
+        self.build_speed = math::ZERO;
         let count = n.unsigned_abs();
         let width_us = width_us.max(1);
         let mut multi_timer = MultiTimer::new();
@@ -343,12 +352,90 @@ pub fn motor_constraints(
 /// How the lead mismatch of a segment is built or released (see [PressureAdvance::begin])
 #[derive(Clone, Copy)]
 pub struct LeadTiming {
-    /// The time (s) the mismatch is built in at the start of an extrusion
+    /// The shortest time (s) a travel releases the lead in, and the one the mismatch is built in
+    /// without an acceleration limit
     pub build_s: Real,
     /// The speed and acceleration limits of the extruder motor (space units/s and /s², `None`:
-    /// unlimited): a travel releases the lead within them
+    /// unlimited): the lead is built and released within them
     pub e_speed: Option<Real>,
     pub e_accel: Option<Real>,
+}
+
+/// The lead mismatch at the start of an advanced segment, built (or released) in time: the fastest
+/// motion to zero within the speed and the acceleration of the extruder motor, window by window. Its
+/// speed is kept from segment to segment (`PressureAdvance::build_speed`), so that a chain of short
+/// segments builds it as a long one. In space units of filament: in steps, the products exceed the
+/// range of the fixed point backends
+struct LeadBuild {
+    /// What the motor is still ahead of its target (behind it when negative)
+    left: Real,
+    /// The speed of the motor due to the build: the derivative of `left`
+    speed: Real,
+    /// The limits of the motor
+    max_speed: Option<Real>,
+    accel: Real,
+    /// One step of the motor: a mismatch below it is dropped at once
+    step: Real,
+}
+
+impl LeadBuild {
+    const NONE: Self = Self {
+        left: math::ZERO,
+        speed: math::ZERO,
+        max_speed: None,
+        accel: math::ZERO,
+        step: math::ZERO,
+    };
+
+    fn new(left: Real, speed: Real, steps_per_su: Real, timing: &LeadTiming) -> Self {
+        let accel = match timing.e_accel.filter(|a| a.is_defined_positive()) {
+            Some(accel) => accel,
+            // Half of the build time speeding up, the other half braking
+            None => left.abs() * Real::from_lit(4, 0) / (timing.build_s * timing.build_s),
+        };
+        Self {
+            left,
+            speed,
+            max_speed: timing.e_speed.filter(|v| v.is_defined_positive()),
+            accel,
+            step: steps_per_su.recip(),
+        }
+    }
+
+    /// Advances a window of `dt` (s)
+    fn advance(&mut self, dt: Real) {
+        if self.left.is_zero() && self.speed.is_zero() {
+            return;
+        }
+        // Towards zero: positive
+        let ahead = self.left > math::ZERO;
+        let (left, speed) = match ahead {
+            true => (self.left, -self.speed),
+            false => (-self.left, self.speed),
+        };
+        let dv = self.accel * dt;
+        let (next_left, next_speed) = if (left <= self.step && speed * speed <= Real::from_lit(4, 0) * self.accel * self.step)
+            || (left <= dv * dt * math::HALF && speed.abs() <= dv)
+        {
+            // Less than a step (or than what the motor does in the window): done
+            (math::ZERO, math::ZERO)
+        } else {
+            // The speed at the end of the window from which the motor can still brake along what is
+            // left then: `w² = 2·a·(left − (speed + w)/2·dt)`
+            let half_dv = dv * math::HALF;
+            let square = half_dv * half_dv + math::TWO * self.accel * left - dv * speed;
+            let mut next = square.max(math::ZERO).sqrt().unwrap_or(math::ZERO) - half_dv;
+            if let Some(max) = self.max_speed {
+                next = next.min(max);
+            }
+            let next = next.min(speed + dv).max(speed - dv);
+            (left - (speed + next) * math::HALF * dt, next)
+        };
+        (self.left, self.speed) = match ahead {
+            true => (next_left, -next_speed),
+            false => (-next_left, next_speed),
+        };
+    }
 }
 
 /// The lead of an extrusion released along the travel after it: in time, as the smootherstep
@@ -434,20 +521,17 @@ impl LeadRelease {
 pub struct ExtruderAdvance {
     /// The lead a travel releases, in time (see [LeadRelease])
     release: Option<LeadRelease>,
-    /// Extruder steps per space unit along the path (the lead mismatch included while it is being
-    /// built)
+    /// Extruder steps per space unit along the path (the lead mismatch included when it is released
+    /// along the whole segment)
     ratio: Real,
     /// The lead per unit of path speed (steps · s / space unit): `K·u_e·spm`. Zero when the
     /// segment is not advanced (a lead carried from the previous segment is being released)
     kappa: Real,
-    /// The constant term of the target: `−κ·v₀`, and `−κ·v₀ − Δ` once the mismatch is built
+    /// The constant term of the target
     offset: Real,
-    /// Whether the lead mismatch is being built (until the path reaches `build_su`)
-    building: bool,
-    /// The path along which the lead mismatch is built
-    build_su: Real,
-    /// [Self::offset] once the mismatch is built
-    built_offset: Real,
+    /// The lead mismatch, built in time
+    build: LeadBuild,
+    steps_per_su: Real,
     /// Nominal extruder steps per space unit along the path (`u_e·spm`)
     nominal: Real,
     /// Lead (steps) when the segment started
@@ -470,14 +554,9 @@ impl ExtruderAdvance {
     /// of the other axes). Its direction is then [Self::forward].
     #[cfg_attr(feature = "motion-in-ram", inline(never))]
     pub fn advance(&mut self, multi_timer: &mut MultiTimer, s: Real, v: Real, a: Real, width_us: u32) {
-        // The lead mismatch is built: the nominal ratio from here on (continuous target)
-        if self.building && s >= self.build_su {
-            self.building = false;
-            self.ratio = self.nominal;
-            self.offset = self.built_offset;
-        }
-        let mut target = self.ratio * s + self.kappa * v + self.offset;
-        let mut rate = (self.ratio * v + self.kappa * a) * self.tick_s;
+        self.build.advance(Real::from_lit(width_us as i64, 6));
+        let mut target = self.ratio * s + self.kappa * v + self.offset + self.build.left * self.steps_per_su;
+        let mut rate = (self.ratio * v + self.kappa * a + self.build.speed * self.steps_per_su) * self.tick_s;
         if let Some(release) = self.release.as_mut() {
             let (released, released_rate) = release.advance(width_us);
             target -= released;
@@ -634,14 +713,14 @@ mod tests {
             true => k * u_e * SPM as f64,
             false => 0.0,
         };
-        // The path along which the lead mismatch is built (see `PressureAdvance::begin`): the whole
-        // move for the moves of the extruder that are not advanced
+        // When the lead mismatch is built (see `PressureAdvance::begin`): at the end of the move for
+        // the moves of the extruder that are not advanced
         let v_start = p.eval_velocity(math::ZERO).to_f64();
-        let spread = !PressureAdvance::is_advanced(real(k), &dir) && u_e != 0.0;
-        let build = match v_start > 0.0 && !spread {
-            true => (v_start * BUILD_US as f64 * 1.0e-6).min(d.to_f64()),
-            false => d.to_f64(),
-        };
+        let advanced = PressureAdvance::is_advanced(real(k), &dir);
+        // An extrusion builds it in time, as fast as the motor allows: speeding up and braking, to
+        // a window each
+        let mismatch_mm = (lead_start - kappa * v_start).abs() / SPM as f64;
+        let build_us = (2.0 * (mismatch_mm / E_ACCEL).sqrt() + mismatch_mm / E_SPEED) * 1.0e6 + 2.0 * PERIOD_US as f64;
         // A travel releases it in time instead: as fast as the extruder motor allows (the
         // smootherstep peaks at 15/8·Δ/T and 10/√3·Δ/T², see `LeadRelease`), not faster than in the
         // build time
@@ -689,7 +768,8 @@ mod tests {
             // nominal position plus the lead of the segment
             let built_yet = match travel {
                 true => t_us >= release_us,
-                false => s.to_f64() >= build - 1.0e-6,
+                false if advanced => t_us >= build_us,
+                false => s.to_f64() >= d.to_f64() - 1.0e-6,
             };
             if built_yet {
                 let built = u_e * SPM as f64 * s.to_f64() + kappa * sampler.current_speed().to_f64() - lead_start;
@@ -942,6 +1022,35 @@ mod tests {
         assert!(((run.steps - released) as f64 - nominal).abs() <= 0.5, "{} steps, nominal {}", run.steps - released, nominal);
     }
 
+    /// A lead mismatch is built within the speed and the acceleration of the motor whatever the
+    /// segments are: along a chain of short ones (1 ms, and one of a few µs between them) as along a
+    /// single one, its speed kept at the junctions
+    #[test]
+    fn the_lead_is_built_within_the_motor_along_a_chain_of_short_segments() {
+        for widths in [&[2500u32][..], &[1000], &[900, 80]] {
+            for sign in [1.0, -1.0] {
+                let (mut left, mut speed, mut t) = (real(0.5 * sign), math::ZERO, 0.0);
+                let mut i = 0;
+                while !left.is_zero() {
+                    let mut build = LeadBuild::new(left, speed, real(SPM as f64), &timing());
+                    let dt = widths[i % widths.len()] as f64 * 1.0e-6;
+                    build.advance(real(dt));
+                    let accel = (build.speed - speed).to_f64() / dt;
+                    // The last window stops from less than what it takes to move a step
+                    assert!(accel.abs() <= E_ACCEL * 1.01 || build.left.is_zero(), "{widths:?}: {accel} mm/s²");
+                    assert!(build.speed.to_f64().abs() <= E_SPEED + 1e-3);
+                    (left, speed) = (build.left, build.speed);
+                    t += dt;
+                    i += 1;
+                    assert!(i < 1000, "{widths:?}: {left:?} left");
+                }
+                // The fastest: 2·√(Δ/a)
+                let fastest = 2.0 * (0.5f64 / E_ACCEL).sqrt();
+                assert!((t - fastest).abs() <= 0.2 * fastest, "{widths:?}: {t} s instead of {fastest}");
+            }
+        }
+    }
+
     /// The lead is released at a stop by an extruder-only window that leaves the motor at its
     /// nominal position (within the residue). Its steps are exact
     #[test]
@@ -976,7 +1085,7 @@ mod tests {
         // Nothing more to release
         assert!(pa.release(2500, TICK_US).is_none());
         // A lead behind (the motor retracted past its nominal position) is released forwards
-        let mut behind = PressureAdvance { lead_steps: real(-3.2) };
+        let mut behind = PressureAdvance { lead_steps: real(-3.2), ..PressureAdvance::new() };
         let (_, forward) = behind.release(2500, TICK_US).unwrap();
         assert!(forward);
         assert!((behind.lead_steps().to_f64() + 0.2).abs() < 1e-5);

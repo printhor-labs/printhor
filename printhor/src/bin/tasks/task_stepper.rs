@@ -160,6 +160,10 @@ pub async fn task_stepper(
     _watchdog: hwa::types::WatchDogController,
 ) {
     let mut steppers_off = true;
+    // After a homing: where the machine was asked to rest, until its motors are at the full steps of
+    // their drivers (see `MotionPlanner::settle_at_full_steps`)
+    #[cfg(all(feature = "with-homing", feature = "with-trinamic", not(feature = "with-motion-anthropomorphic-kinematics")))]
+    let (mut rest, mut just_homed) = (None, false);
     // The layer fan in dynamic mode (M106 D1), as delivered to the step executor (in G-code order,
     // see `deliver_tools`): only then do the windows carry their fan speed ratio (see `fan_scale`).
     // Its cost (a product and a conversion per window: ~8 µs on the SKR soft-float) is paid only
@@ -514,9 +518,11 @@ pub async fn task_stepper(
 
                         // Pressure advance: the extruder steps, when the segment carries a lead
                         // (see `motion::pressure_advance`). The interpolator moves the other axes.
-                        // The limits of the extruder motor: only to release a lead
+                        // The limits of the extruder motor: only to build or release a lead
                         #[cfg(feature = "with-pressure-advance")]
-                        let (e_speed, e_accel) = match pressure_advance.is_leading() {
+                        let (e_speed, e_accel) = match pressure_advance.is_leading()
+                            || segment.pressure_advance_k.is_defined_positive()
+                        {
                             true => motion_planner.motion_config().get_extruder_limits(),
                             false => (None, None),
                         };
@@ -1191,6 +1197,11 @@ pub async fn task_stepper(
                 // it ran (dry run and debug skip leave the machine where it is assumed to be)
                 #[allow(unused_mut)]
                 let mut homed_native = plan.end;
+                // It moved: the motors are taken to a full step once it rests
+                #[cfg(all(feature = "with-homing", feature = "with-trinamic", not(feature = "with-motion-anthropomorphic-kinematics")))]
+                {
+                    rest = None;
+                }
                 if motion_aborted() {
                     hwa::warn!("[task_stepper] Homing discarded (motion aborted)");
                     homing_failed = true;
@@ -1212,7 +1223,14 @@ pub async fn task_stepper(
                         }
                         else {
                             match motion_planner.do_homing(_order_num, &plan, &event_bus).await {
-                                Ok(native) => homed_native = native,
+                                Ok(native) => {
+                                    homed_native = native;
+                                    #[cfg(all(feature = "with-homing", feature = "with-trinamic", not(feature = "with-motion-anthropomorphic-kinematics")))]
+                                    {
+                                        rest = plan.rest;
+                                        just_homed = true;
+                                    }
+                                }
                                 Err(_) => {
                                 homing_failed = true;
                                 if motion_aborted() {
@@ -1279,6 +1297,20 @@ pub async fn task_stepper(
             #[cfg(feature = "with-fan-layer")]
             if let (true, Some(dynamic)) = (_delivered, consumed.tools.fan_layer_dynamic) {
                 fan_dynamic = dynamic.is_on();
+            }
+        }
+        // After a homing and its park, the motors to the full steps of their drivers. Before what is
+        // queued behind them is taken: M400 waits for it
+        #[cfg(all(feature = "with-homing", feature = "with-trinamic", not(feature = "with-motion-anthropomorphic-kinematics")))]
+        if let Some(asked) = rest {
+            let is_parking = core::mem::take(&mut just_homed) && !motion_planner.is_at_rest();
+            if !is_parking {
+                rest = None;
+                if !steppers_off && !motion_aborted() && motion_planner.is_at_rest() {
+                    #[cfg(feature = "with-input-shaping")]
+                    flush_shaping(&mut input_shaper, &motion_planner, &event_bus, consumed.order_num, steppers_off).await;
+                    motion_planner.settle_at_full_steps(&asked).await;
+                }
             }
         }
     }

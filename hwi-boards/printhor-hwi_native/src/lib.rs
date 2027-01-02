@@ -22,7 +22,7 @@ pub mod test_hooks {
     #[cfg(feature = "with-trinamic")]
     pub use crate::board::mocked_peripherals::{
         trinamic_clear_injections, trinamic_extruder_run_current, trinamic_inject_reset, trinamic_resets_cleared, trinamic_run_current,
-        trinamic_set_fault, trinamic_set_mute,
+        TRINAMIC_FULL_STEP, trinamic_mscnt, trinamic_set_fault, trinamic_set_mute, trinamic_set_phase,
     };
     use crate::board::mocked_peripherals::{SERIAL_PIPE, SERIAL_PORT_1_CAPTURE};
     /// Takes the simulated SD card out (`false`) or puts it back in (`true`)

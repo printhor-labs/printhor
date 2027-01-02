@@ -268,10 +268,108 @@ impl MotionPlanner {
             .await;
         result.map_err(|_| ())
     }
+
+    /// The machine rests after a homing (and its park): each motor is taken to a full step of its
+    /// driver, the closest one to where it was asked to rest (`rest`, native: see
+    /// [motion_control::HomingPlan::rest]) within the travel.
+    ///
+    /// The steps are counted from the end-stop, which triggers anywhere in the electrical cycle of
+    /// the motor: a multiple of the micro-steps is not a full step of the motor. The driver knows
+    /// where it is (its MSCNT): known once the motor stands still, after the homing. A few
+    /// micro-steps, at most a full step from where the park left it. They are counted: the
+    /// positions stay exact.
+    ///
+    /// Which way the counter of each driver runs depends on its wiring: it is read again after the
+    /// move, and an axis that is not at a full step runs the other way (remembered).
+    ///
+    /// Nothing is done when another move is planned already (the machine does not rest here), and
+    /// the park stays at a multiple of the micro-steps when a driver does not answer
+    #[cfg(all(
+        feature = "with-homing",
+        feature = "with-trinamic",
+        not(feature = "with-motion-anthropomorphic-kinematics")
+    ))]
+    pub async fn settle_at_full_steps(&self, rest: &TVector<Real>) {
+        use crate::tasks::task_stepper::{aborted_since, aborts};
+        let axes = rest.not_nan_coords();
+        if !hwa::controllers::TrinamicController::can_read() || axes.is_empty() || !self.is_at_rest() {
+            return;
+        }
+        let aborts = aborts();
+        let config = self.motion_config();
+        let micro_steps = config.get_micro_steps_as_vector();
+        let steps_per_su = config.get_steps_per_space_unit_as_vector();
+        let mut driver = self.motion_driver.lock().await;
+        motion_control::STEP_DRIVER.flush().await;
+        // Read and moved; read again, and moved the other way; and read again
+        for attempt in 0..3 {
+            // The last step is in the coils (interpolated: spread over the period of a step)
+            embassy_time::Timer::after_millis(10).await;
+            let space = self.motion_status().get_current_position().space_pos;
+            let mut phase: TVector<Real> = TVector::zero();
+            for &axis in hwa::controllers::TrinamicController::axes() {
+                let (true, Some(at), Some(micro)) = (
+                    axes.contains(axis),
+                    space.get_coord(axis).zip(steps_per_su.get_coord(axis)).map(|(p, s)| (p * s).round()),
+                    micro_steps.get_coord(axis).filter(|m| *m > math::ONE),
+                ) else {
+                    continue;
+                };
+                let read = embassy_time::with_timeout(
+                    embassy_time::Duration::from_secs(2),
+                    driver.trinamic_controller.steps_to_full_step(axis, micro.int() as u16, attempt > 0),
+                );
+                let Ok(Ok(steps)) = read.await else {
+                    hwa::warn!("[Homing] {:?}: its driver does not tell where its full steps are", axis);
+                    return;
+                };
+                phase.set_coord(axis, Some((at + Real::from_lit(steps as i64, 0)) / micro));
+            }
+            let target = config.logical_from_native(&self.at_full_steps(rest, axes, &phase));
+            let mut world: TVector<Real> = TVector::zero();
+            world.assign_if_set(axes, &target);
+            let Ok(target) = Contract.project_to_space(&world) else { return };
+            // Whole steps of each motor
+            let mut steps: TVector<Real> = TVector::new();
+            for axis in axes.iter() {
+                if let (Some(to), Some(at), Some(s)) =
+                    (target.get_coord(axis), space.get_coord(axis), steps_per_su.get_coord(axis))
+                {
+                    let n = (to * s).round() - (at * s).round();
+                    if !n.is_zero() {
+                        steps.set_coord(axis, Some(n));
+                    }
+                }
+            }
+            if steps.not_nan_coords().is_empty() {
+                return;
+            }
+            if attempt == 2 || aborted_since(aborts) || !self.is_at_rest() {
+                break;
+            }
+            hwa::debug!("[Homing] To the full steps of the drivers: {:?} steps", steps);
+            let moved = driver.move_motors(&(steps / steps_per_su), &steps_per_su).await;
+            self.motion_status().displace_at_rest(&moved);
+        }
+        hwa::debug!("[Homing] Not taken to the full steps of the drivers");
+    }
 }
 
 #[allow(unused)]
 impl MotionQueue {
+    /// Whether nothing is planned beyond where the motors are (but for the rounding to a step)
+    #[cfg(all(feature = "with-homing", feature = "with-trinamic"))]
+    pub fn is_at_rest(&self) -> bool {
+        let steps = self.motion_config.get_steps_per_space_unit_as_vector();
+        let planned = self.motion_status.get_last_planned_position().space_pos;
+        let current = self.motion_status.get_current_position().space_pos;
+        let mut at_rest = true;
+        ((planned - current) * steps)
+            .selecting(hwa::CoordSel::motion_relevant_axis())
+            .foreach_values(|_, v| at_rest &= v.abs() <= math::ONE);
+        at_rest
+    }
+
     /// The queue of the planner (see [MotionPlanner::new]): its ring buffer and signals are
     /// static (once per firmware)
     pub fn new(
@@ -1367,7 +1465,18 @@ impl MotionQueue {
                 // a stop). G28 is answered when the homing ends: what comes next is queued after
                 // the park (M400 waits for it, M114 reports it)
                 if let Some(park) = plan.park {
-                    let park = self.motion_config.logical_from_native(&park);
+                    let park = self
+                        .motion_config
+                        .logical_from_native(&park)
+                        .selecting(motion_control::HomingPlan::homing_axes());
+                    // The motors end there: with the bed leveling, the logical Z follows
+                    #[cfg(feature = "with-mesh-leveling")]
+                    let park = self
+                        .motion_status
+                        .get_last_planned_position()
+                        .complete_from_physical(&park)
+                        .world_pos
+                        .selecting(park.not_nan_coords());
                     self.plan_park(channel, &park, event_bus, gc.order_num, gc.line_tag).await?;
                 }
                 Ok(homing)
@@ -2736,7 +2845,9 @@ impl MotionQueue {
                 start: TVector::new(),
                 z_clearance: None,
                 end: native_end,
-                park: Self::park(&native_end, homing_axes),
+                park: self.park(&native_end, homing_axes),
+                #[cfg(feature = "with-trinamic")]
+                rest: Some(self.asked_park(&native_end, homing_axes)),
                 homed: CoordSel::all_axis(),
             });
         }
@@ -2801,8 +2912,9 @@ impl MotionQueue {
         #[cfg(not(feature = "with-z-axis"))]
         let moved = requested;
         let homed = homed.union(requested);
-        let park = match homed.contains(homing_axes) {
-            true => Self::park(&end, moved),
+        let known = homed.contains(homing_axes);
+        let park = match known {
+            true => self.park(&end, moved),
             false => None,
         };
         Some(HomingPlan {
@@ -2812,37 +2924,125 @@ impl MotionQueue {
             z_clearance,
             end,
             park,
+            #[cfg(feature = "with-trinamic")]
+            rest: known.then(|| self.asked_park(&end, moved)),
             homed,
         })
     }
 
     /// Where the homing that ends at `end` parks the X and Y of `axes`: the minimum of their travel
-    /// (native: the homing point), Z as `end`. `None` when they are there already, and on a joint
-    /// space machine (anthropomorphic legs: its homing ends at the home pose)
+    /// (native: the homing point), Z as `end`, all of them at the closest full step of their motors
+    /// (see [Self::at_full_steps]). `None` when they are there already, and on a joint space machine
+    /// (anthropomorphic legs: its homing ends at the home pose)
     #[cfg(feature = "with-homing")]
-    #[allow(unused_mut, unused_variables)]
-    fn park(end: &TVector<Real>, axes: hwa::CoordSel) -> Option<TVector<Real>> {
+    fn park(&self, end: &TVector<Real>, axes: hwa::CoordSel) -> Option<TVector<Real>> {
+        let asked = self.asked_park(end, axes);
+        #[cfg(not(feature = "with-motion-anthropomorphic-kinematics"))]
+        let asked = self.at_full_steps(&asked, asked.not_nan_coords(), &TVector::zero());
         let mut park = *end;
-        #[cfg(all(
-            any(feature = "with-x-axis", feature = "with-y-axis"),
-            not(feature = "with-motion-anthropomorphic-kinematics")
-        ))]
-        for coord in hwa::CoordSel::xy().iter() {
-            if axes.contains(coord) && end.get_coord(coord).is_some() {
-                park.set_coord(coord, Contract::DEFAULT_WORLD_ORIGIN_WU.get_coord(coord));
-            }
-        }
+        park.assign_if_set(asked.not_nan_coords(), &asked);
         (park != *end).then_some(park)
     }
 
-    /// A park: a rapid move of X and Y to `xy` (logical, the coordinates it has; Z stays) at the
-    /// default travel speed, in the current G90/G91 mode. After a homing (queued right behind it,
+    /// Where [Self::park] is asked to leave the axes it moves, wherever their full steps are: only
+    /// their coordinates. None on a joint space machine
+    #[cfg(feature = "with-homing")]
+    #[allow(unused_mut, unused_variables)]
+    fn asked_park(&self, end: &TVector<Real>, axes: hwa::CoordSel) -> TVector<Real> {
+        #[cfg(feature = "with-motion-anthropomorphic-kinematics")]
+        return TVector::new();
+        #[cfg(not(feature = "with-motion-anthropomorphic-kinematics"))]
+        {
+            let mut park = *end;
+            #[cfg(any(feature = "with-x-axis", feature = "with-y-axis"))]
+            for coord in hwa::CoordSel::xy().iter() {
+                if axes.contains(coord) && end.get_coord(coord).is_some() {
+                    park.set_coord(coord, Contract::DEFAULT_WORLD_ORIGIN_WU.get_coord(coord));
+                }
+            }
+            // The homing raises Z, or samples it: always its own
+            let mut axes = axes.union(hwa::CoordSel::all_axis().difference(hwa::CoordSel::xy()));
+            // Each motor of a Core-XY moves both
+            if cfg!(feature = "with-motion-core-xy-kinematics") {
+                axes = axes.union(hwa::CoordSel::xy());
+            }
+            park.selecting(axes.intersection(motion_control::HomingPlan::homing_axes()))
+        }
+    }
+
+    /// The native position closest to `native` with the motors of `axes` at a full step: their steps
+    /// (the `Count` of `M114`) a multiple of their micro-steps, where they rest without the current
+    /// balance of a micro-step. Within the travel: the next full step inwards when the closest one is
+    /// beyond it. Coordinates at a full step already are not changed.
+    ///
+    /// `phase` is where the full steps of each motor are: how far from a multiple of its micro-steps
+    /// (a fraction of a full step, zero until the drivers tell it)
+    #[cfg(all(feature = "with-homing", not(feature = "with-motion-anthropomorphic-kinematics")))]
+    fn at_full_steps(&self, native: &TVector<Real>, axes: hwa::CoordSel, phase: &TVector<Real>) -> TVector<Real> {
+        let full_steps = self.motion_config.get_units_per_space_magnitude();
+        let closest = |world: &TVector<Real>| -> Option<TVector<Real>> {
+            let mut space = Contract.project_to_space(world).ok()?;
+            space.apply_values(|coord, v| match full_steps.get_coord(coord) {
+                Some(n) if n.is_defined_positive() => {
+                    let phase = phase.get_coord(coord).unwrap_or(math::ZERO);
+                    Some(((*v * n - phase).round() + phase) / n)
+                }
+                _ => Some(*v),
+            });
+            Contract.project_to_world(&space).ok()
+        };
+        let mut world: TVector<Real> = TVector::zero();
+        world.assign_if_set(axes, &self.motion_config.logical_from_native(native));
+        let Some(mut target) = closest(&world) else { return *native };
+        // Slack of a hundredth of a full step: the rounding of the numbers
+        let slack = Real::from_lit(1, 2);
+        let (min, max) = self.motion_config.get_logical_travel();
+        let (mut inwards, mut beyond) = (world, hwa::CoordSel::empty());
+        let limits = |coord| -> Option<(Real, Real, Real)> {
+            let n = full_steps.get_coord(coord).filter(|n| n.is_defined_positive())?;
+            Some((min.get_coord(coord)?, max.get_coord(coord)?, n))
+        };
+        for coord in axes.iter() {
+            if let (Some(v), Some((low, high, n))) = (target.get_coord(coord), limits(coord)) {
+                beyond.set(coord, v < low - slack / n || v > high + slack / n);
+            }
+        }
+        let is_beyond = !beyond.is_empty();
+        // Each motor of a Core-XY moves both: one taken inwards could take the other one out
+        if cfg!(feature = "with-motion-core-xy-kinematics") && !beyond.intersection(hwa::CoordSel::xy()).is_empty() {
+            beyond = beyond.union(hwa::CoordSel::xy());
+        }
+        for coord in axes.intersection(beyond).iter() {
+            if let (Some(v), Some((low, high, n))) = (world.get_coord(coord), limits(coord)) {
+                // The closest full step to half of one inside is never beyond
+                let half = math::HALF / n;
+                inwards.set_coord(coord, Some(v.min(high - half).max(low + half)));
+            }
+        }
+        if is_beyond && let Some(reachable) = closest(&inwards) {
+            target = reachable;
+        }
+        let target = self.motion_config.native_from_logical(&target);
+        let mut result = *native;
+        for coord in axes.iter() {
+            if let (Some(from), Some(to), Some(n)) =
+                (native.get_coord(coord), target.get_coord(coord), full_steps.get_coord(coord))
+                && ((to - from) * n).abs() > slack
+            {
+                result.set_coord(coord, Some(to));
+            }
+        }
+        result
+    }
+
+    /// A park: a rapid move of X and Y, and of Z when given, to `park` (logical, the coordinates it
+    /// has; Z to its full step after a homing) at the default travel speed, in the current G90/G91 mode. After a homing (queued right behind it,
     /// see [motion_control::HomingPlan::park]) and a bed probing (`G29`)
     #[cfg(any(feature = "with-homing", feature = "with-mesh-leveling"))]
     pub async fn plan_park(
         &self,
         channel: hwa::CommChannel,
-        xy: &TVector<Real>,
+        park: &TVector<Real>,
         event_bus: &hwa::types::EventBus,
         order_num: u32,
         line: Option<u32>,
@@ -2850,9 +3050,13 @@ impl MotionQueue {
         let planned = self.motion_status.get_last_planned_position().world_pos;
         let absolute = self.motion_status.is_absolute_positioning();
         let mut target: TVector<Real> = TVector::new();
-        for coord in hwa::CoordSel::xy().iter() {
-            if let Some(v) = xy.get_coord(coord) {
+        for coord in hwa::CoordSel::motion_relevant_axis().iter() {
+            if let Some(v) = park.get_coord(coord) {
                 let current = planned.get_coord(coord).unwrap_or(math::ZERO);
+                // There already, but for the rounding of the numbers
+                if (v - current).abs() < Real::from_lit(1, 4) {
+                    continue;
+                }
                 target.set_coord(coord, Some(if absolute { v } else { v - current }));
             }
         }

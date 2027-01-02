@@ -638,9 +638,124 @@ pub async fn task_integration(
                 out.lines().filter(|l| answered(l)).count() == 1
                     && hwa::controllers::TrinamicController::axes()
                         .iter()
-                        .all(|axis| report.contains(&alloc::format!(" {}0", axis.name()))),
+                        .all(|axis| {
+                            let name = alloc::format!(" {}", axis.name());
+                            report.split_once(&name).is_some_and(|(_, v)| v.starts_with(|c: char| c.is_ascii_digit()))
+                        }),
                 alloc::format!("M122 reports the MSCNT of each driver: {:?}", out)
             );
+        }
+        end_test(test_name);
+    }
+
+    // T3d: after a homing the motors rest at a full step of their drivers (MSCNT), wherever the
+    // end-stops trigger in their electrical cycle and whichever way the drivers count. The steps are
+    // counted: the positions stay exact
+    #[cfg(all(
+        test,
+        feature = "native",
+        feature = "with-trinamic",
+        feature = "with-serial-port-1",
+        feature = "with-homing",
+        feature = "with-x-axis",
+        feature = "with-y-axis",
+        feature = "with-z-axis"
+    ))]
+    {
+        let test_name = "T3d [The motors rest at the full steps of their drivers after a homing]";
+        begin_test(test_name);
+        use embassy_time::Duration;
+        use hwa::CoordSel;
+        use printhor_hwi_native::{simulation, test_hooks};
+        let config = processor.motion_planner.motion_config();
+        let status = processor.motion_planner.motion_status();
+        let axes = [CoordSel::X, CoordSel::Y, CoordSel::Z];
+        let micro_steps = config.get_micro_steps();
+        let spm = config.get_steps_per_space_unit_as_vector();
+        macro_rules! fail {
+            ($what:expr, $out:expr) => {{
+                hwa::error!("{}: {}: {:?}", test_name, $what, $out);
+                test_hooks::trinamic_clear_injections();
+                finish_task(Err(test_name));
+                return;
+            }};
+        }
+        // How far the counter of each driver is from a full step (entries of the sine table)
+        let off_full_step = || {
+            axes.map(|axis| {
+                let micro_steps = micro_steps.get_coord(axis).unwrap_or(1);
+                (i32::from(test_hooks::trinamic_mscnt(axis, micro_steps)) % 256 - 128).abs()
+            })
+        };
+        // The steps of each motor, as the firmware counts them
+        let count = || {
+            let space = status.get_last_planned_position().space_pos;
+            axes.map(|axis| {
+                let at = space.get_coord(axis).zip(spm.get_coord(axis)).map_or(0.0, |(p, s)| (p * s).to_f64());
+                at.round() as i64
+            })
+        };
+        #[cfg(feature = "with-ps-on")]
+        let _ = serial_until("M80\n", "ok", Duration::from_secs(5)).await;
+        let mut frame = None;
+        let steps = |axis: CoordSel, n: u16| n * 256 / micro_steps.get_coord(axis).unwrap_or(1);
+        for (k, (gcode, phase, down)) in [
+            ("G28\n", [3, 6, 1], [false, true, false]),
+            ("G28\n", [5, 1, 7], [true, false, true]),
+            // The other way round again: found out again
+            ("G28\n", [0, 4, 2], [false, true, false]),
+            ("G28 X\n", [7, 4, 2], [false, true, false]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (i, axis) in axes.into_iter().enumerate() {
+                test_hooks::trinamic_set_phase(axis, steps(axis, phase[i]), down[i]);
+            }
+            let _ = serial_until(gcode, "ok", Duration::from_secs(30)).await;
+            let _ = serial_until("M400\n", "ok", Duration::from_secs(30)).await;
+            let (off, at, motors) = (off_full_step(), count(), simulation::motor_position());
+            hwa::info!("{}: {} #{}: off {:?}, count {:?}, motors {:?}", test_name, gcode.trim(), k, off, at, motors);
+            if off != [0; 3] {
+                fail!("not at a full step", (k, off, at));
+            }
+            // Within a full step from the start of the travel (X and Y), never before it
+            let low = config.get_logical_travel().0;
+            let world = status.get_last_planned_position().world_pos;
+            for axis in [CoordSel::X, CoordSel::Y] {
+                // `G28 X`: Y stays where it was
+                if gcode.contains('X') && axis != CoordSel::X {
+                    continue;
+                }
+                let n = config.get_units_per_space_magnitude().get_coord(axis).map_or(1.0, |v| v.to_f64());
+                let from = world.get_coord(axis).zip(low.get_coord(axis)).map_or(-1.0, |(v, l)| (v - l).to_f64() * n);
+                if !(-0.02..=1.02).contains(&from) {
+                    fail!("not parked at the start of the travel", (k, axis, from));
+                }
+            }
+            // The steps given are counted: the firmware and the machine agree, as after any homing (the
+            // step the end-stops trigger at may differ by one)
+            let _ = serial_until("G90\nG1 X20 Y30 Z10 F6000\n", "ok", Duration::from_secs(30)).await;
+            let _ = serial_until("M400\n", "ok", Duration::from_secs(30)).await;
+            let (at, motors) = (count(), simulation::motor_position());
+            let offset = [0, 1, 2].map(|i| motors[i] - at[i]);
+            let first = *frame.get_or_insert(offset);
+            if (0..3).any(|i| (offset[i] - first[i]).abs() > 1) {
+                fail!("the steps to the full steps were not counted", (k, offset, first));
+            }
+        }
+        // A move right behind the homing: not delayed, and it ends where it was told
+        let _ = serial_until("G28\n", "ok", Duration::from_secs(30)).await;
+        let _ = serial_until("G1 X20 Y30 Z10 F6000\nM400\n", "ok", Duration::from_secs(30)).await;
+        let _ = serial_until("M400\n", "ok", Duration::from_secs(30)).await;
+        let (at, motors) = (count(), simulation::motor_position());
+        let first = frame.unwrap_or_default();
+        if (0..3).any(|i| (motors[i] - at[i] - first[i]).abs() > 1) {
+            fail!("a move right behind the homing", (at, motors, first));
+        }
+        // The next scenarios park at the exact start of the travel
+        for axis in axes {
+            test_hooks::trinamic_set_phase(axis, test_hooks::TRINAMIC_FULL_STEP, false);
         }
         end_test(test_name);
     }

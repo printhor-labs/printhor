@@ -1387,6 +1387,23 @@ mod visibility_tests {
         assert!(!adv(skr, Purpose::Fdm, "with-arcs") && !feature_is_advanced(skr, None, "with-a-axis"));
     }
 
+    /// The features of a board (the simulator's `wasm_fdm`, `odyssey_stm32mp135d`...) are not options
+    /// of a firmware: in the group the features page does not show
+    #[test]
+    fn the_features_of_the_boards_are_not_options() {
+        let catalog = real_catalog();
+        for board in &catalog.boards {
+            for own in &board.board_features {
+                let named = |f: &str| f.strip_prefix(own.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
+                let features: Vec<_> = catalog.features.iter().filter(|f| named(&f.name)).collect();
+                assert!(!features.is_empty(), "{own}");
+                for f in features {
+                    assert_eq!(f.group, crate::catalog::FeatureGroup::Board, "{}", f.name);
+                }
+            }
+        }
+    }
+
     #[test]
     fn flash_bank_of_the_stm32g0b1() {
         let catalog = real_catalog();

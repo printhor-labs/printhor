@@ -95,11 +95,17 @@ pub struct HomingPlan {
     pub z_clearance: Option<hwa::math::Real>,
     /// The native position where the homing leaves the machine: only the known coordinates
     pub end: hwa::math::TVector<hwa::math::Real>,
-    /// The native position X and Y park at afterwards (the minimum of their travel, Z as `end`):
+    /// The native position X and Y park at afterwards (the minimum of their travel, Z as `end`),
+    /// with every motor at the closest full step, not at a micro-step between two:
     /// a rapid move at the default travel speed, planned right behind the homing from `end`, so
     /// the planned position after the homing is this one. `None`: no park (nothing to move, or the
     /// position still unknown, e.g. `G28 X Y` before Z is known)
     pub park: Option<hwa::math::TVector<hwa::math::Real>>,
+    /// Where the machine was asked to rest afterwards (native, the coordinates the park or the
+    /// homing moved only), before taking it to full steps: see `MotionPlanner::settle_at_full_steps`.
+    /// `None` while the position is unknown
+    #[cfg(feature = "with-trinamic")]
+    pub rest: Option<hwa::math::TVector<hwa::math::Real>>,
     /// The axes whose position comes from a homing, afterwards
     pub homed: hwa::CoordSel,
 }

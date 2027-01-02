@@ -3,8 +3,9 @@
 
 use studio_core::catalog::{FeatureGroup, ParamGroup};
 
-/// The group of a firmware feature. `board_features`: the features named by the curated board
-/// profiles (and the families they include)
+/// The group of a firmware feature. `board_features`: the features of the curated boards and the ones
+/// named by their profiles. Those, and the ones named after them (`wasm`: `wasm_fdm`, `wasm_cnc`), are
+/// never offered as an option: the board and its profile are chosen in their own pages
 pub fn feature_group(name: &str, board_features: &[String]) -> FeatureGroup {
     // `pulsed`: declared, not implemented yet (its build fails on purpose)
     const DEVELOPMENT: [&str; 12] = [
@@ -36,7 +37,7 @@ pub fn feature_group(name: &str, board_features: &[String]) -> FeatureGroup {
         FeatureGroup::Kinematics
     } else if ["cartessian-", "anthropomorphic", "core-xy", "corexy", "delta-"].iter().any(|p| name.starts_with(p)) {
         FeatureGroup::Machine
-    } else if board_features.iter().any(|f| f == name)
+    } else if board_features.iter().any(|f| name.strip_prefix(f.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('_')))
         || ["skr_", "mks_", "nucleo", "rp-2040", "rp2040", "esp32"].iter().any(|p| name.starts_with(p))
         || name == "without-bootloader"
     {
@@ -228,8 +229,12 @@ mod tests {
 
     #[test]
     fn feature_groups() {
-        let boards = vec!["skr_mini_e3_v3".to_string()];
+        let boards = vec!["skr_mini_e3_v3".to_string(), "wasm".to_string()];
         assert_eq!(feature_group("skr_mini_e3_v3", &boards), FeatureGroup::Board);
+        // The machines of a board too, whatever they are
+        for name in ["wasm", "wasm_base", "wasm_fdm", "wasm_cnc", "wasm_laser"] {
+            assert_eq!(feature_group(name, &boards), FeatureGroup::Board, "{name}");
+        }
         assert_eq!(feature_group("native", &boards), FeatureGroup::Development);
         assert_eq!(feature_group("integration-test-m100", &boards), FeatureGroup::Development);
         assert_eq!(feature_group("with-x-axis", &boards), FeatureGroup::Axes);
